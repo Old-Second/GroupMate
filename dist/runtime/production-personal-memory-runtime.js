@@ -592,11 +592,11 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                 maxTokens: boundedInteger(options.recallMaxTokens, DEFAULT_RECALL_TOKENS, MAX_RECALL_TOKENS), maxBytes: 32768
             }),
             recallTimeoutMs: () => boundedInteger(options.recallTimeoutMs, DEFAULT_RECALL_TIMEOUT_MS, MAX_RECALL_TIMEOUT_MS),
-            implicitApprovalEnabled: () => (options.groupLearningImplicitApproval?.() ?? true),
+            hasConfirmedNotice: (accountId, groupId, target) => groupLearning?.hasNotice(accountId, groupId, target) ?? false,
             // Resolved at call time; the learner is composed below and may be absent.
             discardObservedMessages: (accountId, groupId) => { groupLearning?.discard(accountId, groupId); }
         });
-        // Automatic group candidates reuse the extraction model and stay pending for administrator review.
+        // The learner can offer a review window only with a confirmed group receipt.
         groupLearning = options.candidateModel === undefined || options.candidateBot === undefined ? undefined
             : createGroupMemoryLearningV1({ botInstanceId: options.botInstanceId, database: canonical.database,
                 policy: groupPolicy, lifecycle, model: options.candidateModel, bot: options.candidateBot, now: nowIso,
@@ -605,7 +605,7 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                 implicitApprovalEnabled: () => (options.groupLearningImplicitApproval?.() ?? true),
                 rebuildLexical: async () => await projector.rebuild(),
                 ...(options.derivedIndexFailure === undefined ? {} : { onDerivedIndexFailure: options.derivedIndexFailure }),
-                notify: async (bot, groupId, text) => { await sendYunzaiGroupMessage(bot, groupId, text); },
+                notify: async (bot, groupId, text) => await sendYunzaiGroupMessage(bot, groupId, text),
                 ...(options.groupLearningDiagnostic === undefined ? {} : { onDiagnostic: options.groupLearningDiagnostic }) });
         let closed = false;
         retention.start();

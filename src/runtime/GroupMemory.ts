@@ -18,6 +18,7 @@ import { parseMemoryRetrievalRequestV2, retrieveMemoryV2, type MemoryRetrievalAd
 import type { PersonalMemoryCommandPortV1, PersonalMemoryCommandRequestV1 } from './personal-memory-command.js'
 import type { PersonalMemoryExportDeliveryV1 } from './yunzai-personal-memory-controller.js'
 import { createYunzaiSceneParticipantDirectoryV1, type YunzaiPersonalMemoryRecallInputV1 } from './yunzai-scene-participant-directory.js'
+import { awaitMemoryOperation } from './await-memory-operation.js'
 import { selectGroupMemoryCandidates, GROUP_MEMORY_CANDIDATE_PAGE_V1, GROUP_MEMORY_IMPLICIT_APPROVAL_HOURS_V1, groupMemoryCandidateLineV1, issueGroupMemoryPolicyApprovalCapabilityV1, listGroupMemoryCandidateRowsV1, type GroupMemoryCandidateRowV1 } from './group-memory-candidates.js'
 import type { GroupMemoryFeatureV1, GroupMemoryPolicyStoreV1, GroupMemoryPolicyV1 } from './GroupMemoryPolicy.js'
 
@@ -43,8 +44,8 @@ interface GroupMemoryOptions {
   readonly recallTimeoutMs: () => number
   /** Drops observed-but-unprocessed group messages after a close or a delete-all. */
   readonly discardObservedMessages?: (accountId: string, groupId: string) => void
-  /** Owner switch; only changes how a pending candidate's deadline is described. */
-  readonly implicitApprovalEnabled?: () => boolean
+  /** Publish an automatic deadline only for the exact row the group has seen. */
+  readonly hasConfirmedNotice?: (accountId: string, groupId: string, target: string) => boolean
 }
 
 const ADMIN_ACTIONS: readonly MemoryLifecycleActorActionV1[] = [
@@ -72,17 +73,6 @@ function boundedExcerpt (value: string): string {
     result += point
   }
   return result
-}
-
-async function abortable<T> (pending: Promise<T>, signal: AbortSignal): Promise<T> {
-  let stop: () => void = () => undefined
-  const aborted = new Promise<never>((_resolve, reject) => {
-    stop = () => reject(new DOMException('Aborted', 'AbortError'))
-    if (signal.aborted) stop()
-    else signal.addEventListener('abort', stop, { once: true })
-  })
-  try { return await Promise.race([pending, aborted]) }
-  finally { signal.removeEventListener('abort', stop) }
 }
 
 /** Only collective assertions, never individual identities or private facts, enter this pilot. */
@@ -117,7 +107,7 @@ export function createGroupMemoryV1 (options: GroupMemoryOptions) {
     }
     const accountId = String(event.self_id ?? event.bot?.uin ?? '')
     const now = options.now()
-    const snapshot = await abortable(participants.resolve({ event, accountId, observedAt: now,
+    const snapshot = await awaitMemoryOperation(participants.resolve({ event, accountId, observedAt: now,
       refreshCurrentRole, freshAuthority,
       messageEvidence: { schemaVersion: 1, prompt: text, currentRequestText: text, speakerText: text, imageUrls: [], currentMessageId: messageId,
         quotedMessageId: null, hasReply: false, replyResolved: true,
@@ -259,18 +249,20 @@ export function createGroupMemoryV1 (options: GroupMemoryOptions) {
       throw new GroupMemoryError('当前群记忆已由管理员关闭；群管理员可发送“#群记忆 开启”恢复。')
     }
   }
-  /** Null when the owner switched the public-notice window off, so no line promises it. */
-  const implicitApprovalHours = (): number | null => {
-    try { return options.implicitApprovalEnabled?.() === true ? GROUP_MEMORY_IMPLICIT_APPROVAL_HOURS_V1 : null } catch { return null }
+  const implicitApprovalHours = (auth: Auth, row: GroupMemoryCandidateRowV1): number | null => {
+    try {
+      return auth.namespace.scope.kind === 'group' &&
+        options.hasConfirmedNotice?.(auth.accountId, auth.namespace.scope.groupId, row.target)
+        ? GROUP_MEMORY_IMPLICIT_APPROVAL_HOURS_V1 : null
+    } catch { return null }
   }
   const candidateRows = (auth: Auth, culture: boolean): readonly GroupMemoryCandidateRowV1[] =>
     listGroupMemoryCandidateRowsV1(options.database, auth.namespaceRef, auth.generation, Date.parse(auth.now))
       .filter(row => !culture || row.culture)
   /** One reply's worth of lines; ordinals keep covering the whole pending set across pages. */
   const candidatePage = (auth: Auth, culture: boolean, page: number): readonly string[] => {
-    const hours = implicitApprovalHours()
     return candidateRows(auth, culture).slice((page - 1) * GROUP_MEMORY_CANDIDATE_PAGE_V1,
-      page * GROUP_MEMORY_CANDIDATE_PAGE_V1).map(row => groupMemoryCandidateLineV1(row, hours))
+      page * GROUP_MEMORY_CANDIDATE_PAGE_V1).map(row => groupMemoryCandidateLineV1(row, implicitApprovalHours(auth, row)))
   }
   const candidateFooter = (auth: Auth, culture: boolean, page: number, label: string): string => {
     const total = candidateRows(auth, culture).length

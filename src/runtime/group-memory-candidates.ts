@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { admittedGroupText } from './group-memory-admission.js'
 import { cultureKindV1 } from '../agent/contracts/CultureRecord.js'
@@ -28,12 +29,16 @@ export const GROUP_MEMORY_CANDIDATE_LIST_LIMIT_V1 = 48
 
 /** Lines per reply, so one group message stays readable. */
 export const GROUP_MEMORY_CANDIDATE_PAGE_V1 = 16
+const NOTICE_LINE_LIMIT = 120
 
 /** Veto window for candidates the bot may approve on the owner's standing policy. */
 export const GROUP_MEMORY_IMPLICIT_APPROVAL_HOURS_V1 = 24
 
 export interface GroupMemoryCandidateRowV1 {
   readonly ordinal: number
+  /** Stable across renumbering, different for each exact review target. */
+  readonly target: string
+  readonly policyGeneration: number | null
   readonly proposalId: string
   readonly text: string
   readonly blocked: boolean
@@ -43,12 +48,26 @@ export interface GroupMemoryCandidateRowV1 {
   readonly automatic: boolean
   /** Close to an existing record; implicit approval never applies to these. */
   readonly conflicting: boolean
-  /** `group_policy` candidates were created while implicit approval was on. */
+  /** Only a complete single-line notice can start an automatic deadline. */
   readonly implicitApprovable: boolean
   readonly proposedAtMs: number
 }
 
+export function groupCandidateTarget (
+  namespaceRef: string, generation: number, proposalId: string, revision: number, consentTargetHash: string
+): string {
+  return createHash('sha256').update(JSON.stringify([namespaceRef, generation, proposalId, revision, consentTargetHash])).digest('hex')
+}
+
+export function matchesGroupCandidate (row: GroupMemoryCandidateRowV1, proposal: MemoryProposalV2): boolean {
+  return row.target === groupCandidateTarget(proposal.namespaceRef, proposal.namespaceGeneration,
+    proposal.proposalId, proposal.revision, proposal.consentTargetHash)
+}
+
 const SELECT = `SELECT proposal_id, proposed_at_ms,
+    json_extract(proposal_wire, '$.revision') AS revision,
+    json_extract(proposal_wire, '$.consentTargetHash') AS consent_hash,
+    json_extract(proposal_wire, '$.consentPolicyGeneration') AS policy_generation,
     json_extract(proposal_wire, '$.text') AS text,
     json_extract(proposal_wire, '$.proposedBy.kind') AS proposer,
     json_extract(proposal_wire, '$.conflict.state') AS conflict,
@@ -71,9 +90,13 @@ export function listGroupMemoryCandidateRowsV1 (
     const text = String(row.text)
     const visible = admittedGroupText(text)
     return Object.freeze({
+      target: groupCandidateTarget(namespaceRef, generation, String(row.proposal_id), Number(row.revision), String(row.consent_hash)),
+      policyGeneration: row.policy_generation === null ? null : Number(row.policy_generation),
       ordinal: index + 1, proposalId: String(row.proposal_id), text: visible ?? '', blocked: visible === null,
       culture: cultureKindV1(text) !== null, automatic: row.proposer === 'model',
-      conflicting: row.conflict !== 'none', implicitApprovable: row.consent === 'group_policy',
+      conflicting: row.conflict !== 'none',
+      implicitApprovable: row.consent === 'group_policy' && visible === text &&
+        [...text].length <= NOTICE_LINE_LIMIT && !/[\r\n\u2028\u2029]/u.test(text),
       proposedAtMs: Number(row.proposed_at_ms)
     })
   }))
@@ -101,7 +124,7 @@ export function selectGroupMemoryCandidates (
 
 /** Fixed labels only; the candidate text is already bounded by the group memory text rules. */
 export function groupMemoryCandidateLineV1 (
-  row: GroupMemoryCandidateRowV1, implicitApprovalHours: number | null
+  row: GroupMemoryCandidateRowV1, implicitApprovalHours: number | null, notice = false
 ): string {
   if (row.blocked) return `${row.ordinal}. [内容已隐藏，不能通过，可拒绝]`
   const deadline = new Date(row.proposedAtMs + MEMORY_PROPOSAL_DEADLINE_DAYS_V2 * 86_400_000)
@@ -111,7 +134,11 @@ export function groupMemoryCandidateLineV1 (
     : implicitApprovalHours !== null && row.automatic && row.implicitApprovable
       ? `（公示后 ${implicitApprovalHours} 小时内无人处理将自动保存）`
       : `（${deadline} 前审核）`
-  return `${row.ordinal}. ${row.culture ? '[文化] ' : ''}${[...row.text].slice(0, 120).join('')}` +
+  const points = [...row.text.replace(/[\r\n\u2028\u2029]+/gu, ' ')]
+  const shown = notice && points.length > NOTICE_LINE_LIMIT
+    ? points.slice(0, NOTICE_LINE_LIMIT).join('') + '…（请查候选全文，需管理员确认）'
+    : points.join('')
+  return `${row.ordinal}. ${row.culture ? '[文化] ' : ''}${shown}` +
     `${row.automatic ? ' [自动]' : ' [成员提议]'}${note}`
 }
 

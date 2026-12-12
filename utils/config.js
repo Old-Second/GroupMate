@@ -1,6 +1,7 @@
 import fs from 'fs'
 import { resolvePluginPath } from '../dist/runtime/plugin-context.js'
 import {
+  observeGroupLearningSetting,
   resolveForwardToolDetailsSetting,
   selectPersistedConfig
 } from '../dist/runtime/config-persistence.js'
@@ -260,6 +261,7 @@ export const Config = new Proxy(config, {
     return target[property]
   },
   set (target, property, value) {
+    observeGroupLearningSetting(property, target[property], value)
     target[property] = value
     const change = selectPersistedConfig(target, defaultConfig)
     try {

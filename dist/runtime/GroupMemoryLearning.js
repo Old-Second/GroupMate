@@ -8,8 +8,11 @@ import { createMemoryLifecycleCommandV1 } from '../agent/memory/memory-lifecycle
 import { MEMORY_PROPOSAL_DEADLINE_DAYS_V2, parseMemoryProposalV2 } from '../agent/memory/memory-lifecycle-domain.js';
 import { memoryNamespaceRefV1, parseMemoryNamespaceV1 } from '../agent/memory/memory-namespace.js';
 import { calculateModelCost } from '../agent/model/model-cost.js';
+import { awaitMemoryOperation } from './await-memory-operation.js';
+import { groupLearningGeneration } from './config-persistence.js';
+import { confirmedGroupNotice, GroupNoticeWindow, prepareGroupNotice } from './group-memory-notice.js';
 import { admittedGroupText } from './group-memory-admission.js';
-import { GROUP_MEMORY_IMPLICIT_APPROVAL_HOURS_V1, groupMemoryCandidateLineV1, issueGroupMemoryPolicyApprovalCapabilityV1, listGroupMemoryCandidateRowsV1 } from './group-memory-candidates.js';
+import { GROUP_MEMORY_IMPLICIT_APPROVAL_HOURS_V1, issueGroupMemoryPolicyApprovalCapabilityV1, listGroupMemoryCandidateRowsV1, matchesGroupCandidate } from './group-memory-candidates.js';
 import { createYunzaiSceneParticipantDirectoryV1 } from './yunzai-scene-participant-directory.js';
 import { CANDIDATE_DEFAULTS, eligibleMessage, factKey, parseGroupMemoryLearningCandidateV1, relatedGroupFacts } from './group-memory-learning-input.js';
 export { parseGroupMemoryLearningCandidateV1 } from './group-memory-learning-input.js';
@@ -81,13 +84,27 @@ export function createGroupMemoryLearningV1(options) {
         }
         catch { /* diagnostics are observability only; a failing sink never changes learning behavior */ }
     };
+    let settingsVersion = groupLearningGeneration();
+    let approvalsOpen = false;
+    const clearWindows = () => {
+        for (const entry of tracked.values())
+            entry.window.clear();
+    };
     const enabled = () => {
+        let open = false;
         try {
-            return !closed && options.enabled();
+            open = !closed && options.enabled();
         }
-        catch {
-            return false;
+        catch { /* unavailable policy fails closed */ }
+        if (settingsVersion !== groupLearningGeneration() || (!open && (buffers.size || queue.length || approvalsOpen || activeController))) {
+            settingsVersion = groupLearningGeneration();
+            buffers.clear();
+            queue.length = 0;
+            clearWindows();
+            approvalsOpen = false;
+            activeController?.abort();
         }
+        return open;
     };
     const readPolicy = (accountId, groupId) => {
         try {
@@ -107,14 +124,15 @@ export function createGroupMemoryLearningV1(options) {
      * candidate keeps requiring an administrator.
      */
     const implicitApprovalOpen = () => {
-        if (options.notify === undefined)
-            return false;
+        let open = false;
         try {
-            return options.implicitApprovalEnabled?.() === true;
+            open = options.notify !== undefined && options.implicitApprovalEnabled?.() === true;
         }
-        catch {
-            return false;
-        }
+        catch { /* manual review only */ }
+        if (approvalsOpen && !open)
+            clearWindows();
+        approvalsOpen = open;
+        return open;
     };
     // Binds the consent to this group's switch state, so a later close/reopen invalidates it.
     const consentPolicyRef = (accountId, groupId) => `policy:group-memory-auto-approval.v1:${digest(`${options.botInstanceId}\0${accountId}\0${groupId}`)}`;
@@ -139,7 +157,8 @@ export function createGroupMemoryLearningV1(options) {
                 if (tracked.size >= limits.trackedGroups)
                     return false;
             }
-            entry = { day, count: 0, lastMs: 0, noticeMs: 0, sweepMs: 0 };
+            entry = { day, count: 0, lastMs: 0, sweepMs: 0,
+                window: new GroupNoticeWindow(limits.pendingAutoCandidatesPerGroup, limits.implicitApprovalWindowMs) };
             tracked.set(key, entry);
         }
         if (entry.day !== day) {
@@ -162,9 +181,7 @@ export function createGroupMemoryLearningV1(options) {
         if (!implicitApprovalOpen() || queue.length >= limits.queuedBatches)
             return;
         const entry = tracked.get(group.key);
-        if (entry === undefined || entry.noticeMs === 0 ||
-            nowMs - entry.noticeMs < limits.implicitApprovalWindowMs ||
-            nowMs - entry.sweepMs < limits.implicitSweepIntervalMs)
+        if (!entry?.window.due(nowMs) || nowMs - entry.sweepMs < limits.implicitSweepIntervalMs)
             return;
         entry.sweepMs = nowMs;
         queue.push(Object.freeze({ kind: 'sweep', group }));
@@ -370,56 +387,39 @@ export function createGroupMemoryLearningV1(options) {
             return 'stored';
         return result.status === 'unchanged' ? 'skipped' : 'rejected';
     };
-    /** One current description per culture subtype; an approval never overwrites an existing one. */
-    const cultureSubtypeTaken = (scene, text, nowMs) => {
-        const subtype = cultureKindV1(text);
-        if (subtype === null)
-            return false;
-        return existing(scene, nowMs).heads.some(row => row.kind === 'group_culture' &&
-            cultureKindV1(row.text) === subtype);
-    };
-    /**
-     * Announces the pending candidates in the group and records when, so the veto
-     * window has an actual start. Without a delivered notice nothing is implicitly
-     * approved; the candidates simply wait for an administrator.
-     */
+    // Build the numbered snapshot after obtaining the host and before issuing a single send.
     const notice = async (group, scene, signal) => {
         const notify = options.notify;
         if (notify === undefined)
             return;
-        const nowMs = Date.parse(options.now());
-        const rows = listGroupMemoryCandidateRowsV1(options.database, scene.namespaceRef, scene.generation, nowMs);
-        const automatic = rows.filter(row => row.automatic && !row.blocked);
-        if (automatic.length === 0)
-            return;
-        const bot = await options.bot(group.accountId);
-        if (bot === undefined || bot === null || signal.aborted) {
-            report({ stage: 'notice', outcome: 'failed' });
-            return;
-        }
-        const implicit = implicitApprovalOpen();
-        const hours = Math.round(limits.implicitApprovalWindowMs / 3_600_000);
-        const text = [
-            `本群有 ${automatic.length} 条待审候选，是我从群聊里归纳的，不代表群共识，通过后才会用于回答：`,
-            ...automatic.map(row => groupMemoryCandidateLineV1(row, implicit ? hours : null)),
-            '群管理员回复「#群记忆 通过 全部」保存，「#群记忆 拒绝 全部」丢弃，也可以只写编号，例如「#群记忆 通过 1 3」。',
-            implicit
-                ? `${hours} 小时内没有管理员处理，未标注冲突的会按主人设置自动保存；随时可以用“#群记忆 遗忘”删掉。`
-                : '未处理的候选 7 天后过期，不会保存。'
-        ].join('\n');
         try {
-            await notify(bot, group.groupId, text);
+            const bot = await awaitMemoryOperation(Promise.resolve(options.bot(group.accountId)), signal);
+            const policy = readPolicy(group.accountId, group.groupId);
+            if (!bot || !enabled() || signal.aborted || !policy?.group_memory.enabled) {
+                report({ stage: 'notice', outcome: 'failed' });
+                return;
+            }
+            const rows = listGroupMemoryCandidateRowsV1(options.database, scene.namespaceRef, scene.generation, Date.parse(options.now()));
+            const prepared = prepareGroupNotice(rows, policy.group_culture.enabled, consentPolicyGeneration(policy), implicitApprovalOpen() ? Math.round(limits.implicitApprovalWindowMs / 3_600_000) : null, limits.pendingAutoCandidatesPerGroup);
+            if (!prepared)
+                return;
+            const result = await awaitMemoryOperation(notify(bot, group.groupId, prepared.text), signal);
+            const current = readPolicy(group.accountId, group.groupId);
+            if (!confirmedGroupNotice(result) || !enabled() || signal.aborted || !current?.group_memory.enabled ||
+                current.group_memory.generation !== policy.group_memory.generation ||
+                current.group_culture.generation !== policy.group_culture.generation) {
+                report({ stage: 'notice', outcome: 'failed' });
+                return;
+            }
+            if (implicitApprovalOpen())
+                tracked.get(group.key)?.window.record(prepared.eligible, Date.parse(options.now()));
+            notices++;
+            report({ stage: 'notice', outcome: 'accepted', candidates: prepared.count });
         }
         catch {
-            // A failed notice leaves the window unstarted, so nothing is approved implicitly.
-            report({ stage: 'notice', outcome: 'failed' });
-            return;
+            // No retries on an unknown delivery. Older confirmed candidates keep their original deadline.
+            report({ stage: 'notice', outcome: signal.aborted ? 'timeout' : 'failed' });
         }
-        const entry = tracked.get(group.key);
-        if (entry !== undefined)
-            entry.noticeMs = nowMs;
-        notices += 1;
-        report({ stage: 'notice', outcome: 'accepted', candidates: automatic.length });
     };
     /**
      * Approves one announced candidate on the owner's standing policy. The
@@ -428,10 +428,10 @@ export function createGroupMemoryLearningV1(options) {
      * reason all record that, and an administrator's rejection within the window
      * still wins.
      */
-    const approveAnnounced = async (group, scene, proposalId, signal) => {
+    const approveAnnounced = async (group, scene, candidate, signal) => {
         const row = options.database.prepare(`SELECT proposal_wire FROM proposals WHERE namespace_ref = ?
       AND namespace_generation = ? AND proposal_id = ? AND state = 'pending'`)
-            .get(scene.namespaceRef, scene.generation, proposalId);
+            .get(scene.namespaceRef, scene.generation, candidate.proposalId);
         if (row === undefined)
             return false;
         const proposal = parseMemoryProposalV2(JSON.parse(String(row.proposal_wire)));
@@ -444,7 +444,15 @@ export function createGroupMemoryLearningV1(options) {
             proposal.consentPolicyRef !== consentPolicyRef(group.accountId, group.groupId) ||
             proposal.consentPolicyGeneration !== consentPolicyGeneration(policy) ||
             !policyOpen(group.accountId, group.groupId, cultureKindV1(proposal.text) !== null) ||
-            cultureSubtypeTaken(scene, proposal.text, Date.parse(now)))
+            !matchesGroupCandidate(candidate, proposal) || proposal.conflict.state !== 'none' ||
+            !tracked.get(group.key)?.window.ready(candidate, Date.parse(now)) ||
+            Date.parse(now) - Date.parse(proposal.proposedAt) >= MEMORY_PROPOSAL_DEADLINE_DAYS_V2 * DAY_MS)
+            return false;
+        // Earlier candidates (including another item in this sweep) may already have
+        // created a matching fact since the model generated this proposal.
+        const { heads } = existing(scene, Date.parse(now));
+        if (heads.some(head => factKey(head.text) === factKey(proposal.text)) ||
+            relatedGroupFacts(heads, proposal).length > 0)
             return false;
         const access = issueMemoryAccessCapabilityV1(issuer, { schemaVersion: 1, botInstanceId: options.botInstanceId,
             adapter: 'qq', accountId: group.accountId, scene: { kind: 'group', groupId: group.groupId,
@@ -470,38 +478,32 @@ export function createGroupMemoryLearningV1(options) {
     };
     const handleSweep = async (group, signal) => {
         const entry = tracked.get(group.key);
-        if (entry === undefined || entry.noticeMs === 0 || !enabled() || !implicitApprovalOpen())
-            return;
-        const nowMs = Date.parse(options.now());
-        if (nowMs - entry.noticeMs < limits.implicitApprovalWindowMs ||
+        if (!entry || !enabled() || !implicitApprovalOpen() || !entry.window.due(Date.parse(options.now())) ||
             !policyOpen(group.accountId, group.groupId, false))
             return;
         const scene = await resolveScene(group, signal);
-        if (scene === null) {
+        if (scene === null || signal.aborted) {
             report({ stage: 'scope', outcome: 'rejected' });
             return;
         }
-        // A candidate marked as conflicting always waits for a person: it would otherwise replace
-        // or duplicate a record somebody already approved.
-        const due = listGroupMemoryCandidateRowsV1(options.database, scene.namespaceRef, scene.generation, nowMs)
-            .filter(row => row.automatic && !row.blocked && row.implicitApprovable && !row.conflicting &&
-            row.proposedAtMs <= entry.noticeMs)
-            .slice(0, limits.pendingAutoCandidatesPerGroup);
-        if (due.length === 0) {
-            // Nothing announced is still undecided; wait for the next notice before checking again.
-            entry.noticeMs = 0;
-            return;
-        }
+        const nowMs = Date.parse(options.now());
+        const pending = listGroupMemoryCandidateRowsV1(options.database, scene.namespaceRef, scene.generation, nowMs);
+        entry.window.retain(pending);
+        const due = pending.filter(row => entry.window.ready(row, nowMs)).slice(0, limits.pendingAutoCandidatesPerGroup);
         let approved = 0;
         for (const row of due) {
             if (signal.aborted)
                 break;
             try {
-                if (await approveAnnounced(group, scene, row.proposalId, signal))
+                if (await approveAnnounced(group, scene, row, signal))
                     approved += 1;
             }
             catch {
                 report({ stage: 'approval', outcome: signal.aborted ? 'timeout' : 'failed' });
+            }
+            finally {
+                // Unknown writes, expired authority or a new conflict fall back to manual review.
+                entry.window.forget(row.target);
             }
         }
         if (approved > 0) {
@@ -587,6 +589,7 @@ export function createGroupMemoryLearningV1(options) {
     };
     return Object.freeze({
         observe,
+        hasNotice: (accountId, groupId, target) => enabled() && implicitApprovalOpen() && tracked.get(`${accountId}:${groupId}`)?.window.has(target) === true,
         inspect: () => Object.freeze({ bufferedGroups: buffers.size,
             bufferedMessages: [...buffers.values()].reduce((total, buffer) => total + buffer.messages.length, 0),
             queuedBatches: queue.length, running: active !== null, dailyExtractions: global.count,
@@ -597,8 +600,7 @@ export function createGroupMemoryLearningV1(options) {
             buffers.delete(key);
             // A closed or cleared group loses its notice window: nothing announced before it stays approvable.
             const entry = tracked.get(key);
-            if (entry !== undefined)
-                entry.noticeMs = 0;
+            entry?.window.clear();
             for (let index = queue.length - 1; index >= 0; index -= 1) {
                 const task = queue[index];
                 if ((task.kind === 'extract' ? task.batch.key : task.group.key) === key)
@@ -611,6 +613,7 @@ export function createGroupMemoryLearningV1(options) {
             await active; },
         async close() {
             closed = true;
+            tracked.clear();
             queue.length = 0;
             buffers.clear();
             activeController?.abort();

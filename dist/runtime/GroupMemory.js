@@ -12,6 +12,7 @@ import { memoryNamespaceRefV1, parseMemoryNamespaceV1 } from '../agent/memory/me
 import { MEMORY_RESOURCE_LIMITS } from '../agent/memory/memory-resource-limits.js';
 import { parseMemoryRetrievalRequestV2, retrieveMemoryV2 } from '../agent/memory/memory-retrieval.js';
 import { createYunzaiSceneParticipantDirectoryV1 } from './yunzai-scene-participant-directory.js';
+import { awaitMemoryOperation } from './await-memory-operation.js';
 import { selectGroupMemoryCandidates, GROUP_MEMORY_CANDIDATE_PAGE_V1, GROUP_MEMORY_IMPLICIT_APPROVAL_HOURS_V1, groupMemoryCandidateLineV1, issueGroupMemoryPolicyApprovalCapabilityV1, listGroupMemoryCandidateRowsV1 } from './group-memory-candidates.js';
 const ADMIN_ACTIONS = [
     'propose_create', 'list_safe', 'inspect_full', 'approve', 'reject', 'correct', 'renew', 'forget'
@@ -39,22 +40,6 @@ function boundedExcerpt(value) {
         result += point;
     }
     return result;
-}
-async function abortable(pending, signal) {
-    let stop = () => undefined;
-    const aborted = new Promise((_resolve, reject) => {
-        stop = () => reject(new DOMException('Aborted', 'AbortError'));
-        if (signal.aborted)
-            stop();
-        else
-            signal.addEventListener('abort', stop, { once: true });
-    });
-    try {
-        return await Promise.race([pending, aborted]);
-    }
-    finally {
-        signal.removeEventListener('abort', stop);
-    }
 }
 /** Only collective assertions, never individual identities or private facts, enter this pilot. */
 export function groupMemoryTextV1(value) {
@@ -93,7 +78,7 @@ export function createGroupMemoryV1(options) {
         }
         const accountId = String(event.self_id ?? event.bot?.uin ?? '');
         const now = options.now();
-        const snapshot = await abortable(participants.resolve({ event, accountId, observedAt: now,
+        const snapshot = await awaitMemoryOperation(participants.resolve({ event, accountId, observedAt: now,
             refreshCurrentRole, freshAuthority,
             messageEvidence: { schemaVersion: 1, prompt: text, currentRequestText: text, speakerText: text, imageUrls: [], currentMessageId: messageId,
                 quotedMessageId: null, hasReply: false, replyResolved: true,
@@ -250,10 +235,11 @@ export function createGroupMemoryV1(options) {
             throw new GroupMemoryError('当前群记忆已由管理员关闭；群管理员可发送“#群记忆 开启”恢复。');
         }
     };
-    /** Null when the owner switched the public-notice window off, so no line promises it. */
-    const implicitApprovalHours = () => {
+    const implicitApprovalHours = (auth, row) => {
         try {
-            return options.implicitApprovalEnabled?.() === true ? GROUP_MEMORY_IMPLICIT_APPROVAL_HOURS_V1 : null;
+            return auth.namespace.scope.kind === 'group' &&
+                options.hasConfirmedNotice?.(auth.accountId, auth.namespace.scope.groupId, row.target)
+                ? GROUP_MEMORY_IMPLICIT_APPROVAL_HOURS_V1 : null;
         }
         catch {
             return null;
@@ -263,8 +249,7 @@ export function createGroupMemoryV1(options) {
         .filter(row => !culture || row.culture);
     /** One reply's worth of lines; ordinals keep covering the whole pending set across pages. */
     const candidatePage = (auth, culture, page) => {
-        const hours = implicitApprovalHours();
-        return candidateRows(auth, culture).slice((page - 1) * GROUP_MEMORY_CANDIDATE_PAGE_V1, page * GROUP_MEMORY_CANDIDATE_PAGE_V1).map(row => groupMemoryCandidateLineV1(row, hours));
+        return candidateRows(auth, culture).slice((page - 1) * GROUP_MEMORY_CANDIDATE_PAGE_V1, page * GROUP_MEMORY_CANDIDATE_PAGE_V1).map(row => groupMemoryCandidateLineV1(row, implicitApprovalHours(auth, row)));
     };
     const candidateFooter = (auth, culture, page, label) => {
         const total = candidateRows(auth, culture).length;

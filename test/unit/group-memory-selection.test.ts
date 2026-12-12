@@ -4,7 +4,7 @@ import { selectGroupMemoryCandidates, type GroupMemoryCandidateRowV1 } from '../
 import { factKey, relatedGroupFacts } from '../../src/runtime/group-memory-learning-input.js'
 
 function row (ordinal: number, suffix: string): GroupMemoryCandidateRowV1 {
-  return Object.freeze({ ordinal, proposalId: 'proposal-' + ordinal + '-' + suffix, text: '本群每周五读书', blocked: false,
+  return Object.freeze({ ordinal, policyGeneration: 1, target: 'test-' + ordinal, proposalId: 'proposal-' + ordinal + '-' + suffix, text: '本群每周五读书', blocked: false,
     culture: true, automatic: true, conflicting: false, implicitApprovable: true, proposedAtMs: 1_000 })
 }
 

@@ -30,7 +30,7 @@ interface SetupOptions {
   /** Replaces the host group send used for the candidate notice. */
   readonly notify?: () => void
   readonly reply?: (request: ModelRequest) => string
-  readonly clock?: { now: number }
+  readonly receipt?: unknown
 }
 
 async function setup (t: TestContext, setupOptions: SetupOptions = {}) {
@@ -49,7 +49,7 @@ async function setup (t: TestContext, setupOptions: SetupOptions = {}) {
     sendGroupMsg: async (groupId: string | number, message: unknown) => {
       setupOptions.notify?.()
       notices.push(`${String(groupId)}|${String(message)}`)
-      return 'sent'
+      return 'receipt' in setupOptions ? setupOptions.receipt : { message_id: -123 }
     }
   }
   const runtime = await createProductionPersonalMemoryRuntimeV1({
@@ -237,7 +237,7 @@ test('an unreachable group notice leaves the candidate waiting for a person', as
   assert.equal(f.notices.length, 0)
   assert.ok(f.diagnostics.some(item => item.stage === 'notice' && item.outcome === 'failed'))
   // Nothing was announced, so the window never started and the candidate waits for an administrator.
-  assert.match(await f.send('#群记忆 候选'), /公示后 24 小时/)
+  assert.doesNotMatch(await f.send('#群记忆 候选'), /将自动保存/)
   assert.match(await f.send('#群记忆 通过 1'), /已保存 1 条/)
 })
 
@@ -452,7 +452,8 @@ test('daily caps hold per group and globally across groups', async t => {
 async function harness (t: TestContext, options: {
   readonly candidates?: () => readonly unknown[]
   readonly implicitApproval?: () => boolean
-  readonly notify?: () => void
+  readonly notify?: () => unknown
+  readonly timeout?: number
   readonly rebuildLexical?: () => Promise<number>
 } = {}) {
   const { createGroupMemoryLearningV1 } = await import('../../src/runtime/GroupMemoryLearning.js')
@@ -475,19 +476,28 @@ async function harness (t: TestContext, options: {
   const derivedFailures: string[] = []
   const bot = { sendApi: async (_method: string, input: any) => ({ user_id: input.user_id, role: 'member', join_time: 1700000000 }) }
   let batch = 0
-  const learner = createGroupMemoryLearningV1({ botInstanceId: 'groupmate-production', database: canonical.database,
+  const start = () => createGroupMemoryLearningV1({ botInstanceId: 'groupmate-production', database: canonical.database,
     policy, lifecycle, bot: () => bot, enabled: () => true, now,
     implicitApprovalEnabled: options.implicitApproval ?? (() => true),
     ...(options.rebuildLexical === undefined ? {} : { rebuildLexical: options.rebuildLexical }),
     onDerivedIndexFailure: operation => derivedFailures.push(operation),
-    notify: async (_bot, groupId, text) => { options.notify?.(); notices.push(`${groupId}|${text}`) },
+    notify: async (_bot, groupId, text) => {
+      const result = options.notify ? await options.notify() : { message_id: -1 - notices.length }
+      notices.push(`${groupId}|${text}`)
+      return result
+    },
     onDiagnostic: value => stages.push(value),
-    limits: { groupCooldownMs: 1_000, groupDailyExtractions: 10 },
+    limits: { groupCooldownMs: 1_000, groupDailyExtractions: 10, extractionTimeoutMs: options.timeout ?? 30_000 },
     model: { model: () => 'test-model', adapter: { complete: async () => {
       batch += 1
       return turn(JSON.stringify({ candidates: options.candidates?.() ??
         [{ category: '规则', text: `本群禁止刷屏第${batch}条`, evidence: ['m1', 'm2'], confidence: 0.9 }] }))
     } } } })
+  let learner = start()
+  const restart = async () => {
+    await learner.close()
+    learner = start()
+  }
   t.after(async () => await learner.close())
   let sequence = 0
   const say = (userId: string, text: string) => {
@@ -505,7 +515,7 @@ async function harness (t: TestContext, options: {
       json_extract(p.revision_wire, '$.record.consent.state') AS consent,
       json_extract(p.revision_wire, '$.record.consent.approvedByActorRef') AS approver
     FROM heads h JOIN revision_payloads p ON p.memory_id = h.memory_id AND p.revision = h.current_revision`).all()
-  return { learner, canonical, policy, clock, notices, stages, derivedFailures, say, window, rows, heads }
+  return { get learner () { return learner }, restart, canonical, policy, clock, notices, stages, derivedFailures, say, window, rows, heads }
 }
 
 test('an announced candidate saves itself once the veto window passes', async t => {
@@ -657,12 +667,12 @@ test('old pending proposals cannot piggyback on a new notice or the next implici
     await f.window([[ADMIN, input], [MEMBERS[0]!, input]])
     const wire = replacePendingText(f.canonical.database, text)
     f.notices.length = 0
-    input = '本群禁止刷屏第2条'
+    input = '本群要求资料统一归档'
     f.clock.now += 7 * 3_600_000
-    await f.window([[ADMIN, '本群禁止刷屏第2条'], [MEMBERS[0]!, '本群禁止刷屏第2条']])
+    await f.window([[ADMIN, '本群要求资料统一归档'], [MEMBERS[0]!, '本群要求资料统一归档']])
     assert.equal(f.notices.length, 1)
     assert.equal(f.notices[0]!.includes(text + ' [自动]'), allowed, text)
-    assert.match(f.notices[0]!, /2\. 本群禁止刷屏第2条 /u)
+    assert.match(f.notices[0]!, /2\. 本群要求资料统一归档 /u)
     f.clock.now += 25 * 3_600_000
     f.say(MEMBERS[2]!, '继续聊吧')
     await f.learner.waitForIdle()
@@ -670,4 +680,209 @@ test('old pending proposals cannot piggyback on a new notice or the next implici
     assert.equal(f.heads().length, allowed ? 2 : 1, text)
     if (!allowed) assert.equal(f.rows()[0]?.proposal_wire, wire)
   }
+})
+
+const noticeDay = 24 * 3_600_000
+const firstFact = '本群每周五读历史书'
+const secondFact = '本群禁止刷屏'
+type NoticeFixture = Awaited<ReturnType<typeof harness>>
+
+async function proposeFact (f: NoticeFixture, fact: string) {
+  await f.window([[ADMIN, fact], [MEMBERS[0]!, fact]])
+}
+
+async function triggerSweep (f: NoticeFixture, afterMs: number) {
+  f.clock.now += afterMs
+  f.say(MEMBERS[2]!, '换个话题继续聊吧')
+  await f.learner.waitForIdle()
+}
+
+function factSequence (...facts: string[]) {
+  return () => [{ category: '规则', text: facts.shift(), evidence: ['m1', 'm2'], confidence: 0.91 }]
+}
+
+test('a resolved but unconfirmed host notice remains manual in production', async t => {
+  const f = await setup(t, { receipt: { status: 'failed', retcode: 1, data: { message_id: 42 } } })
+  await f.window()
+  assert.equal(f.pending(), 1)
+  assert.ok(f.diagnostics.some(item => item.stage === 'notice' && item.outcome === 'failed'))
+  assert.doesNotMatch(await f.send('#群记忆 候选'), /将自动保存/u)
+  assert.match(await f.send('#群记忆 拒绝 1'), /已拒绝 1 条/u)
+})
+
+test('only confirmed notice receipts grant a window and diagnostics never echo the receipt', async t => {
+  let read = false
+  const unsafe = Object.defineProperty({}, 'message_id', { get () { read = true; return 12 } })
+  for (const result of [false, true, undefined, null, {}, 'sent', unsafe, { message_id: '' }, { message_id: 0 },
+    { message_id: '0' }, { message_id: 7, messageId: 8 }, { status: 'ok', retcode: 0, data: null },
+    { status: 'failed', retcode: 1, message_id: 123, data: { message_id: 123 } }]) {
+    const f = await harness(t, { candidates: factSequence(firstFact), notify: () => result })
+    await proposeFact(f, firstFact)
+    await triggerSweep(f, noticeDay)
+    assert.deepEqual([f.learner.inspect().notices, f.heads().length, f.rows().length], [0, 0, 1])
+    assert.ok(f.stages.some(item => item.stage === 'notice' && item.outcome === 'failed'))
+  }
+  assert.equal(read, false)
+  for (const result of [{ messageId: 'notice-test' }, { status: 'ok', retcode: 0, data: { message_id: -37 } }]) {
+    const f = await harness(t, { candidates: factSequence(firstFact), notify: () => result })
+    await proposeFact(f, firstFact)
+    await triggerSweep(f, noticeDay)
+    assert.deepEqual([f.learner.inspect().notices, f.heads().length], [1, 1])
+    assert.doesNotMatch(JSON.stringify(f.stages), /notice-test|message_id|历史书|-37/u)
+  }
+})
+
+test('notice timing begins at confirmation and repeat announcements never reset an older window', async t => {
+  const f = await harness(t, { candidates: factSequence(firstFact, secondFact), notify: () => {
+    f.clock.now += 1_234
+    return { message_id: 10 }
+  } })
+  await proposeFact(f, firstFact)
+  const firstConfirmed = f.clock.now
+  f.clock.now += 7 * 3_600_000
+  await proposeFact(f, secondFact)
+  const secondConfirmed = f.clock.now
+  assert.equal(f.notices.length, 2)
+  assert.ok(f.notices[1]!.includes(firstFact) && f.notices[1]!.includes(secondFact))
+  await triggerSweep(f, firstConfirmed + noticeDay - 60_000 - f.clock.now)
+  assert.equal(f.heads().length, 0)
+  await triggerSweep(f, 59_999)
+  assert.equal(f.heads().length, 0)
+  await triggerSweep(f, 1)
+  assert.deepEqual(f.heads().map(row => row.text), [firstFact])
+  await triggerSweep(f, secondConfirmed + noticeDay - f.clock.now)
+  assert.deepEqual(f.heads().map(row => row.text).sort(), [firstFact, secondFact].sort())
+  await triggerSweep(f, noticeDay)
+  assert.deepEqual([f.rows('approved').length, f.heads().length, f.learner.inspect().implicitApprovals], [2, 2, 2])
+})
+
+test('an amended candidate cannot inherit the first notice even with a matching creation time and ID', async t => {
+  const f = await harness(t, { candidates: factSequence(firstFact) })
+  await proposeFact(f, firstFact)
+  const wire = replacePendingText(f.canonical.database, '本群每周六读历史书')
+  await triggerSweep(f, noticeDay)
+  assert.equal(f.heads().length, 0)
+  assert.equal(f.rows()[0]?.proposal_wire, wire)
+})
+
+test('an unconfirmed second notice cannot borrow the earlier deadline', async t => {
+  let count = 0
+  const f = await harness(t, { candidates: factSequence(firstFact, secondFact), notify: () =>
+    ++count === 1 ? { message_id: 100 } : false })
+  await proposeFact(f, firstFact)
+  f.clock.now += 7 * 3_600_000
+  await proposeFact(f, secondFact)
+  await triggerSweep(f, noticeDay)
+  assert.deepEqual(f.heads().map(row => row.text), [firstFact])
+  assert.equal(f.rows().length, 1)
+})
+
+test('a pending candidate expires exactly at seven days even with a notice', async t => {
+  const f = await harness(t, { candidates: factSequence(firstFact) })
+  await proposeFact(f, firstFact)
+  await triggerSweep(f, 7 * noticeDay)
+  assert.equal(f.heads().length, 0)
+  assert.equal(f.rows('approved').length, 0)
+})
+
+test('approval re-evaluates conflicts created after proposal including an earlier item in the same sweep', async t => {
+  const variation = '本群禁止刷屏第2条'
+  const f = await harness(t, { candidates: factSequence(secondFact, variation) })
+  await proposeFact(f, secondFact)
+  f.clock.now += 7 * 3_600_000
+  await proposeFact(f, variation)
+  assert.deepEqual(f.rows().map(row => JSON.parse(String(row.proposal_wire)).conflict.state), ['none', 'none'])
+  await triggerSweep(f, noticeDay)
+  await triggerSweep(f, noticeDay)
+  assert.deepEqual(f.heads().map(row => row.text), [secondFact])
+  assert.equal(JSON.parse(String(f.rows()[0]!.proposal_wire)).text, variation)
+})
+
+test('lost notice state and owner or group switch changes cannot revive a prior window', async t => {
+  const { observeGroupLearningSetting } = await import('../../src/runtime/config-persistence.js')
+  for (const reset of ['restart', 'group', 'owner', 'learning', 'off', 'unchanged']) {
+    let implicit = true
+    const f = await harness(t, { candidates: factSequence(firstFact), implicitApproval: () => implicit })
+    await proposeFact(f, firstFact)
+    if (reset === 'restart') await f.restart()
+    if (reset === 'group') {
+      const scope = { botInstanceId: 'groupmate-production', accountId: BOT, groupId: GROUP }
+      for (const value of [false, true]) {
+        f.policy.decide(scope, 'group_memory', value, 'actor:admin', new Date(f.clock.now).toISOString())
+      }
+    }
+    if (reset === 'owner' || reset === 'learning') {
+      const key = reset === 'owner' ? 'groupMemoryAutoApprovalEnabled' : 'groupMemoryLearningEnabled'
+      observeGroupLearningSetting(key, true, false)
+      observeGroupLearningSetting(key, false, true)
+    }
+    if (reset === 'off') {
+      implicit = false
+      await triggerSweep(f, 5_000)
+      implicit = true
+    }
+    if (reset === 'unchanged') {
+      observeGroupLearningSetting('groupMemoryLearningEnabled', true, true)
+      observeGroupLearningSetting('debug', true, false)
+    }
+    await triggerSweep(f, noticeDay)
+    assert.equal(f.heads().length, reset === 'unchanged' ? 1 : 0, reset)
+    assert.equal(f.rows().length, reset === 'unchanged' ? 0 : 1, reset)
+  }
+})
+
+test('after restart a new notice starts a full window even for previously announced items', async t => {
+  const f = await harness(t, { candidates: factSequence(firstFact, secondFact) })
+  await proposeFact(f, firstFact)
+  await f.restart()
+  f.clock.now += noticeDay
+  await proposeFact(f, secondFact)
+  await triggerSweep(f, noticeDay - 1)
+  assert.equal(f.heads().length, 0)
+  await triggerSweep(f, 1)
+  assert.deepEqual(f.heads().map(row => row.text).sort(), [firstFact, secondFact].sort())
+})
+
+test('a late host receipt cannot restore a discarded or timed out window', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  for (const cancel of ['discard', 'timeout']) {
+    let started!: () => void, acknowledge!: () => void
+    const ready = new Promise<void>(resolve => { started = resolve })
+    const pending = new Promise<void>(resolve => { acknowledge = resolve })
+    const f = await harness(t, { candidates: factSequence(firstFact), timeout: 3_000, notify: async () => {
+      started()
+      await pending
+      return { message_id: 42 }
+    } })
+    const processing = proposeFact(f, firstFact)
+    await ready
+    if (cancel === 'discard') f.learner.discard(BOT, GROUP)
+    else t.mock.timers.tick(3_000)
+    await processing
+    assert.equal(f.learner.inspect().running, false)
+    acknowledge()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    await triggerSweep(f, noticeDay)
+    assert.deepEqual([f.notices.length, f.learner.inspect().notices, f.heads().length], [1, 0, 0], cancel)
+    assert.equal(f.rows().length, 1)
+  }
+})
+
+test('the automatic deadline covers only text that fits completely on a notice line', async t => {
+  for (const length of [120, 121]) {
+    const text = '本群要求' + '绘'.repeat(length - 6) + '收尾'
+    const f = await harness(t, { candidates: factSequence(text) })
+    await proposeFact(f, text)
+    assert.equal(f.notices.length, 1)
+    assert.equal(f.notices[0]!.includes('将自动保存'), length === 120)
+    assert.equal(f.notices[0]!.includes('收尾'), length === 120)
+    await triggerSweep(f, noticeDay)
+    assert.equal(f.heads().length, length === 120 ? 1 : 0)
+    assert.equal(f.rows().length, length === 120 ? 0 : 1)
+  }
+  const text = '本群要求' + '绘'.repeat(115) + '收尾'
+  const f = await setup(t, { reply: () => JSON.stringify({ candidates: factSequence(text)() }) })
+  await f.window([[ADMIN, text], [MEMBERS[0]!, text]])
+  assert.doesNotMatch(f.notices[0]!, /收尾|将自动保存/u)
+  assert.match(await f.send('#群记忆 候选'), /收尾/u)
 })
