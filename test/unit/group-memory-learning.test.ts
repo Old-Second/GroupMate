@@ -40,11 +40,14 @@ async function setup (t: TestContext, setupOptions: SetupOptions = {}) {
   const diagnostics: any[] = []
   const notices: string[] = []
   const roles = new Map<string, string>([[ADMIN, 'admin'], [OTHER_ADMIN, 'admin'], [BOT, 'member']])
+  let onLookup: ((id: string, fresh: boolean) => void) | undefined
   let joined = 1700000000
   const bot = {
-    sendApi: async (_method: string, input: any) => ({
-      user_id: input.user_id, group_id: input.group_id,
-      role: roles.get(String(input.user_id)) ?? 'member', join_time: joined }),
+    sendApi: async (_method: string, input: any) => {
+      onLookup?.(String(input.user_id), input.no_cache === true)
+      return { user_id: input.user_id, group_id: input.group_id,
+        role: roles.get(String(input.user_id)) ?? 'member', join_time: joined }
+    },
     // The proactive candidate notice goes out through the ordinary host group send.
     sendGroupMsg: async (groupId: string | number, message: unknown) => {
       setupOptions.notify?.()
@@ -87,9 +90,9 @@ async function setup (t: TestContext, setupOptions: SetupOptions = {}) {
     for (let i = lines.length; i < 20; i += 1) say(MEMBERS[i % MEMBERS.length]!, `普通闲聊第${i}句`)
     await runtime.waitForGroupLearningIdle!()
   }
-  const send = async (text: string, userId = ADMIN) => {
+  const send = async (text: string, userId = ADMIN, messageId?: string) => {
     const replies: string[] = []
-    await runtime.commands.handle({ event: event(userId, text), text,
+    await runtime.commands.handle({ event: event(userId, text, messageId ? { message_id: messageId } : {}), text,
       replyText: async value => { replies.push(value) }, sendPrivateFile: async () => undefined })
     return replies.join('\n')
   }
@@ -102,6 +105,7 @@ async function setup (t: TestContext, setupOptions: SetupOptions = {}) {
   }
   const pending = () => Number(db.prepare("SELECT count(*) AS n FROM proposals WHERE state = 'pending'").get()?.n)
   return { runtime, db, requests, diagnostics, notices, roles, say, window, send, recall, pending, directory,
+    onLookup: (observe: NonNullable<typeof onLookup>) => { onLookup = observe },
     setJoined: (value: number) => { joined = value } }
 }
 
@@ -885,4 +889,71 @@ test('the automatic deadline covers only text that fits completely on a notice l
   await f.window([[ADMIN, text], [MEMBERS[0]!, text]])
   assert.doesNotMatch(f.notices[0]!, /收尾|将自动保存/u)
   assert.match(await f.send('#群记忆 候选'), /收尾/u)
+})
+
+async function reviewPair (t: TestContext) {
+  const f = await setup(t, { reply: () => JSON.stringify({ candidates: [
+    { category: '规则', text: firstFact, evidence: ['m1', 'm2'], confidence: 0.95 },
+    { category: '规则', text: secondFact, evidence: ['m3', 'm4'], confidence: 0.95 }
+  ] }) })
+  await f.window([[ADMIN, firstFact], [MEMBERS[0]!, firstFact], [ADMIN, secondFact], [MEMBERS[0]!, secondFact]])
+  assert.equal(f.pending(), 2)
+  return f
+}
+
+test('a replayed QQ review cannot apply the old ordinal to another proposal', async t => {
+  for (const action of ['通过', '拒绝']) {
+    const f = await reviewPair(t)
+    const command = '#群记忆 ' + action + ' 1'
+    assert.match(await f.send(command, ADMIN, 'review-1'), /已(?:保存|拒绝) 1 条/u)
+    assert.equal(f.pending(), 1)
+    assert.match(await f.send(command, ADMIN, 'review-1'), /已处理|已发生变化/u)
+    assert.equal(f.pending(), 1)
+    assert.match(await f.send(command, ADMIN, 'review-2'), /已(?:保存|拒绝) 1 条/u)
+    assert.equal(f.pending(), 0)
+  }
+})
+
+test('each batch item checks live administrator role and group lifecycle again before writing', async t => {
+  for (const action of ['通过', '拒绝']) {
+    for (const failure of ['revoked', 'rejoined']) {
+      const f = await reviewPair(t)
+      let liveBotChecks = 0
+      f.onLookup((id, fresh) => {
+        if (id === BOT && fresh) liveBotChecks++
+        if (f.pending() === 1) {
+          if (failure === 'revoked') f.roles.set(ADMIN, 'member')
+          else f.setJoined(1800000000)
+        }
+      })
+      const reply = await f.send('#群记忆 ' + action + ' 全部')
+      assert.match(reply, /已(?:保存|拒绝) 1 条/u)
+      assert.match(reply, /未处理 1 条/u)
+      assert.equal(f.pending(), 1, failure)
+      assert.ok(liveBotChecks >= 2)
+    }
+  }
+})
+
+test('two competing reviews of one snapshot yield one decision and leave the other item pending', async t => {
+  const f = await reviewPair(t)
+  const replies = await Promise.all([f.send('#群记忆 拒绝 1', ADMIN), f.send('#群记忆 通过 1', OTHER_ADMIN)])
+  assert.equal(replies.filter(text => /已(?:保存|拒绝) 1 条/u.test(text)).length, 1)
+  assert.equal(f.pending(), 1)
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM proposals WHERE state IN ('approved','rejected')").get()?.n, 1)
+})
+
+test('an updated target cannot pass a review that selected an earlier revision', async t => {
+  const f = await setup(t)
+  await f.window()
+  const writer = new DatabaseSync(path.join(f.directory, 'personal-memory.sqlite'))
+  t.after(() => writer.close())
+  let refreshed = 0
+  f.onLookup(id => {
+    if (id === ADMIN && ++refreshed === 2) replacePendingText(writer, '本群禁止广告')
+  })
+  const reply = await f.send('#群记忆 通过 1')
+  assert.equal(f.pending(), 1)
+  assert.match(reply, /未处理 1 条|已发生变化/u)
+  assert.equal(f.db.prepare('SELECT count(*) n FROM heads').get()?.n, 0)
 })

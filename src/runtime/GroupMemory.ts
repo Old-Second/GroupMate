@@ -19,7 +19,17 @@ import type { PersonalMemoryCommandPortV1, PersonalMemoryCommandRequestV1 } from
 import type { PersonalMemoryExportDeliveryV1 } from './yunzai-personal-memory-controller.js'
 import { createYunzaiSceneParticipantDirectoryV1, type YunzaiPersonalMemoryRecallInputV1 } from './yunzai-scene-participant-directory.js'
 import { awaitMemoryOperation } from './await-memory-operation.js'
-import { selectGroupMemoryCandidates, GROUP_MEMORY_CANDIDATE_PAGE_V1, GROUP_MEMORY_IMPLICIT_APPROVAL_HOURS_V1, groupMemoryCandidateLineV1, issueGroupMemoryPolicyApprovalCapabilityV1, listGroupMemoryCandidateRowsV1, type GroupMemoryCandidateRowV1 } from './group-memory-candidates.js'
+import { createGroupReviewGuard } from './group-memory-review.js'
+import {
+  GROUP_MEMORY_CANDIDATE_PAGE_V1,
+  GROUP_MEMORY_IMPLICIT_APPROVAL_HOURS_V1,
+  groupMemoryCandidateLineV1,
+  issueGroupMemoryPolicyApprovalCapabilityV1,
+  listGroupMemoryCandidateRowsV1,
+  matchesGroupCandidate,
+  selectGroupMemoryCandidates,
+  type GroupMemoryCandidateRowV1
+} from './group-memory-candidates.js'
 import type { GroupMemoryFeatureV1, GroupMemoryPolicyStoreV1, GroupMemoryPolicyV1 } from './GroupMemoryPolicy.js'
 
 interface GroupMemoryOptions {
@@ -86,6 +96,7 @@ export function groupMemoryTextV1 (value: string): string {
 
 /** Uses existing canonical/FTS ports; no extra database, polling worker or vector service. */
 export function createGroupMemoryV1 (options: GroupMemoryOptions) {
+  const claimReview = createGroupReviewGuard(options.database)
   const participants = createYunzaiSceneParticipantDirectoryV1()
   const issuer = createMemoryAccessCapabilityIssuerV1(() => true)
   const root = createMemoryLifecycleAuthorityRootV1(() => true)
@@ -143,12 +154,11 @@ export function createGroupMemoryV1 (options: GroupMemoryOptions) {
         groupTitle: identity.groupTitle, groupRole: role, displayName: identity.displayName },
       scene: { kind: 'group', groupId: scene.groupId, groupLifecycleId: scene.groupLifecycleId, groupName: scene.groupName },
       normalizedText: boundedExcerpt(text), observedAt: now, resourceRefs: [] })
-    return { namespace, namespaceRef, generation, accountId, now, actorRef, access, actor, source, role }
+    return { namespace, namespaceRef, generation, accountId, now, actorRef, access, actor, source, role, policy, signal }
   }
   type Auth = Awaited<ReturnType<typeof authorize>>
-  // One command may review several candidates, so the aggregate discriminates the command ref.
-  const ref = (auth: Auth, op: string, aggregate = ''): string =>
-    `command:${digest(`${auth.source.sourceId}\0${auth.access.sceneRef}\0${op}\0${aggregate}`)}`
+  const ref = (auth: Auth, op: string): string =>
+    `command:${digest(`${auth.source.sourceId}\0${auth.access.sceneRef}\0${op}\0`)}`
   const controlBase = (auth: Auth) => ({ schemaVersion: 1, botInstanceId: options.botInstanceId,
     accountId: auth.accountId, sceneRef: auth.access.sceneRef, namespaceRef: auth.namespaceRef,
     generation: auth.generation, actorRef: auth.actorRef, access: auth.access, actor: auth.actor })
@@ -161,8 +171,8 @@ export function createGroupMemoryV1 (options: GroupMemoryOptions) {
   }
   const mutate = async (auth: Auth, operation: MemoryLifecycleCommandOperationV1,
     material: MemoryLifecycleCommandMaterialV1, before?: MemoryRevisionV2 | MemoryProposalV2,
-    authority?: MemoryLifecycleEnvelopeAuthorityV1, aggregate = '') => {
-    const command = createMemoryLifecycleCommandV1({ commandRef: ref(auth, operation, aggregate), operation,
+    authority?: MemoryLifecycleEnvelopeAuthorityV1, commandRef = ref(auth, operation)) => {
+    const command = createMemoryLifecycleCommandV1({ commandRef, operation,
       initiatedByActorRef: auth.actorRef, namespaceRef: auth.namespaceRef,
       expectedNamespaceGeneration: auth.generation,
       aggregateRef: before === undefined ? null : 'proposalId' in before ? before.proposalId : before.memoryId,
@@ -276,7 +286,7 @@ export function createGroupMemoryV1 (options: GroupMemoryOptions) {
       result.effectiveState !== 'pending') throw new GroupMemoryError('候选不存在或已过期。')
     return result.value
   }
-  const approveProposal = async (auth: Auth, proposal: MemoryProposalV2): Promise<void> => {
+  const approveProposal = async (auth: Auth, proposal: MemoryProposalV2, commandRef: string): Promise<void> => {
     groupMemoryTextV1(proposal.text)
     // A member proposal still needs someone other than its proposer and its quoted speakers.
     // A model candidate has no self-nomination problem: its evidence is ordinary group chat and an
@@ -299,7 +309,7 @@ export function createGroupMemoryV1 (options: GroupMemoryOptions) {
       }
     }
     const policyConsent = proposal.consentRequirement !== 'explicit'
-    const approval = buildMemoryProposalApprovalBundleV1({ commandRef: ref(auth, 'proposal.approve', proposal.proposalId), operation: 'proposal.approve',
+    const approval = buildMemoryProposalApprovalBundleV1({ commandRef, operation: 'proposal.approve',
       namespaceRef: auth.namespaceRef, namespaceGeneration: auth.generation, proposal,
       approvedByActorRef: auth.actorRef, freshNow: auth.now,
       // Candidates created while the notice window is on carry `group_policy` consent, which admits
@@ -311,7 +321,7 @@ export function createGroupMemoryV1 (options: GroupMemoryOptions) {
           proposal, namespace: auth.namespace, namespaceRef: auth.namespaceRef, generation: auth.generation,
           botInstanceId: options.botInstanceId, accountId: auth.accountId, sceneRef: auth.access.sceneRef,
           actorRef: auth.actorRef, actorUserId: auth.source.actor.userId, now: auth.now }) }
-      : undefined, proposal.proposalId)
+      : undefined, commandRef)
   }
   /** One command reviews several candidates; each outcome is echoed by text, never by ordinal alone. */
   const reviewCandidates = async (auth: Auth, body: string, approve: boolean, culture: boolean,
@@ -319,29 +329,48 @@ export function createGroupMemoryV1 (options: GroupMemoryOptions) {
     requireAdmin(auth)
     const rows = selectGroupMemoryCandidates(candidateRows(auth, culture), body)
     if (typeof rows === 'string') throw new GroupMemoryError(rows)
+    const messageId = auth.source.messageId
+    if (!messageId) throw new GroupMemoryError('无法核实当前消息编号。')
+    const review = claimReview(auth.namespaceRef, auth.actorRef, messageId)
+    if (!review) throw new GroupMemoryError('这条审核消息已处理或正在处理，请核对最新候选。')
     const done: string[] = []
     const failed: string[] = []
     let savedCulture = false
-    for (const row of rows) {
-      try {
-        const proposal = await pendingProposal(auth, row.proposalId)
-        if (culture && proposal.kind !== 'group_culture') {
-          throw new GroupMemoryError('这不是当前群可审核的文化候选。')
-        }
-        if (!approve) {
-          await mutate(auth, 'proposal.reject', null, proposal, undefined, proposal.proposalId)
-        } else {
-          requireWritable(event)
-          if (row.culture && !cultureEnabled(event)) {
-            throw new GroupMemoryError('当前群文化已由管理员关闭；群管理员可发送“#群文化 开启”后再审核文化候选。')
+    try {
+      for (const [index, row] of rows.entries()) {
+        try {
+          const current = await authorize(event, auth.source.normalizedText, messageId, auth.signal, true, true, false)
+          requireAdmin(current)
+          if (auth.namespaceRef !== current.namespaceRef || auth.generation !== current.generation ||
+            auth.actorRef !== current.actorRef) throw new GroupMemoryError('当前群或成员身份已发生变化，请重新查看。')
+          const proposal = await pendingProposal(current, row.proposalId)
+          const policy = groupPolicy(event)
+          if (auth.signal.aborted || !options.enabled() || !policy || !matchesGroupCandidate(row, proposal) ||
+            policy.group_memory.generation !== auth.policy.group_memory.generation ||
+            (row.culture && policy.group_culture.generation !== auth.policy.group_culture.generation)) {
+            throw new GroupMemoryError('审核条件或候选已发生变化，请重新查看。')
           }
-          await approveProposal(auth, proposal)
-          savedCulture = savedCulture || row.culture
+          if (culture && proposal.kind !== 'group_culture') {
+            throw new GroupMemoryError('这不是当前群可审核的文化候选。')
+          }
+          const commandRef = review.slots[index]!
+          if (!approve) {
+            await mutate(current, 'proposal.reject', null, proposal, undefined, commandRef)
+          } else {
+            requireWritable(event)
+            if (row.culture && !cultureEnabled(event)) {
+              throw new GroupMemoryError('当前群文化已由管理员关闭；群管理员可发送“#群文化 开启”后再审核文化候选。')
+            }
+            await approveProposal(current, proposal, commandRef)
+            savedCulture = savedCulture || row.culture
+          }
+          done.push(`${row.culture ? '[文化] ' : ''}${admittedGroupText(proposal.text) ?? '[内容已隐藏]'}`)
+        } catch (error) {
+          failed.push(`${row.ordinal}. ${error instanceof GroupMemoryError ? error.message : '操作未完成。'}`)
         }
-        done.push(`${row.culture ? '[文化] ' : ''}${admittedGroupText(proposal.text) ?? '[内容已隐藏]'}`)
-      } catch (error) {
-        failed.push(`${row.ordinal}. ${error instanceof GroupMemoryError ? error.message : '操作未完成。'}`)
       }
+    } finally {
+      review.release()
     }
     const verb = approve ? '已保存' : '已拒绝'
     const lines = done.length === 0 ? [] : [`${verb} ${done.length} 条：`, ...done]
