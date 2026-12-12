@@ -16,6 +16,7 @@ import {
   releaseBrowserAfterRender
 } from '../dist/runtime/browser-release.js'
 import { createChatErrorLog } from '../dist/runtime/safe-chat-logging.js'
+import { safeActorId } from '../dist/runtime/web-request-guards.js'
 import fetch, { FormData, fileFromSync } from 'node-fetch'
 import https from 'https'
 let _puppeteer
@@ -442,10 +443,10 @@ export async function getPublicIP () {
 }
 
 export async function getUserData (user) {
-  const dir = 'resources/ChatGPTCache/user'
-  const filename = `${user}.json`
-  const filepath = path.join(dir, filename)
   try {
+    const actor = safeActorId(user)
+    if (!actor) throw new TypeError('user cache id is invalid')
+    const filepath = path.join('resources/ChatGPTCache/user', `${actor}.json`)
     let data = fs.readFileSync(filepath, 'utf8')
     return JSON.parse(data)
   } catch (error) {

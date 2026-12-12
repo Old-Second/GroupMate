@@ -4,11 +4,6 @@
       "count": 3
     }
   },
-  "server/index.js": {
-    "no-useless-escape": {
-      "count": 3
-    }
-  },
   "src/agent/memory/memory-canonical-wire.ts": {
     "no-empty": {
       "count": 3

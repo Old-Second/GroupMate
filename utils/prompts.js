@@ -3,8 +3,17 @@ import fs from 'fs'
 import path from 'node:path'
 import { mkdirs } from './common.js'
 import { resolvePluginPath } from '../dist/runtime/plugin-context.js'
+import { safePromptName } from '../dist/runtime/web-request-guards.js'
 
 const promptsDirectory = resolvePluginPath('prompts')
+
+// 设定名直接作为文件名使用，这里在写入/删除的落地点统一拒绝可越界的名字，
+// 使 Web 入口和 QQ 命令入口共用同一道校验。
+function promptFileStem (name) {
+  const safe = safePromptName(name)
+  if (!safe) throw new TypeError('prompt name is invalid')
+  return safe
+}
 
 export function readPrompts () {
   let prompts = []
@@ -48,21 +57,23 @@ export function getPromptByName (name) {
 }
 
 export function saveOnePrompt (name, content, examples) {
+  const stem = promptFileStem(name)
   mkdirs(promptsDirectory)
-  let filePath = path.join(promptsDirectory, `${name}.txt`)
+  let filePath = path.join(promptsDirectory, `${stem}.txt`)
   fs.writeFileSync(filePath, content)
   if (examples) {
-    let examplePath = path.join(promptsDirectory, `${name}_example.json`)
+    let examplePath = path.join(promptsDirectory, `${stem}_example.json`)
     fs.writeFileSync(examplePath, JSON.stringify(examples))
   }
 }
 
 export function deleteOnePrompt (name) {
+  const stem = promptFileStem(name)
   mkdirs(promptsDirectory)
-  let filePath = path.join(promptsDirectory, `${name}.txt`)
+  let filePath = path.join(promptsDirectory, `${stem}.txt`)
   fs.unlinkSync(filePath)
   try {
-    let examplePath = path.join(promptsDirectory, `${name}_example.json`)
+    let examplePath = path.join(promptsDirectory, `${stem}_example.json`)
     fs.unlinkSync(examplePath)
   } catch (err) {}
 }

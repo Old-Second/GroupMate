@@ -2,6 +2,7 @@ import plugin from '../../../lib/plugins/plugin.js'
 import { Config } from '../utils/config.js'
 import { getMasterQQ, limitString, makeForwardMsg, maskQQ, getUin } from '../utils/common.js'
 import { deleteOnePrompt, getPromptByName, readPrompts, saveOnePrompt } from '../utils/prompts.js'
+import { safePromptName } from '../dist/runtime/web-request-guards.js'
 import AzureTTS from '../utils/tts/microsoft-azure.js'
 import { resolvePluginPath } from '../dist/runtime/plugin-context.js'
 export class help extends plugin {
@@ -133,6 +134,10 @@ export class help extends plugin {
       await e.reply('你要删除哪个设定呢？')
       return
     }
+    if (!safePromptName(promptName)) {
+      await e.reply('设定名称不合法，请换一个不含路径分隔符的名称。')
+      return
+    }
     deleteOnePrompt(promptName)
     await e.reply(`设定${promptName}已删除。`)
   }
@@ -151,6 +156,11 @@ export class help extends plugin {
       // this.finish('addPromptName')
       // return
     }
+    if (!safePromptName(name)) {
+      await this.reply('设定名称不合法，请换一个不含路径分隔符的名称。', true)
+      this.finish('addPromptName')
+      return
+    }
     await redis.set('CHATGPT:ADD_PROMPT_NAME', name)
     await this.reply('请输入设定内容', true)
     this.finish('addPromptName')
@@ -161,6 +171,12 @@ export class help extends plugin {
     if (!this.e.msg) return
     let content = this.e.msg
     let name = await redis.get('CHATGPT:ADD_PROMPT_NAME')
+    if (!safePromptName(name)) {
+      await redis.del('CHATGPT:ADD_PROMPT_NAME')
+      await this.reply('设定名称不合法，已取消本次添加。', true)
+      this.finish('addPromptContext')
+      return
+    }
     saveOnePrompt(name, content)
     await redis.del('CHATGPT:ADD_PROMPT_NAME')
     await this.reply('设定添加成功', true)
@@ -382,6 +398,11 @@ export class help extends plugin {
           return true
         }
         const { prompt, title, examples } = r.data
+        // title 来自远端分享站，旧实现把它直接当成文件名写盘。
+        if (!safePromptName(title)) {
+          await e.reply('导入失败：分享的设定名称不合法')
+          return true
+        }
         saveOnePrompt(title, prompt, examples)
         e.reply(`导入成功。您现在可以使用 #chatgpt使用设定${title} 来体验这个设定了。`)
       } else {

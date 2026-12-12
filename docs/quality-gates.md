@@ -25,7 +25,7 @@
 
 ### baseline 现状与收敛
 
-`eslint-suppressions.json` 为 59 个文件、149 条：`no-empty` 133、`no-useless-escape` 8、`no-regex-spaces` 7、`no-constant-condition` 1。
+`eslint-suppressions.json` 目前覆盖 55 个文件、138 条。各规则分别为 `no-empty` 125、`no-useless-escape` 5、`no-regex-spaces` 7、`no-constant-condition` 1。
 
 收敛方式：
 
@@ -40,6 +40,7 @@
 | 入口 | 为什么手动 |
 | --- | --- |
 | `pnpm run verify:phase6` / `verify:phase7` / `verify:phase7b` / `verify:phase7c` / `verify:phase7d` | 阶段验收编排，会重跑整套构建与测试并派生带 RSS 阈值的子进程，耗时数分钟且结果依赖宿主内存 |
+| `pnpm run verify:phase12` | 单独复核可选 Web 服务的构建、类型、路由行为和静态保护检查。CI 已包含这些离线用例。路由用 Fastify 注入请求，宿主、QQ、Redis 和锅巴均用替身，不会启动外部监听 |
 | `pnpm run test:resources:phase6` / `test:resources:phase7` | 直接断言 RSS 上限（20–50 MiB），共享 CI 机器上不稳定 |
 | `node scripts/measure-memory.mjs` | Phase 5 的 RSS 测量对，同样依赖宿主内存；CI 只做语法检查 |
 | `pnpm run test:redis:phase6` | 需要 `GROUPMATE_REDIS_URL`；没有配置时只会返回 `skipped`，进 CI 不产生信号 |

@@ -9,10 +9,12 @@ import path from 'path'
 import websocketclient from 'ws'
 
 import { Config } from '../utils/config.js'
-import { UserInfo, GetUser, AddUser, ReplaceUsers } from './modules/user_data.js'
+import { UserInfo, AddUser, ReplaceUsers } from './modules/user_data.js'
 import { getPublicIP, getUserData, getMasterQQ, randomString, getUin } from '../utils/common.js'
 import { resolvePluginPath } from '../dist/runtime/plugin-context.js'
 import { createPendingIndicatorConfigPort } from '../dist/runtime/presentation/pending-indicator-config.js'
+import { createWebSocketSessions } from '../dist/runtime/web-session-registry.js'
+import { safeActorId, safeCacheKey, safeCacheKeyFromHref } from '../dist/runtime/web-request-guards.js'
 
 import webRoute from './modules/web_route.js'
 import webUser from './modules/user.js'
@@ -129,8 +131,10 @@ export async function createServer () {
   })
 
   async function setUserData (qq, data) {
+    const actor = safeActorId(qq)
+    if (!actor) throw new TypeError('user cache id is invalid')
     const dir = 'resources/ChatGPTCache/user'
-    const filename = `${qq}.json`
+    const filename = `${actor}.json`
     const filepath = path.join(dir, filename)
     fs.mkdirSync(dir, { recursive: true })
     fs.writeFileSync(filepath, JSON.stringify(data))
@@ -159,17 +163,21 @@ export async function createServer () {
   // 页面数据获取
   server.post('/page', async (request, reply) => {
     const body = request.body || {}
-    if (body.code) {
-      const pattern = /^[a-zA-Z0-9]+$/
-      if (!pattern.test(body.code)) {
-        reply.send({ error: 'bad request' })
-      }
-      const dir = 'resources/ChatGPTCache/page'
-      const filename = body.code + '.json'
-      const filepath = path.join(dir, filename)
-      let data = fs.readFileSync(filepath, 'utf8')
-      reply.send(data)
+    // 旧实现在校验失败后没有 return，仍会按未校验的 code 去读文件。
+    const code = safeCacheKey(body.code)
+    if (!code) {
+      reply.send({ error: 'bad request' })
+      return reply
     }
+    const dir = 'resources/ChatGPTCache/page'
+    const filename = code + '.json'
+    const filepath = path.join(dir, filename)
+    if (!fs.existsSync(filepath)) {
+      reply.send({ error: 'not found' })
+      return reply
+    }
+    let data = fs.readFileSync(filepath, 'utf8')
+    reply.send(data)
     return reply
   })
   // 帮助内容获取
@@ -181,18 +189,26 @@ export async function createServer () {
       const filepath = path.join(dir, filename)
       let data = fs.readFileSync(filepath, 'utf8')
       data = JSON.parse(data)
-      reply.send(data[body.use])
-    }
+      // 直接索引会把 __proto__、constructor 等原型成员反射回响应。
+      reply.send(typeof body.use === 'string' && Object.hasOwn(data, body.use) ? data[body.use] : {})
+    } else reply.send({})
     return reply
   })
   // 创建页面缓存内容
   server.post('/cache', async (request, reply) => {
     const body = request.body || {}
     if (body.content) {
+      // 该入口会按请求字段写文件，必须先有有效会话，并且只写自己的用户缓存。
+      const session = UserInfo(request.cookies.token || body.token)
+      const actor = session ? safeActorId(session.user) : null
+      const entry = safeCacheKey(body.entry)
+      if (!session || !actor || !entry) {
+        reply.send({ error: 'bad request' })
+        return reply
+      }
       const dir = 'resources/ChatGPTCache/page'
-      const filename = body.entry + '.json'
+      const filename = entry + '.json'
       const filepath = path.join(dir, filename)
-      const regexUrl = /\b((?:https?|ftp|file):\/\/[-a-zA-Z0-9+&@#\/%?=~_|!:,.;]*[-a-zA-Z0-9+&@#\/%=~_|])/g
       const ip = await getPublicIP()
       const botName = Config.assistantLabel || 'GroupMate'
       try {
@@ -205,7 +221,7 @@ export async function createServer () {
           question: body.content.prompt,
           message: body.content.content,
           group: body.content.group,
-          herf: `http://${body.cacheHost || (ip + ':' + Config.serverPort || 3321)}/page/${body.entry}`,
+          herf: `http://${body.cacheHost || (ip + ':' + Config.serverPort || 3321)}/page/${entry}`,
           quote: body.content.quote,
           images: body.content.images || [],
           suggest: body.content.suggest || [],
@@ -225,8 +241,8 @@ export async function createServer () {
           },
           time: new Date()
         }
-        fs.writeFileSync(filepath, JSON.stringify(data))
-        const user = await getUserData(body.qq)
+        fs.writeFileSync(filepath, JSON.stringify(data), { flag: 'wx' })
+        const user = await getUserData(actor)
         user.chat.push({
           user: data.user,
           bot: data.bot,
@@ -235,50 +251,59 @@ export async function createServer () {
           model: data.model,
           time: data.time
         })
-        await setUserData(body.qq, user)
-        reply.send({ file: body.entry, cacheUrl: `http://${ip}:${Config.serverPort || 3321}/page/${body.entry}` })
-      } catch (err) {
-        server.log.error(`用户生成缓存${body.entry}时发生错误： ${err}`)
-        reply.send({ file: body.entry, cacheUrl: `http://${ip}:${Config.serverPort || 3321}/page/${body.entry}`, error: body.entry + '生成失败' })
+        await setUserData(actor, user)
+        reply.send({ file: entry, cacheUrl: `http://${ip}:${Config.serverPort || 3321}/page/${entry}` })
+      } catch {
+        reply.send({ error: '生成缓存失败' })
       }
-    }
+    } else reply.send({ error: 'bad request' })
     return reply
   })
 
   // 清除缓存数据
   server.post('/cleanCache', async (request, reply) => {
     const token = request.cookies.token || request.body?.token || 'unknown'
-    let user = UserInfo(token)
-    if (!user) user = { user: '' }
-    const userData = await getUserData(user.user)
+    const user = UserInfo(token)
+    const actor = user ? safeActorId(user.user) : null
+    // 旧实现把无效令牌降级为空账号，再按存档里的 herf 删除文件。
+    if (!user || !actor) {
+      reply.send({ state: false, error: '未登录' })
+      return reply
+    }
+    const userData = await getUserData(actor)
     const dir = 'resources/ChatGPTCache/page'
-    userData.chat.forEach(function (item, index) {
-      const filename = item.herf.substring(item.herf.lastIndexOf('/') + 1) + '.json'
-      const filepath = path.join(dir, filename)
-      fs.unlinkSync(filepath)
-    })
+    for (const item of userData.chat || []) {
+      const code = safeCacheKeyFromHref(item?.herf)
+      if (!code) continue
+      const filepath = path.join(dir, code + '.json')
+      if (fs.existsSync(filepath)) fs.unlinkSync(filepath)
+    }
     userData.chat = []
-    await setUserData(user.user, userData)
+    await setUserData(actor, userData)
     reply.send({ state: true })
     return reply
   })
-  let clients = []
+  const clients = createWebSocketSessions(UserInfo)
   // 获取消息
   const wsFn = async (connection, request) => {
-    connection.socket.on('open', message => {
-      // 开始连接
-      console.log(`Received message: ${message}`)
+    connection.socket.on('open', () => {
       const response = { data: 'hello, client' }
       connection.socket.send(JSON.stringify(response))
     })
     connection.socket.on('message', async (message) => {
       try {
         const data = JSON.parse(message)
-        const user = UserInfo(data.token)
+        const user = clients.current(connection.socket, data.token)
         switch (data.command) {
           case 'sendMsg': // 代理消息发送
-            if (!connection.login) {
+            if (!user) {
               await connection.socket.send(JSON.stringify({ command: data.command, state: false, error: '请先登录账号' }))
+              return
+            }
+            // 以机器人身份向任意会话发消息属于管理能力；initQQMessageInfo 本来就只对
+            // 管理员初始化，这里把发送侧对齐，普通用户不再能借 Web 会话代机器人发言。
+            if (user?.autho !== 'admin') {
+              await connection.socket.send(JSON.stringify({ command: data.command, state: false, error: '用户权限不足' }))
               return
             }
             if (data.id && data.message) {
@@ -289,15 +314,15 @@ export async function createServer () {
                     msg.push(segment.at(data.quotable.user_id, data.quotable.user_name))
                   }
                   msg.push(data.message)
-                  Bot[user.user].pickGroup(parseInt(data.id)).sendMsg(msg)
+                  await Bot[user.user].pickGroup(parseInt(data.id)).sendMsg(msg)
                 } else {
-                  Bot.sendGroupMsg(parseInt(data.id), data.message, data.quotable)
+                  await Bot.sendGroupMsg(parseInt(data.id), data.message, data.quotable)
                 }
               } else {
                 if (isTrss) {
-                  Bot[user.user].pickFriend(parseInt(data.id)).sendMsg(data.message)
+                  await Bot[user.user].pickFriend(parseInt(data.id)).sendMsg(data.message)
                 } else {
-                  Bot.sendPrivateMsg(parseInt(data.id), data.message, data.quotable)
+                  await Bot.sendPrivateMsg(parseInt(data.id), data.message, data.quotable)
                 }
               }
               await connection.socket.send(JSON.stringify({ command: data.command, state: true }))
@@ -306,23 +331,21 @@ export async function createServer () {
             }
             break
           case 'userInfo': // 获取用户信息
-            if (!connection.login) {
+            if (!user) {
               await connection.socket.send(JSON.stringify({ command: data.command, state: false, error: '请先登录账号' }))
             } else {
               await connection.socket.send(JSON.stringify({ command: data.command, state: true, user: { user: user.user, autho: user.autho } }))
             }
             break
           case 'login': // 登录
-            if (user) {
-              clients[user.user] = connection.socket
-              connection.login = true
+            if (clients.login(connection.socket, data.token)) {
               await connection.socket.send(JSON.stringify({ command: data.command, state: true }))
             } else {
               await connection.socket.send(JSON.stringify({ command: data.command, state: false, error: '权限验证失败' }))
             }
             break
           case 'initQQMessageInfo': // qq消息模块初始化信息
-            if (!connection.login) {
+            if (!user) {
               await connection.socket.send(JSON.stringify({ command: data.command, state: false, error: '请先登录账号' }))
               return
             }
@@ -334,13 +357,20 @@ export async function createServer () {
             if (isTrss) {
               _Bot = Bot[user.user]
             }
+            const authorized = () => {
+              const current = clients.current(connection.socket, data.token)
+              return current?.autho === 'admin' && String(current.user) === String(user.user)
+            }
             const groupList = await _Bot.getGroupList()
-            groupList.forEach(async (item) => {
+            for (const item of groupList.values()) {
+              if (!authorized()) return
               const group = _Bot.pickGroup(isTrss ? item : item.group_id)
               const groupMessages = await group.getChatHistory()
+              if (!authorized()) return
               if (groupMessages) {
-                groupMessages.forEach(async (e) => {
-                  e.message = e.message.map(item => {
+                for (const e of groupMessages.values()) {
+                  if (!authorized()) return
+                  const message = e.message.map(item => {
                     if (item.type === 'at') {
                       return { ...item, text: group.pickMember(parseInt(item.qq)).card || group.pickMember(parseInt(item.qq)).nickname }
                     }
@@ -348,7 +378,7 @@ export async function createServer () {
                   })
                   const messageData = {
                     notice: 'clientMessage',
-                    message: e.message,
+                    message,
                     sender: e.sender,
                     group: {
                       isGroup: true,
@@ -360,13 +390,13 @@ export async function createServer () {
                       time: e.time,
                       seq: e.seq,
                       rand: e.rand,
-                      message: e.message,
+                      message,
                       user_name: e.sender.nickname
                     },
                     read: true
                   }
                   await connection.socket.send(JSON.stringify(messageData))
-                })
+                }
               } else {
                 const messageData = {
                   notice: 'clientList',
@@ -384,9 +414,11 @@ export async function createServer () {
                 }
                 await connection.socket.send(JSON.stringify(messageData))
               }
-            })
+            }
+            if (!authorized()) return
             const friendList = await _Bot.getFriendList()
-            friendList.forEach(async (item) => {
+            for (const item of friendList.values()) {
+              if (!authorized()) return
               const friend = _Bot.pickFriend(item)
               const messageData = {
                 notice: 'clientList',
@@ -401,31 +433,26 @@ export async function createServer () {
                 }
               }
               await connection.socket.send(JSON.stringify(messageData))
-            })
+            }
 
             break
           case 'ping': // 心跳
             await connection.socket.send(JSON.stringify({ command: 'ping', time: new Date(), state: true }))
             break
           default:
-            await connection.socket.send(JSON.stringify({ data }))
+            await connection.socket.send(JSON.stringify({ state: false, error: '未知命令' }))
             break
         }
-      } catch (error) {
-        console.error(error)
-        await connection.socket.send(JSON.stringify({ error: error.message }))
+      } catch {
+        await connection.socket.send(JSON.stringify({ state: false, error: '请求未完成' }))
       }
     })
-    connection.socket.on('close', () => {
-      // 监听连接关闭事件
-      const response = { code: 403, data: 'Client disconnected', message: 'Client disconnected' }
-      connection.socket.send(JSON.stringify(response))
-    })
+    connection.socket.on('close', () => clients.remove(connection.socket))
     return request
   }
-  Bot.on('message', e => {
+  const broadcast = e => {
     try {
-      e.message = e.message.map(item => {
+      const message = e.message.map(item => {
         if (item.type === 'at') {
           let user
           try {
@@ -439,7 +466,7 @@ export async function createServer () {
       })
       const messageData = {
         notice: 'clientMessage',
-        message: e.message,
+        message,
         sender: e.sender,
         group: {
           isGroup: e.isGroup || e.group_id != undefined,
@@ -451,22 +478,19 @@ export async function createServer () {
           time: e.time,
           seq: e.seq,
           rand: e.rand,
-          message: e.message,
+          message,
           user_name: e.sender.card || e.sender.nickname
         }
       }
-      if (clients) {
-        for (const index in clients) {
-          const user = GetUser(index)
-          if (user?.autho == 'admin' || user?.user == e.user_id) {
-            clients[index].send(JSON.stringify(messageData))
-          }
-        }
+      for (const socket of clients.recipients(e.user_id)) {
+        socket.send(JSON.stringify(messageData))
       }
-    } catch (error) {
-      logger.debug(error)
+    } catch {
+      logger.debug('工具箱消息转发未完成')
     }
-  })
+  }
+  Bot.on('message', broadcast)
+  server.addHook('onClose', async () => { Bot.off?.('message', broadcast) })
   server.get('/ws', {
     websocket: true
   }, wsFn)
@@ -475,6 +499,8 @@ export async function createServer () {
   server.post('/sysconfig', async (request, reply) => {
     const token = request.cookies.token || request.body?.token || 'unknown'
     const user = UserInfo(token)
+    // 本响应携带配置与令牌，禁止任何中间层缓存。
+    reply.header('Cache-Control', 'no-store')
     if (!user) {
       reply.send({ err: '未登录' })
     } else if (user.autho === 'admin') {
@@ -526,28 +552,33 @@ export async function createServer () {
     } else if (user.autho === 'admin') {
       const chatdata = body.chatConfig || {}
       for (let [keyPath, value] of Object.entries(chatdata)) {
-        if (keyPath === 'blockWords' || keyPath === 'promptBlockWords' || keyPath === 'initiativeChatGroups') { value = value.toString().split(/[,，;；\|]/) }
+        if (keyPath === 'blockWords' || keyPath === 'promptBlockWords' || keyPath === 'initiativeChatGroups') { value = value.toString().split(/[,，;；|]/) }
         if (Config[keyPath] != value) {
           // 检查云服务api
           if (keyPath === 'cloudTranscode') {
             const referer = request.headers.referer
-            const origin = referer.match(/(https?:\/\/[^/]+)/)[1]
-            const checkCloud = await fetch(`${value}/check`,
-              {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({
-                  url: origin
+            // 旧实现无条件对 referer 做 match 取下标，缺少该头时直接 500。
+            const origin = typeof referer === 'string' ? referer.match(/(https?:\/\/[^/]+)/)?.[1] : undefined
+            if (!origin) {
+              value = ''
+            } else {
+              const checkCloud = await fetch(`${value}/check`,
+                {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json'
+                  },
+                  body: JSON.stringify({
+                    url: origin
+                  })
                 })
-              })
-            if (checkCloud.ok) {
-              const checkCloudData = await checkCloud.json()
-              if (checkCloudData.state != 'ok') {
-                value = ''
-              }
-            } else value = ''
+              if (checkCloud.ok) {
+                const checkCloudData = await checkCloud.json()
+                if (checkCloudData.state != 'ok') {
+                  value = ''
+                }
+              } else value = ''
+            }
           }
           changeConfig.push({
             item: keyPath,
@@ -572,15 +603,8 @@ export async function createServer () {
       }
       reply.send({ change: changeConfig, state: true })
       // 通知所有WS客户端刷新数据
-      if (clients) {
-        for (const index in clients) {
-          const user = GetUser(index)
-          if (user?.autho == 'admin') {
-            clients[index].send(JSON.stringify({
-              notice: 'updateConfig'
-            }))
-          }
-        }
+      for (const socket of clients.recipients()) {
+        socket.send(JSON.stringify({ notice: 'updateConfig' }))
       }
     } else {
       if (body.userSetting) {

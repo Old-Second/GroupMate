@@ -1,6 +1,7 @@
 import { UserInfo } from './user_data.js'
 import { Config } from '../../utils/config.js'
 import { deleteOnePrompt, getPromptByName, readPrompts, saveOnePrompt } from '../../utils/prompts.js'
+import { safePromptName } from '../../dist/runtime/web-request-guards.js'
 
 async function Prompt (fastify, options) {
   // 获取设定列表
@@ -30,8 +31,10 @@ async function Prompt (fastify, options) {
       reply.send({ err: '未登录' })
     } else if (user.autho === 'admin') {
       const body = request.body || {}
-      if (body.prompt && body.content) {
-        saveOnePrompt(body.prompt, body.content)
+      // 设定名会成为 prompts/<name>.txt 的文件名，必须先限定为不含分隔符的名字。
+      const name = safePromptName(body.prompt)
+      if (name && typeof body.content === 'string' && body.content !== '') {
+        saveOnePrompt(name, body.content)
         reply.send({ state: true })
       } else {
         reply.send({ err: '参数不足' })
@@ -49,8 +52,9 @@ async function Prompt (fastify, options) {
       reply.send({ err: '未登录' })
     } else if (user.autho === 'admin') {
       const body = request.body || {}
-      if (body.prompt) {
-        deleteOnePrompt(body.prompt)
+      const name = safePromptName(body.prompt)
+      if (name) {
+        deleteOnePrompt(name)
         reply.send({ state: true })
       } else {
         reply.send({ err: '参数不足' })
@@ -68,8 +72,8 @@ async function Prompt (fastify, options) {
       reply.send({ err: '未登录' })
     } else if (user.autho === 'admin') {
       const body = request.body || {}
-      if (body.prompt) {
-        let promptName = body.prompt
+      const promptName = safePromptName(body.prompt)
+      if (promptName) {
         let prompt = getPromptByName(promptName)
         const use = 'api'
         if (!prompt) {
