@@ -34,7 +34,7 @@ GroupMate 是一个运行在 Yunzai 体系中的 QQ 群原生交互项目。它�
 
 ## 环境要求
 
-- Node.js 22.23.1 或更高版本（需要内置 SQLite 的 FTS5 支持）；推荐使用当前 Node.js 24 LTS
+- 开发、测试和生产使用 Node.js 26.15.0 LTS。安装 nvm 后可在仓库根目录执行 `nvm install` 和 `nvm use`，版本由 `.nvmrc` 指定。兼容性测试保留 Node.js 24 和最低支持版本 22.23.1，均需内置 SQLite 支持 FTS5。
 - pnpm 10
 - 可加载 Yunzai 插件的运行环境，例如 TRSS-Yunzai
 
