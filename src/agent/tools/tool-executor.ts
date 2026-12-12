@@ -536,6 +536,23 @@ export class ToolExecutor implements ToolRuntime {
       return failedResult('tool_control_unavailable')
     }
 
+    const recordUnknownOutcome = async (): Promise<void> => {
+      if (definition.idempotency !== 'none') {
+        try {
+          await this.#options.idempotencyStore.markIndeterminate(
+            key, idempotencyTtlSeconds
+          )
+        } catch (error) {
+          this.#noteControlFailure(
+            'idempotency_mark_indeterminate', 'unknown', definition, auditRequest, error
+          )
+        }
+      }
+      await this.#tryAudit('indeterminate', definition, auditRequest, {
+        errorCode: 'tool_outcome_unknown', startedAt
+      })
+    }
+
     const controller = new AbortController()
     const externalAbort = (): void => controller.abort()
     signal.addEventListener('abort', externalAbort, { once: true })
@@ -571,6 +588,10 @@ export class ToolExecutor implements ToolRuntime {
             : 'tool_invalid_result'
         )
       }
+      if (result.status === 'indeterminate') {
+        await recordUnknownOutcome()
+        return result
+      }
       if (definition.idempotency !== 'none') {
         const stored: StoredToolOutcome = result.status === 'success'
           ? {
@@ -601,20 +622,7 @@ export class ToolExecutor implements ToolRuntime {
       return result
     } catch {
       if (definition.effect !== 'read_only') {
-        if (definition.idempotency !== 'none') {
-          try {
-            await this.#options.idempotencyStore.markIndeterminate(
-              key, idempotencyTtlSeconds
-            )
-          } catch (error) {
-            this.#noteControlFailure(
-              'idempotency_mark_indeterminate', 'unknown', definition, auditRequest, error
-            )
-          }
-        }
-        await this.#tryAudit('indeterminate', definition, auditRequest, {
-          errorCode: 'tool_outcome_unknown', startedAt
-        })
+        await recordUnknownOutcome()
         return indeterminateResult()
       }
       const errorCode: ToolErrorCode = controller.signal.aborted

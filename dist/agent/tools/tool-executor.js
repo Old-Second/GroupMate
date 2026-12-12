@@ -405,6 +405,19 @@ export class ToolExecutor {
             }
             return failedResult('tool_control_unavailable');
         }
+        const recordUnknownOutcome = async () => {
+            if (definition.idempotency !== 'none') {
+                try {
+                    await this.#options.idempotencyStore.markIndeterminate(key, idempotencyTtlSeconds);
+                }
+                catch (error) {
+                    this.#noteControlFailure('idempotency_mark_indeterminate', 'unknown', definition, auditRequest, error);
+                }
+            }
+            await this.#tryAudit('indeterminate', definition, auditRequest, {
+                errorCode: 'tool_outcome_unknown', startedAt
+            });
+        };
         const controller = new AbortController();
         const externalAbort = () => controller.abort();
         signal.addEventListener('abort', externalAbort, { once: true });
@@ -436,6 +449,10 @@ export class ToolExecutor {
                     ? 'tool_output_too_large'
                     : 'tool_invalid_result');
             }
+            if (result.status === 'indeterminate') {
+                await recordUnknownOutcome();
+                return result;
+            }
             if (definition.idempotency !== 'none') {
                 const stored = result.status === 'success'
                     ? {
@@ -460,17 +477,7 @@ export class ToolExecutor {
         }
         catch {
             if (definition.effect !== 'read_only') {
-                if (definition.idempotency !== 'none') {
-                    try {
-                        await this.#options.idempotencyStore.markIndeterminate(key, idempotencyTtlSeconds);
-                    }
-                    catch (error) {
-                        this.#noteControlFailure('idempotency_mark_indeterminate', 'unknown', definition, auditRequest, error);
-                    }
-                }
-                await this.#tryAudit('indeterminate', definition, auditRequest, {
-                    errorCode: 'tool_outcome_unknown', startedAt
-                });
+                await recordUnknownOutcome();
                 return indeterminateResult();
             }
             const errorCode = controller.signal.aborted

@@ -435,3 +435,28 @@ test('stored idempotency states return safe results without re-execution', async
     assert.equal(fixture.handlerCalls(), 0)
   }
 })
+
+test('a returned unknown delivery stays indeterminate in storage, duplicate calls and audit', async () => {
+  for (const effect of ['visible_output', 'side_effect'] as const) {
+    const fixture = harness({
+      effect, statefulIdempotency: true,
+      handler: async () => ({
+        status: 'indeterminate', effect: 'possible', errorCode: 'tool_outcome_unknown',
+        userMessage: '投递无法确认。', retryable: false
+      })
+    })
+    const capability = await ready(fixture)
+    for (let n = 0; n < 2; n++) {
+      const result = await fixture.executor.executePrepared(
+        capability, fixture.executionContext(), fixture.snapshot, new AbortController().signal
+      )
+      assert.equal(result.status, 'indeterminate')
+      assert.equal(result.retryable, false)
+      assert.equal(result.effect, 'possible')
+    }
+    assert.equal(fixture.handlerCalls(), 1)
+    assert.equal(fixture.audits.at(-1)?.eventType, 'indeterminate')
+    assert.equal(fixture.calls.filter(action => action === 'idempotency.indeterminate').length, 1)
+    assert.equal(fixture.calls.includes('idempotency.complete'), false)
+  }
+})
