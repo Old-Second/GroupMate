@@ -957,3 +957,51 @@ test('an updated target cannot pass a review that selected an earlier revision',
   assert.match(reply, /未处理 1 条|已发生变化/u)
   assert.equal(f.db.prepare('SELECT count(*) n FROM heads').get()?.n, 0)
 })
+
+test('a repeated correction creates exactly one replacement version', async t => {
+  const f = await setup(t)
+  await f.window()
+  assert.match(await f.send('#群记忆 通过 1'), /已保存 1 条/u)
+  const id = /@[0-9a-f]{8}/u.exec(await f.send('#群记忆 列表'))![0]
+  const command = '#群记忆 更正 ' + id + ' 本群禁止重复刷屏'
+  assert.match(await f.send(command, ADMIN, 'correction-1'), /已更正/u)
+  const version = () => f.db.prepare('SELECT current_revision FROM heads').get()?.current_revision
+  assert.equal(version(), 2)
+  await f.send(command, ADMIN, 'correction-1')
+  assert.equal(version(), 2)
+  assert.match(await f.send('#群记忆 更正 ' + id + ' 本群禁止发广告', ADMIN, 'correction-2'), /已更正/u)
+  assert.equal(version(), 3)
+  await f.send(command, ADMIN, 'correction-1')
+  assert.equal(version(), 3)
+  assert.match(await f.send('#群记忆 列表'), /本群禁止发广告/u)
+})
+
+test('repeated group commands cannot create extra facts', async t => {
+  const f = await setup(t)
+  const create = '#群记忆 记住 规则 本群禁止刷屏'
+  assert.match(await f.send(create, ADMIN, 'create-1'), /已保存/u)
+  await f.send(create, ADMIN, 'create-1')
+  assert.equal(f.db.prepare('SELECT count(*) n FROM heads').get()?.n, 1)
+})
+
+test('redelivery cannot extend an existing renewal', async t => {
+  const f = await setup(t)
+  assert.match(await f.send('#群记忆 记住 规则 本群禁止刷屏', ADMIN, 'create-1'), /已保存/u)
+  const id = /@[0-9a-f]{8}/u.exec(await f.send('#群记忆 列表'))![0]
+  const renew = '#群记忆 续期 ' + id + ' 60'
+  assert.match(await f.send(renew, ADMIN, 'renew-1'), /续期/u)
+  await f.send(renew, ADMIN, 'renew-1')
+  assert.equal(f.db.prepare('SELECT current_revision FROM heads').get()?.current_revision, 2)
+})
+
+test('a retried delete-all command cannot delete a fact created after the first deletion', async t => {
+  const f = await setup(t)
+  f.roles.set(ADMIN, 'owner')
+  const command = '#群记忆 删除全部 确认'
+  assert.match(await f.send('#群记忆 记住 规则 本群禁止刷屏'), /已保存/u)
+  await f.send(command, ADMIN, 'delete-1')
+  assert.equal(f.db.prepare('SELECT count(*) n FROM heads').get()?.n, 0)
+  assert.match(await f.send('#群记忆 记住 规则 本群禁止发广告'), /已保存/u)
+  await f.send(command, ADMIN, 'delete-1')
+  assert.match(await f.send('#群记忆 列表'), /本群禁止发广告/u)
+})

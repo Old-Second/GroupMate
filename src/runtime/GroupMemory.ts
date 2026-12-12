@@ -157,8 +157,10 @@ export function createGroupMemoryV1 (options: GroupMemoryOptions) {
     return { namespace, namespaceRef, generation, accountId, now, actorRef, access, actor, source, role, policy, signal }
   }
   type Auth = Awaited<ReturnType<typeof authorize>>
-  const ref = (auth: Auth, op: string): string =>
-    `command:${digest(`${auth.source.sourceId}\0${auth.access.sceneRef}\0${op}\0`)}`
+  // A source includes an observation timestamp. It must remain in the evidence,
+  // but the delivery ID, actor and namespace are stable across QQ redelivery.
+  const ref = (auth: Auth, op: MemoryLifecycleCommandOperationV1): string =>
+    `command:${digest(JSON.stringify(['groupmate.group-write.v1', auth.namespaceRef, auth.actorRef, auth.source.messageId, op]))}`
   const controlBase = (auth: Auth) => ({ schemaVersion: 1, botInstanceId: options.botInstanceId,
     accountId: auth.accountId, sceneRef: auth.access.sceneRef, namespaceRef: auth.namespaceRef,
     generation: auth.generation, actorRef: auth.actorRef, access: auth.access, actor: auth.actor })
@@ -474,7 +476,8 @@ export function createGroupMemoryV1 (options: GroupMemoryOptions) {
           const execute = async (operation: 'export.prepare' | 'export.generate' | 'export.claimDelivery',
             exportId: string | null, expectedManifestHash: string | null) => await options.export.execute({
             schemaVersion: 1, access: auth.access, actor: auth.actor,
-            command: createMemoryExportCommandV1({ commandRef: ref(auth, operation), operation,
+            command: createMemoryExportCommandV1({
+              commandRef: `command:${digest(`${auth.source.sourceId}\0${auth.access.sceneRef}\0${operation}\0`)}`, operation,
               initiatedByActorRef: auth.actorRef, namespaceRef: auth.namespaceRef,
               expectedNamespaceGeneration: auth.generation, exportId, expectedManifestHash,
               retryOfExportId: null, expectedSnapshotSha256: null, occurredAt: auth.now }) })

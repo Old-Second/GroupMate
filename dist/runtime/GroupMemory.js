@@ -120,7 +120,9 @@ export function createGroupMemoryV1(options) {
             normalizedText: boundedExcerpt(text), observedAt: now, resourceRefs: [] });
         return { namespace, namespaceRef, generation, accountId, now, actorRef, access, actor, source, role, policy, signal };
     };
-    const ref = (auth, op) => `command:${digest(`${auth.source.sourceId}\0${auth.access.sceneRef}\0${op}\0`)}`;
+    // A source includes an observation timestamp. It must remain in the evidence,
+    // but the delivery ID, actor and namespace are stable across QQ redelivery.
+    const ref = (auth, op) => `command:${digest(JSON.stringify(['groupmate.group-write.v1', auth.namespaceRef, auth.actorRef, auth.source.messageId, op]))}`;
     const controlBase = (auth) => ({ schemaVersion: 1, botInstanceId: options.botInstanceId,
         accountId: auth.accountId, sceneRef: auth.access.sceneRef, namespaceRef: auth.namespaceRef,
         generation: auth.generation, actorRef: auth.actorRef, access: auth.access, actor: auth.actor });
@@ -468,10 +470,12 @@ export function createGroupMemoryV1(options) {
                         throw new GroupMemoryError('只有当前群主可以导出群记忆。');
                     const execute = async (operation, exportId, expectedManifestHash) => await options.export.execute({
                         schemaVersion: 1, access: auth.access, actor: auth.actor,
-                        command: createMemoryExportCommandV1({ commandRef: ref(auth, operation), operation,
+                        command: createMemoryExportCommandV1({
+                            commandRef: `command:${digest(`${auth.source.sourceId}\0${auth.access.sceneRef}\0${operation}\0`)}`, operation,
                             initiatedByActorRef: auth.actorRef, namespaceRef: auth.namespaceRef,
                             expectedNamespaceGeneration: auth.generation, exportId, expectedManifestHash,
-                            retryOfExportId: null, expectedSnapshotSha256: null, occurredAt: auth.now })
+                            retryOfExportId: null, expectedSnapshotSha256: null, occurredAt: auth.now
+                        })
                     });
                     const prepared = await execute('export.prepare', null, null);
                     if (prepared.status !== 'prepared')
