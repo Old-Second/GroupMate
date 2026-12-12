@@ -8,7 +8,7 @@ import {
 import { createMemoryExtractionJobV1 } from '../../src/agent/memory/memory-candidate-pipeline.js'
 import type { ModelAdapter, ModelRequest, ModelTurn, ModelUsage } from '../../src/agent/model/model-adapter.js'
 import type { ModelCost } from '../../src/agent/model/model-cost.js'
-import { resolveModelPriceSnapshot } from '../../src/agent/model/model-price-catalog.js'
+import { DEEPSEEK_PRICE_REVIEW_AT, resolveModelPriceSnapshot } from '../../src/agent/model/model-price-catalog.js'
 import {
   FIXTURE_IDS,
   FIXTURE_TIMES,
@@ -150,7 +150,9 @@ test('token usage is reported even when the price catalog fails, with an unavail
   assert.equal(seen[0]!.cost.kind, 'unavailable')
 })
 
-test('a known model price yields a priced cost for the same usage', async () => {
+test('a known model price yields a priced cost for the same usage', async t => {
+  // 固定在已核验的历史报价窗口内，不能用执行测试时的日期推断报价有效。
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-13T04:00:00Z') })
   const seen: ModelCost[] = []
   const { extractor: subject } = extractor(() => turn(candidates()), {
     model: () => 'deepseek-v4-flash',
@@ -159,8 +161,26 @@ test('a known model price yields a priced cost for the same usage', async () => 
   })
   await subject.extract(job('我喜欢无糖豆浆。'))
   assert.equal(seen.length, 1)
-  // `upper_bound` when the two catalog lookups straddle a billing-calendar boundary.
-  assert.ok(['exact', 'upper_bound'].includes(seen[0]!.kind), seen[0]!.kind)
+  // No cache breakdown was reported. All 40 input tokens are counted as misses.
+  assert.deepEqual(seen[0], {
+    kind: 'upper_bound', currency: 'CNY', picoYuan: 88_000_000n,
+    catalogVersion: 'deepseek-cny-2026-10-10-offpeak', billingAuthority: false
+  })
+})
+
+test('usage is retained when the price expires while extracting a candidate', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: DEEPSEEK_PRICE_REVIEW_AT - 1 })
+  const seen: Array<readonly [number | undefined, ModelCost['kind']]> = []
+  const { extractor: subject } = extractor(() => {
+    t.mock.timers.tick(1)
+    return turn(candidates())
+  }, {
+    model: () => 'deepseek-v4-flash',
+    resolveModelPrice: resolveModelPriceSnapshot,
+    onUsage: (usage, cost) => { seen.push([usage?.totalTokens, cost.kind]) }
+  })
+  await subject.extract(job('我喜欢无糖豆浆。'))
+  assert.deepEqual(seen, [[52, 'unavailable']])
 })
 
 test('the exported decisions describe the deployed rules without a Provider', () => {
