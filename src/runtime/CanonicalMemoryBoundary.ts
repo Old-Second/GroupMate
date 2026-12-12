@@ -8,7 +8,8 @@ import { parseMemoryNamespaceRefV1 } from '../agent/memory/memory-namespace.js'
 /** Recheck original heads, independent of lexical ranking or prompt truncation. */
 export async function validateCanonicalMemoryDependencies (
   database: DatabaseSync, request: MemoryRetrievalRequestV2,
-  refs: readonly MemoryDependency[], signal: AbortSignal
+  refs: readonly MemoryDependency[], signal: AbortSignal,
+  permits?: (record: { readonly kind: string, readonly text: string }) => boolean
 ): Promise<boolean> {
   const canonical = createSqliteMemoryCanonicalRehydratorV1({ database, now: () => new Date().toISOString() })
   const allowed = new Set(request.subjects.map(subject => subject.namespaceRef))
@@ -22,7 +23,7 @@ export async function validateCanonicalMemoryDependencies (
     } }, signal)
     if (result.status !== 'found' || result.record.deletionState !== 'active' ||
       result.record.validity.state === 'superseded' || result.record.conflict.state === 'confirmed' ||
-      Date.parse(result.record.retention.validUntil) <= Date.now()) return false
+      Date.parse(result.record.retention.validUntil) <= Date.now() || permits?.(result.record) === false) return false
   }
   return !signal.aborted
 }

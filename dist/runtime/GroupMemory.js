@@ -2,14 +2,14 @@ import { CULTURE_LABELS, CULTURE_TTL_DAYS, cultureKindV1 } from '../agent/contra
 import { validateCanonicalMemoryDependencies } from './CanonicalMemoryBoundary.js';
 import { createHash } from 'node:crypto';
 import { createMemoryAccessCapabilityIssuerV1, issueMemoryAccessCapabilityV1 } from '../agent/memory/memory-access-gate.js';
-import { memoryCredentialRejectionReasonV1 } from '../agent/memory/memory-candidate-pipeline.js';
+import { admittedGroupText, groupRecordAllowed } from './group-memory-admission.js';
 import { createMemorySourceV1 } from '../agent/memory/memory-domain.js';
 import { createMemoryExportCommandV1, memoryExportStableResultHashV1 } from '../agent/memory/memory-export-port.js';
 import { createMemoryLifecycleAuthorityRootV1, issueMemoryLifecycleActorCapabilityV1 } from '../agent/memory/memory-lifecycle-authority.js';
 import { buildMemoryCorrectionBundleV1, buildMemoryProposalApprovalBundleV1, buildMemoryProposalDraftV2, buildMemoryRenewalBundleV1 } from '../agent/memory/memory-lifecycle-builder.js';
 import { createMemoryLifecycleCommandV1 } from '../agent/memory/memory-lifecycle-command.js';
 import { memoryNamespaceRefV1, parseMemoryNamespaceV1 } from '../agent/memory/memory-namespace.js';
-import { MEMORY_RESOURCE_LIMITS, memoryTextWithinLimits } from '../agent/memory/memory-resource-limits.js';
+import { MEMORY_RESOURCE_LIMITS } from '../agent/memory/memory-resource-limits.js';
 import { parseMemoryRetrievalRequestV2, retrieveMemoryV2 } from '../agent/memory/memory-retrieval.js';
 import { createYunzaiSceneParticipantDirectoryV1 } from './yunzai-scene-participant-directory.js';
 import { GROUP_MEMORY_CANDIDATE_LIST_LIMIT_V1, GROUP_MEMORY_CANDIDATE_PAGE_V1, GROUP_MEMORY_IMPLICIT_APPROVAL_HOURS_V1, groupMemoryCandidateLineV1, issueGroupMemoryPolicyApprovalCapabilityV1, listGroupMemoryCandidateRowsV1 } from './group-memory-candidates.js';
@@ -58,11 +58,8 @@ async function abortable(pending, signal) {
 }
 /** Only collective assertions, never individual identities or private facts, enter this pilot. */
 export function groupMemoryTextV1(value) {
-    const text = value.normalize('NFC').replace(/\r\n?/g, '\n').trim();
-    if (!memoryTextWithinLimits(text) || Buffer.byteLength(text) > 800 ||
-        !/^(?:本群|我们群|群内|全群)(?:禁止|不允许|允许|要求|约定|共同|习惯|主题偏好|语言约定|梗说明|每|成立于|偏好|喜欢|使用|活动|默认|鼓励|讨论|以|是一个|成员(?:都|共同|统一))/u.test(text) ||
-        memoryCredentialRejectionReasonV1(text) !== null ||
-        /(?:["“”「」『』]|\b\d{5,}\b|https?:|@|CQ:|手机号|电话|住址|身份证|病史|糖尿病|癌症|抑郁症|诊断|收入|工资|债务|银行卡|性取向|性生活|私聊|小明|某人|个人信息|我(?!们群)|你|他|她|转述|模型(?:输出|回答)|姓名|邮箱|微信|\b(?:salary|income|diagnosed|password|token)\b)/iu.test(text)) {
+    const text = admittedGroupText(value);
+    if (text === null) {
         throw new GroupMemoryError('群记忆只保存明确的群规则、共同偏好、稳定群文化和群体事实；请勿包含个人身份、转述或私密信息。');
     }
     return text;
@@ -305,6 +302,7 @@ export function createGroupMemoryV1(options) {
         return result.value;
     };
     const approveProposal = async (auth, proposal) => {
+        groupMemoryTextV1(proposal.text);
         // A member proposal still needs someone other than its proposer and its quoted speakers.
         // A model candidate has no self-nomination problem: its evidence is ordinary group chat and an
         // administrator may save the same sentence directly, so any current administrator can approve it.
@@ -364,7 +362,7 @@ export function createGroupMemoryV1(options) {
                     await approveProposal(auth, proposal);
                     savedCulture = savedCulture || row.culture;
                 }
-                done.push(`${row.culture ? '[文化] ' : ''}${proposal.text}`);
+                done.push(`${row.culture ? '[文化] ' : ''}${admittedGroupText(proposal.text) ?? '[内容已隐藏]'}`);
             }
             catch (error) {
                 failed.push(`${row.ordinal}. ${error instanceof GroupMemoryError ? error.message : '操作未完成。'}`);
@@ -474,7 +472,7 @@ export function createGroupMemoryV1(options) {
                         items = culture.slice((page - 1) * 8, page * 8);
                     }
                     await request.replyText(items.length === 0 ? (page === 1 ? '当前群还没有群记忆。' : '这一页没有群记忆。') :
-                        `当前群记忆（第 ${page} 页）：\n${items.map(r => `@${r.memoryId.slice(-8)} [${r.kind}] ${[...r.text].slice(0, 120).join('')}`).join('\n')}`);
+                        `当前群记忆（第 ${page} 页）：\n${items.map(r => `@${r.memoryId.slice(-8)} [${r.kind}] ${[...(admittedGroupText(r.text) ?? '[内容已隐藏]')].slice(0, 120).join('')}`).join('\n')}`);
                 }
                 else if (body === '导出') {
                     if (auth.role !== 'owner')
@@ -570,6 +568,7 @@ export function createGroupMemoryV1(options) {
                         const before = await revision(auth, match[1]);
                         if (isCulture && before.record.kind !== 'group_culture')
                             throw new GroupMemoryError('群文化命令只能修改文化描述。');
+                        groupMemoryTextV1(before.record.text);
                         await mutate(auth, 'record.renew', buildMemoryRenewalBundleV1({ commandRef: ref(auth, 'record.renew'),
                             operation: 'record.renew', namespaceRef: auth.namespaceRef, namespaceGeneration: auth.generation,
                             beforeRevision: before, changedByActorRef: auth.actorRef, freshNow: auth.now,
@@ -625,24 +624,22 @@ export function createGroupMemoryV1(options) {
                     limits: options.recallLimits(), requestedAt: retrievalAt,
                     deadlineAt });
                 if (input.dependencyCheck !== undefined) {
-                    if (!cultureEnabled(input.event)) {
-                        for (const dependency of input.dependencyCheck) {
-                            const row = options.database.prepare(`SELECT revision_wire FROM revision_payloads WHERE namespace_ref = ? AND namespace_generation = ? AND memory_id = ? AND revision = ?`).get(auth.namespaceRef, auth.generation, dependency.memoryId, dependency.revision);
-                            if (row !== undefined) {
-                                const record = JSON.parse(String(row.revision_wire)).record;
-                                if (record.kind === 'group_culture' && cultureKindV1(record.text) !== null)
-                                    return { schemaVersion: 2, status: 'unavailable', reason: 'policy_unavailable' };
-                            }
-                        }
-                    }
-                    if (!await validateCanonicalMemoryDependencies(options.database, request, input.dependencyCheck, controller.signal))
-                        return { schemaVersion: 2, status: 'unavailable', reason: 'canonical_unavailable' };
+                    const allowCulture = cultureEnabled(input.event);
+                    let blocked = false;
+                    const valid = await validateCanonicalMemoryDependencies(options.database, request, input.dependencyCheck, controller.signal, record => {
+                        blocked = !groupRecordAllowed(record, allowCulture);
+                        return !blocked;
+                    });
+                    if (!valid)
+                        return { schemaVersion: 2, status: 'unavailable',
+                            reason: blocked ? 'policy_unavailable' : 'canonical_unavailable' };
                     return { schemaVersion: 2, status: 'completed', mode: 'none', candidates: [], index: { lexical: 'disabled', vector: 'disabled', watermark: null } };
                 }
                 const result = await retrieveMemoryV2(options.retriever, request, { signal: controller.signal });
-                if (result.status !== 'completed' || cultureEnabled(input.event))
+                if (result.status !== 'completed')
                     return result;
-                return { ...result, candidates: result.candidates.filter(c => c.kind !== 'group_culture' || cultureKindV1(c.text) === null) };
+                const allowCulture = cultureEnabled(input.event);
+                return { ...result, candidates: result.candidates.filter(c => groupRecordAllowed(c, allowCulture)) };
             }
             catch {
                 return { schemaVersion: 2, status: 'unavailable', reason: 'policy_unavailable' };

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createSqliteMemoryCanonicalRehydratorV1 } from '../agent/memory/sqlite-memory-canonical-rehydrator.js';
 import { parseMemoryNamespaceRefV1 } from '../agent/memory/memory-namespace.js';
 /** Recheck original heads, independent of lexical ranking or prompt truncation. */
-export async function validateCanonicalMemoryDependencies(database, request, refs, signal) {
+export async function validateCanonicalMemoryDependencies(database, request, refs, signal, permits) {
     const canonical = createSqliteMemoryCanonicalRehydratorV1({ database, now: () => new Date().toISOString() });
     const allowed = new Set(request.subjects.map(subject => subject.namespaceRef));
     for (const ref of refs) {
@@ -17,7 +17,7 @@ export async function validateCanonicalMemoryDependencies(database, request, ref
             } }, signal);
         if (result.status !== 'found' || result.record.deletionState !== 'active' ||
             result.record.validity.state === 'superseded' || result.record.conflict.state === 'confirmed' ||
-            Date.parse(result.record.retention.validUntil) <= Date.now())
+            Date.parse(result.record.retention.validUntil) <= Date.now() || permits?.(result.record) === false)
             return false;
     }
     return !signal.aborted;

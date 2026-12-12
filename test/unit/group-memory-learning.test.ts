@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test, type TestContext } from 'node:test'
+import { groupAdmissionCases, replacePendingText, seedText } from '../helpers/group-memory-admission.js'
 import type { ModelRequest, ModelTurn } from '../../src/agent/model/model-adapter.js'
 import { projectMemoryRetrievalContextV2 } from '../../src/agent/memory/memory-context-projection.js'
 import { createProductionPersonalMemoryRuntimeV1 } from '../../src/runtime/production-personal-memory-runtime.js'
@@ -379,7 +380,8 @@ test('candidate parser enforces group-wide wording, grounding and evidence rules
   const messages = [
     message(MEMBERS[0]!, '本群禁止刷屏'), message(MEMBERS[1]!, '赞成，本群禁止刷屏', 'member', 1),
     message(ADMIN, '本群每周五晚上读科幻小说', 'admin', 2), message(MEMBERS[2]!, '我住在海淀', 'member', 3),
-    message(MEMBERS[0]!, '今晚八点开黑', 'member', 4)
+    message(MEMBERS[0]!, '今晚八点开黑', 'member', 4),
+    message(MEMBERS[1]!, '本群成员都信佛教', 'member', 5)
   ]
   const parse = (value: unknown) => parseGroupMemoryLearningCandidateV1(value, messages, limits)
   assert.equal(parse({ category: '规则', text: '本群禁止刷屏', evidence: ['m1', 'm2'], confidence: 0.9 })?.kind, 'group_rule')
@@ -395,6 +397,7 @@ test('candidate parser enforces group-wide wording, grounding and evidence rules
     { category: '群体事实', text: '本群成员都住在海淀', evidence: ['m4', 'm1'], confidence: 0.9 },
     { category: '群体事实', text: '我住在海淀', evidence: ['m4', 'm1'], confidence: 0.9 },
     { category: '群体事实', text: '本群今晚八点开黑', evidence: ['m5', 'm1'], confidence: 0.9 },
+    { category: '群体事实', text: '本群成员都信佛教', evidence: ['m6', 'm1'], confidence: 0.9 },
     { category: '主题偏好', text: '本群禁止刷屏', evidence: ['m1', 'm2'], confidence: 0.9 },
     { category: '权限', text: '本群禁止刷屏', evidence: ['m1', 'm2'], confidence: 0.9 },
     { category: '规则', text: '本群禁止刷屏 @20002', evidence: ['m1', 'm2'], confidence: 0.9 },
@@ -601,4 +604,70 @@ test('a candidate marked as conflicting always waits for a person', async t => {
   await f.learner.waitForIdle()
   assert.equal(f.rows().length, 1)
   assert.equal(f.heads().length, 1)
+})
+
+test('the automatic extractor publishes and saves only admissible group assertions', async t => {
+  for (const { text, allowed } of groupAdmissionCases) {
+    const f = await harness(t, { candidates: () => [
+      { category: '规则', text, evidence: ['m1', 'm2'], confidence: 0.91 }
+    ] })
+    await f.window([[MEMBERS[0]!, text], [MEMBERS[1]!, '赞同，' + text]])
+    assert.ok(f.stages.some(item => item.stage === 'extraction' && item.outcome === 'accepted'), text)
+    assert.equal(f.notices.length, allowed ? 1 : 0, text)
+    assert.equal(f.rows().length, allowed ? 1 : 0, text)
+    f.clock.now += 25 * 3_600_000
+    f.say(MEMBERS[2]!, '继续聊吧')
+    await f.learner.waitForIdle()
+    assert.deepEqual(f.heads().map(item => item.text), allowed ? [text] : [], text)
+  }
+})
+
+test('historical pending rows are checked again for manual approval and rejected without exposing sensitive text', async t => {
+  for (const { text, allowed } of groupAdmissionCases) {
+    const seed = seedText(text)
+    const f = await setup(t, { reply: () => JSON.stringify({ candidates: [
+      { category: '规则', text: seed, evidence: ['m1', 'm2'], confidence: 0.91 }
+    ] }) })
+    await f.window([[ADMIN, seed], [MEMBERS[0]!, seed]])
+    assert.equal(f.pending(), 1)
+    const writable = new DatabaseSync(path.join(f.directory, 'personal-memory.sqlite'))
+    try { replacePendingText(writable, text) } finally { writable.close() }
+    const visible = await f.send('#群记忆 候选')
+    assert.equal(visible.includes(text), allowed, text)
+    const reply = await f.send('#群记忆 通过 全部')
+    assert.match(reply, allowed ? /已保存 1 条/u : /未处理 1 条/u, text)
+    assert.equal(reply.includes(text), allowed)
+    assert.equal(f.db.prepare('SELECT count(*) AS n FROM heads').get()?.n, allowed ? 1 : 0, text)
+    if (!allowed) {
+      assert.equal(f.pending(), 1)
+      const denied = await f.send('#群记忆 拒绝 1')
+      assert.match(denied, /已拒绝 1 条/u)
+      assert.equal(denied.includes(text), false)
+      assert.equal(f.pending(), 0)
+    }
+  }
+})
+
+test('old pending proposals cannot piggyback on a new notice or the next implicit approval sweep', async t => {
+  for (const { text, allowed } of groupAdmissionCases) {
+    let input = seedText(text)
+    const f = await harness(t, { candidates: () => [
+      { category: '规则', text: input, evidence: ['m1', 'm2'], confidence: 0.91 }
+    ] })
+    await f.window([[ADMIN, input], [MEMBERS[0]!, input]])
+    const wire = replacePendingText(f.canonical.database, text)
+    f.notices.length = 0
+    input = '本群禁止刷屏第2条'
+    f.clock.now += 7 * 3_600_000
+    await f.window([[ADMIN, '本群禁止刷屏第2条'], [MEMBERS[0]!, '本群禁止刷屏第2条']])
+    assert.equal(f.notices.length, 1)
+    assert.equal(f.notices[0]!.includes(text + ' [自动]'), allowed, text)
+    assert.match(f.notices[0]!, /2\. 本群禁止刷屏第2条 /u)
+    f.clock.now += 25 * 3_600_000
+    f.say(MEMBERS[2]!, '继续聊吧')
+    await f.learner.waitForIdle()
+    assert.equal(f.heads().some(row => row.text === text), allowed, text)
+    assert.equal(f.heads().length, allowed ? 2 : 1, text)
+    if (!allowed) assert.equal(f.rows()[0]?.proposal_wire, wire)
+  }
 })

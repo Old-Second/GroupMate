@@ -6,6 +6,7 @@ import {
   memoryCandidateValueRejectionReasonV1,
   memoryCredentialRejectionReasonV1
 } from '../../src/agent/memory/memory-candidate-pipeline.js'
+import { memoryBeliefRejectionReasonV1 } from '../../src/agent/memory/memory-sensitive-category.js'
 import type { ModelAdapter, ModelTurn } from '../../src/agent/model/model-adapter.js'
 import {
   FIXTURE_IDS,
@@ -98,4 +99,22 @@ test('verification codes are rejected in ASCII, full-width and Chinese numeral s
   assert.equal(memoryCredentialRejectionReasonV1('我的验证码是四五六七。'), 'verification_code')
   assert.equal(memoryCredentialRejectionReasonV1('我的生日是 2001 年 6 月 18 日'), null)
   assert.equal(memoryCredentialRejectionReasonV1('我喜欢四五个同好一起打球'), null)
+})
+
+test('the shared belief gate rejects faith and political stance without crossing word boundaries', () => {
+  for (const text of [
+    '我信佛教，每年都去寺里。',
+    '我不相信任何宗教。',
+    '我是无神论者。',
+    '我的政治立场比较保守。',
+    '我每次选举都投票给同一个政党。',
+    'My political views are moderate.'
+  ]) assert.equal(memoryBeliefRejectionReasonV1(text), 'belief', text)
+  // 两个二字教名会跨词边界误配，这两条是误伤回归用例。
+  for (const text of [
+    '仿佛教育是我的工作方向。',
+    '我知道教学设计的基本流程。',
+    '我喜欢读历史书。',
+    '我的母语是中文。'
+  ]) assert.equal(memoryBeliefRejectionReasonV1(text), null, text)
 })

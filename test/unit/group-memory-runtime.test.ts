@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
+import { groupAdmissionCases } from '../helpers/group-memory-admission.js'
+import { groupRecordAllowed } from '../../src/runtime/group-memory-admission.js'
 import { projectMemoryRetrievalContextV2 } from '../../src/agent/memory/memory-context-projection.js'
 import { projectCultureRecordV1 } from '../../src/agent/contracts/CultureRecord.js'
 import { createProductionPersonalMemoryRuntimeV1 } from '../../src/runtime/production-personal-memory-runtime.js'
@@ -142,11 +144,16 @@ test('group admission rejects personal, quoted, third-party and sensitive detail
   for (const text of ['我是前端工程师', '小明喜欢喝茶', '本群张三住在海淀', '本群成员的手机号是12345678901',
     '本群共同偏好：“我喜欢绿茶”', '本群共同偏好是讨论小明的糖尿病', '本群共同偏好是转发私聊',
     '本群共同偏好是保存银行卡密码123456', '本群共同偏好是我喜欢绿茶',
-    '本群共同偏好是转述模型回答', '本群要求保存他的姓名']) {
+    '本群共同偏好是转述模型回答', '本群要求保存他的姓名',
+    '本群共同偏好是成员都信佛教', '本群成员都是无神论者', '本群共同偏好是支持某个政党',
+    '本群要求成员都投票给候选人A', '本群成员的政治立场一致']) {
     assert.match(await f.send(`#群记忆 记住 群体事实 ${text}`), /只保存明确/)
   }
   assert.equal(f.db.prepare('SELECT count(*) AS n FROM heads').get()?.n, 0)
   assert.match(await f.send('#群记忆 记住 群体事实 本群成立于2020年'), /已保存/)
+  // 禁令句式是群规则，不是成员信仰；信仰判据不能误伤它。
+  assert.match(await f.send('#群记忆 记住 规则 本群禁止讨论宗教和政治'), /已保存/)
+  assert.match(await f.send('#群记忆 记住 群体事实 本群是一个历史爱好者群'), /已保存/)
 })
 
 test('group owner export delivers a bounded canonical artifact while administrator export is denied', async t => {
@@ -357,4 +364,38 @@ test('reopening group memory restores recall only after the administrator comman
   f.stopLookup()
   assert.match(await f.send('#群记忆 关闭'), /无法核实/)
   assert.match(await f.send('#群记忆 状态'), /群记忆：已开启/)
+})
+
+test('manual saves and corrections use the same group admission boundary', async t => {
+  const f = await fixture(t)
+  assert.equal(groupAdmissionCases.length, 24)
+  for (const [i, { text, allowed }] of groupAdmissionCases.entries()) {
+    const group = String(41000 + i)
+    const first = await f.send('#群记忆 记住 规则 ' + text, group)
+    assert.match(first, allowed ? /已保存/u : /只保存明确/u, text)
+    const editGroup = String(42000 + i)
+    assert.match(await f.send('#群记忆 记住 规则 本群约定安静阅读', editGroup), /已保存/u)
+    const id = /@[0-9a-f]{8}/u.exec(await f.send('#群记忆 列表', editGroup))![0]
+    const edit = await f.send(`#群记忆 更正 ${id} ${text}`, editGroup)
+    assert.match(edit, allowed ? /已更正/u : /只保存明确/u, text)
+    const listing = await f.send('#群记忆 列表', editGroup)
+    assert.ok(listing.includes(allowed ? text : '本群约定安静阅读'))
+    if (!allowed) {
+      assert.ok(!listing.includes(text))
+      assert.equal(f.db.prepare("SELECT count(*) AS n FROM revision_payloads WHERE json_extract(revision_wire, '$.record.text') = ?").get(text)?.n, 0)
+    }
+  }
+})
+
+test('stored rules and culture apply the current privacy policy independently of the participation switch', () => {
+  for (const { text, allowed } of groupAdmissionCases) {
+    for (const enabled of [true, false]) assert.equal(groupRecordAllowed({ text, kind: 'group_rule' }, enabled), allowed)
+  }
+  const culture = { kind: 'group_culture', text: '本群主题偏好：本群喜欢阅读科幻小说' }
+  assert.equal(groupRecordAllowed(culture, true), true)
+  assert.equal(groupRecordAllowed(culture, false), false)
+  for (const text of ['本群主题偏好：本群成员都信佛教', '本群禁止穆·斯林入群', '本群禁止信\u200B仰不同的成员入群',
+    '本群禁止讨论宗教。党员需登记', '本群禁止讨论政治，入群需提供护照', '本群禁止登记家庭地址']) {
+    assert.equal(groupRecordAllowed({ ...culture, text }, true), false, text)
+  }
 })

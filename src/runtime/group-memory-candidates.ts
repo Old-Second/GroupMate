@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { admittedGroupText } from './group-memory-admission.js'
 import { cultureKindV1 } from '../agent/contracts/CultureRecord.js'
 import { issueMemoryPolicyCapabilityV1, type MemoryLifecycleAuthorityRootV1, type MemoryPolicyCapabilityV1 } from '../agent/memory/memory-lifecycle-authority.js'
 import { MEMORY_PROPOSAL_DEADLINE_DAYS_V2, type MemoryProposalV2 } from '../agent/memory/memory-lifecycle-domain.js'
@@ -35,6 +36,7 @@ export interface GroupMemoryCandidateRowV1 {
   readonly ordinal: number
   readonly proposalId: string
   readonly text: string
+  readonly blocked: boolean
   /** Classified culture, reviewed through `#群文化` as well as `#群记忆`. */
   readonly culture: boolean
   /** Proposed by the extraction model rather than by a member command. */
@@ -67,8 +69,9 @@ export function listGroupMemoryCandidateRowsV1 (
     nowMs - MEMORY_PROPOSAL_DEADLINE_DAYS_V2 * 86_400_000, GROUP_MEMORY_CANDIDATE_LIST_LIMIT_V1)
   return Object.freeze(rows.map((row, index) => {
     const text = String(row.text)
+    const visible = admittedGroupText(text)
     return Object.freeze({
-      ordinal: index + 1, proposalId: String(row.proposal_id), text,
+      ordinal: index + 1, proposalId: String(row.proposal_id), text: visible ?? '', blocked: visible === null,
       culture: cultureKindV1(text) !== null, automatic: row.proposer === 'model',
       conflicting: row.conflict !== 'none', implicitApprovable: row.consent === 'group_policy',
       proposedAtMs: Number(row.proposed_at_ms)
@@ -80,6 +83,7 @@ export function listGroupMemoryCandidateRowsV1 (
 export function groupMemoryCandidateLineV1 (
   row: GroupMemoryCandidateRowV1, implicitApprovalHours: number | null
 ): string {
+  if (row.blocked) return `${row.ordinal}. [内容已隐藏，不能通过，可拒绝]`
   const deadline = new Date(row.proposedAtMs + MEMORY_PROPOSAL_DEADLINE_DAYS_V2 * 86_400_000)
     .toISOString().slice(0, 10)
   const note = row.conflicting
