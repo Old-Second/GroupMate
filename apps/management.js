@@ -22,6 +22,7 @@ import { supportConfigurations as azureRoleList } from '../utils/tts/microsoft-a
 import fetch from 'node-fetch'
 import { runServer, stopServer } from '../server/index.js'
 import { resolvePluginPath } from '../dist/runtime/plugin-context.js'
+import { buildCommandHelp, commandHelpRule } from '../dist/runtime/command-help.js'
 import { selectImportableConfig } from '../dist/runtime/config-persistence.js'
 import { migrateLegacyCrossChannelPolicies } from '../dist/runtime/tools/cross-channel-policy.js'
 import { createPendingIndicatorConfigPort } from '../dist/runtime/presentation/pending-indicator-config.js'
@@ -130,7 +131,7 @@ export class ChatgptManagement extends plugin {
           fnc: 'userPage'
         },
         {
-          reg: '^#?(chatgpt)(对话|管理|娱乐|绘图|人物设定|聊天记录)?指令表(帮助|搜索(.+))?',
+          reg: commandHelpRule,
           fnc: 'commandHelp'
         },
         {
@@ -307,88 +308,21 @@ azure语音：Azure 语音是微软 Azure 平台提供的一项语音服务，�
   }
 
   async commandHelp (e) {
-    if (/^#(chatgpt)?指令表帮助$/.exec(e.msg.trim())) {
-      await this.reply('#chatgpt指令表: 查看本插件的所有指令\n' +
-        '#chatgpt(对话|管理|娱乐|人物设定|聊天记录)指令表: 查看对应功能分类的指令表\n' +
-        '#chatgpt指令表搜索xxx: 查看包含对应关键词的指令')
+    const result = buildCommandHelp(loader.priority, e.msg)
+    if (result.kind === 'notice') {
+      await this.reply(result.text)
       return false
     }
-    const categories = {
-      对话: '对话',
-      管理: '管理',
-      娱乐: '娱乐',
-      人物设定: '人物设定',
-      聊天记录: '聊天记录'
+    if (!result.lines.length) {
+      await this.reply('没有找到符合的结果，换个关键词吧！', e.isGroup)
+      return 0
     }
-
-    function getCategory (e, plugin) {
-      for (const key in categories) {
-        if (e.msg.includes(key) && plugin.name.includes(categories[key])) {
-          return '功能名称: '
-        }
-      }
-      return ''
+    if (result.kind === 'search' && result.lines.length <= 5) {
+      await this.reply(result.lines.join('\n'), e.isGroup)
+    } else {
+      await this.reply(await makeForwardMsg(e, result.lines, result.title))
     }
-    const commandSet = []
-    const plugins = await Promise.all(loader.priority.map(p => new p.class()))
-
-    for (const plugin of plugins) {
-      const name = plugin.name
-      const rule = plugin.rule
-      if (/^chatgpt/i.test(name) && rule) {
-        commandSet.push({ name, dsc: plugin.dsc, rule })
-      }
-    }
-    if (/^#(chatgpt)?指令表搜索(.+)/.test(e.msg.trim())) {
-      let cmd = e.msg.trim().match(/#(chatgpt)?指令表搜索(.+)/)[2]
-      if (!cmd) {
-        await this.reply('(⊙ˍ⊙)')
-        return 0
-      } else {
-        let searchResults = []
-        commandSet.forEach(plugin => {
-          plugin.rule.forEach(item => {
-            // Rules of other plugins may carry a RegExp or no reg at all.
-            const reg = item.reg === undefined || item.reg === null ? '' : String(item.reg)
-            if (reg.toLowerCase().includes(cmd.toLowerCase())) {
-              searchResults.push(reg)
-            }
-          })
-        })
-        if (!searchResults.length) {
-          await this.reply('没有找到符合的结果，换个关键词吧！', e.isGroup)
-          return 0
-        } else if (searchResults.length <= 5) {
-          await this.reply(searchResults.join('\n'), e.isGroup)
-          return 1
-        } else {
-          let msg = await makeForwardMsg(e, searchResults, e.msg.slice(1).startsWith('chatgpt') ? e.msg.slice(8) : 'chatgpt' + e.msg.slice(1))
-          await this.reply(msg)
-          return 1
-        }
-      }
-    }
-    const generatePrompt = (plugin, command) => {
-      const category = getCategory(e, plugin)
-      const commandsStr = command.length ? `正则指令:\n${command.join('\n')}\n` : '正则指令: 无\n'
-      const description = `功能介绍：${plugin.dsc}\n`
-      return `${category}${plugin.name}\n${description}${commandsStr}`
-    }
-
-    const prompts = []
-    for (const plugin of commandSet) {
-      const commands = plugin.rule.map(v => {
-        const reg = v.reg === undefined || v.reg === null ? '' : String(v.reg)
-        return reg.includes('[#*0-9]') ? '表情合成功能只需要发送两个emoji表情即可' : reg
-      })
-      const category = getCategory(e, plugin)
-      if (category || (!e.msg.includes('对话') && !e.msg.includes('管理') && !e.msg.includes('娱乐') && !e.msg.includes('人物设定') && !e.msg.includes('聊天记录'))) {
-        prompts.push(generatePrompt(plugin, commands))
-      }
-    }
-    let msg = await makeForwardMsg(e, prompts, e.msg.slice(1).startsWith('chatgpt') ? e.msg.slice(1) : ('chatgpt' + e.msg.slice(1)))
-    await this.reply(msg)
-    return true
+    return result.kind === 'search' ? 1 : true
   }
 
   async enablePrivateChat (e) {
