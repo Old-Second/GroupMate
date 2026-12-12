@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
+import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
+
+// Our supported runtimes have synchronous module hooks, @types/node 22.14 does not.
+type Context = { parentURL?: string }
+type Hook<T> = (key: string, context: Context, next: (key: string, context: Context) => T) => T
+const { registerHooks } = createRequire(import.meta.url)('node:module') as {
+  registerHooks(hooks: {
+    resolve: Hook<{ url: string, shortCircuit?: boolean }>
+    load: Hook<{ format: string, source: string, shortCircuit?: boolean }>
+  }): { deregister(): void }
+}
+
+test('discover all Yunzai commands and postprocessors and render help with the packaged runtime', async t => {
+  const root = process.cwd()
+  const url = (name: string) => pathToFileURL(join(root, name)).href
+  const host = mkdtempSync(join(tmpdir(), 'groupmate-discovery-'))
+  const screenshots: unknown[][] = []
+  const original = new Map<string, PropertyDescriptor | undefined>()
+  t.after(() => {
+    process.chdir(root)
+    for (const [name, property] of original) {
+      if (property) Object.defineProperty(globalThis, name, property)
+      else Reflect.deleteProperty(globalThis, name)
+    }
+    rmSync(host, { recursive: true, force: true })
+  })
+  const bind = (name: string, value: unknown) => {
+    original.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
+    Object.defineProperty(globalThis, name, { configurable: true, value })
+  }
+  bind('Bot', Object.freeze({ uin: [] }))
+  bind('redis', Object.freeze({}))
+  bind('logger', { debug () {}, warn () {}, info () {}, error (error: unknown) { throw error } })
+  bind('screenshot', async (...args: unknown[]) => {
+    screenshots.push(args)
+    return 'rendered-help'
+  })
+  mkdirSync(join(host, 'data'))
+  process.chdir(host)
+
+  // Run the host's exact discovery loop, without creating the production agent or opening stores.
+  const entry = readFileSync(join(root, 'index.js'), 'utf8')
+  const start = entry.indexOf("const files = fs.readdirSync(resolvePluginPath('apps'))")
+  const end = entry.indexOf('globalThis.chatgpt =', start)
+  assert.ok(start >= 0 && end > start)
+  const discovery = `
+    import fs from 'node:fs'
+    import { resolvePluginPath } from './dist/runtime/plugin-context.js'
+    const runtimeLogger = { error (value) { if (typeof value !== 'string') throw value } }
+    ${entry.slice(start, end)}
+    export { apps }
+  `
+  const shims = new Map([
+    ['../../../lib/plugins/plugin.js', 'export default class Plugin { constructor (options) { Object.assign(this, options) } }'],
+    ['../../../lib/plugins/loader.js', 'export default {}'],
+    ['../../../lib/common/common.js', 'export default {}'],
+    ['../../../lib/puppeteer/puppeteer.js', 'export default { screenshot: globalThis.screenshot }'],
+    ['../../../renderers/puppeteer/lib/puppeteer.js', 'export default class Puppeteer {}'],
+    ['md5', 'export default () => { throw Error("unexpected hash") }'],
+    ['yaml', 'export default {}']
+  ])
+  const hook = registerHooks({
+    resolve (key, context, next) {
+      const shim = shims.get(key)
+      const parent = context.parentURL ?? ''
+      if (shim && ['apps/', 'utils/', 'client/'].some(dir => parent.startsWith(url(dir)))) {
+        return { url: 'data:text/javascript,' + encodeURIComponent(shim), shortCircuit: true }
+      }
+      return next(key, context)
+    },
+    load (key, context, next) {
+      if (key === url('index.js')) return { format: 'module', source: discovery, shortCircuit: true }
+      if (key === url('utils/config.js')) {
+        return { format: 'module', source: "export const Config = { version: 'test' }, supportedConfigKeys = []", shortCircuit: true }
+      }
+      return next(key, context)
+    }
+  })
+  t.after(() => hook.deregister())
+  const { apps } = await import(url('index.js'))
+  const names = readdirSync(join(root, 'apps')).filter(name => name.endsWith('.js')).map(name => basename(name, '.js'))
+  assert.deepEqual(Object.keys(apps).sort(), names.sort())
+  for (const name of names) assert.equal(typeof apps[name], 'function', name)
+  const { collectProcessors } = await import(url('utils/postprocessors/BasicProcessor.js'))
+  const processors = await collectProcessors('post')
+  const reasoner = processors.find((item: { name: string }) => item.name === 'ReasonerPostProcessor')
+  assert.ok(reasoner)
+  assert.deepEqual(await reasoner.processInner({ text: '<think>draft</think>answer' }), { text: 'answer', thinking_text: 'draft' })
+
+  const replies: unknown[] = []
+  const help = new apps.help()
+  assert.match('#chatgpt帮助', new RegExp(help.rule[0].reg))
+  await help.help({ reply (value: unknown) { replies.push(value) } })
+  assert.deepEqual(replies, ['rendered-help'])
+  assert.equal(screenshots.length, 1)
+  assert.equal(screenshots[0]![0], basename(root) + '/help/index')
+  const payload = screenshots[0]![1] as { helpData: unknown[], version: string }
+  assert.ok(payload.helpData.length > 0)
+  assert.equal(payload.version, 'test')
+})

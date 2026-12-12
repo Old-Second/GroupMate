@@ -55,12 +55,8 @@
   "optionalDependencies": {
     "@node-rs/jieba": "^1.6.2",
     "jimp": "^0.22.7",
-    "mammoth": "^1.6.0",
     "node-silk": "^0.1.0",
-    "nodejs-pptx": "^1.2.4",
-    "pdfjs-dist": "^3.11.174",
-    "sharp": "^0.32.3",
-    "xlsx": "^0.18.5"
+    "sharp": "^0.32.3"
   },
   "devDependencies": {
     "@types/node": "22.14.0",
