@@ -98,6 +98,7 @@ export function createProductionShadowMemoryV1 (options: ShadowOptions) {
           self_id: job.namespace.accountId, sender: member, bot },
         accountId: job.namespace.accountId, observedAt: options.now(),
         messageEvidence: { schemaVersion: 1, prompt: job.source.normalizedText,
+          currentRequestText: job.source.normalizedText,
           speakerText: job.source.normalizedText, imageUrls: [],
           currentMessageId: job.source.messageId, quotedMessageId: null, hasReply: false,
           replyResolved: true, currentSegmentCount: 1, replySegmentCount: 0, ocrTexts: [] }

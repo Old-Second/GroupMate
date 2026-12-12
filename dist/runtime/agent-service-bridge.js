@@ -161,36 +161,16 @@ function reportPersonalMemoryDiagnostic(options, code) {
         // Memory diagnostics cannot alter ordinary reply fail-open behavior.
     }
 }
-function personalMemoryQueryText(evidence) {
-    if (!evidence.hasReply)
-        return evidence.prompt;
-    const separator = evidence.prompt.indexOf('\n');
-    if (separator < 0)
-        return evidence.prompt;
-    try {
-        const payload = JSON.parse(evidence.prompt.slice(separator + 1));
-        if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
-            return evidence.prompt;
-        }
-        const current = payload.currentRequest;
-        if (current === null || typeof current !== 'object' || Array.isArray(current)) {
-            return evidence.prompt;
-        }
-        const content = current.content;
-        return typeof content === 'string' && content.trim() !== '' ? content : evidence.prompt;
-    }
-    catch {
-        return evidence.prompt;
-    }
-}
 async function loadPersonalMemoryContext(source, options, request, runtime, signal, freshAuthority = false) {
+    if (runtime.messageEvidence.currentRequestText === '')
+        return Object.freeze([]);
     return await resolveYunzaiPersonalMemoryContextV1(Object.freeze({
         source,
         recallInput: Object.freeze({
             request,
             event: runtime.event,
             messageEvidence: runtime.messageEvidence,
-            queryText: personalMemoryQueryText(runtime.messageEvidence),
+            queryText: runtime.messageEvidence.currentRequestText,
             ...(freshAuthority ? { freshAuthority: true } : {})
         }),
         onDiagnostic: code => { reportPersonalMemoryDiagnostic(options, code); }
@@ -1459,7 +1439,7 @@ export function createYunzaiAgentServiceBridge(options, dependencies) {
             }
             const memoryContext = await loadPersonalMemoryContext(memoryRecall, options, request, runtime, signal);
             const authorityInput = { request, event: runtime.event, messageEvidence: runtime.messageEvidence,
-                queryText: personalMemoryQueryText(runtime.messageEvidence), freshAuthority: true };
+                queryText: runtime.messageEvidence.currentRequestText, freshAuthority: true };
             const authority = memoryRecall?.authority === undefined ? undefined : async (refs, boundarySignal) => await memoryRecall.authority(authorityInput, refs, boundarySignal);
             let retained = inherited;
             let discardSessionHistory = legacyHistory === true && memoryRecall !== undefined;

@@ -221,6 +221,7 @@ function messageEvidence (text: string, currentMessageId: string): PreparedYunza
   return Object.freeze({
     schemaVersion: 1,
     prompt: text,
+    currentRequestText: text,
     speakerText: text,
     imageUrls: Object.freeze([]),
     currentMessageId,

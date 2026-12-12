@@ -19,6 +19,7 @@ import type { SessionHistoryCompactionPolicy } from '../agent/session/session-hi
 import type { RunModelConfig } from '../agent/run/run-checkpoint.js'
 import { RUN_REF_PATTERN } from '../agent/run/run-reference.js'
 import {
+  assertPreparedEvidence,
   type MessageEventLike,
   type PreparedYunzaiMessageEvidenceV1
 } from './message-input.js'
@@ -249,53 +250,6 @@ function eventSessionAddress (input: {
           userId: input.actorId
         })
   })
-}
-
-function assertPreparedEvidence (
-  evidence: PreparedYunzaiMessageEvidenceV1
-): PreparedYunzaiMessageEvidenceV1 {
-  const required = [
-    'schemaVersion', 'prompt', 'speakerText', 'imageUrls', 'currentMessageId', 'quotedMessageId',
-    'hasReply', 'replyResolved', 'currentSegmentCount', 'replySegmentCount', 'ocrTexts'
-  ]
-  const allowed = new Set([...required, 'quotedMessage', 'mentionedUserIds'])
-  if (evidence === null || typeof evidence !== 'object' || Array.isArray(evidence) ||
-    Reflect.ownKeys(evidence).some(key => typeof key !== 'string' || !allowed.has(key)) ||
-    required.some(key => !Object.hasOwn(evidence, key))) {
-    throw new TypeError('prepared message evidence is invalid')
-  }
-  if (evidence.schemaVersion !== 1 || typeof evidence.prompt !== 'string' ||
-    typeof evidence.speakerText !== 'string' ||
-    !Array.isArray(evidence.imageUrls) ||
-    evidence.imageUrls.some(value => typeof value !== 'string') ||
-    (evidence.currentMessageId !== null && typeof evidence.currentMessageId !== 'string') ||
-    (evidence.quotedMessageId !== null && typeof evidence.quotedMessageId !== 'string') ||
-    typeof evidence.hasReply !== 'boolean' || typeof evidence.replyResolved !== 'boolean' ||
-    !Number.isSafeInteger(evidence.currentSegmentCount) || evidence.currentSegmentCount < 0 ||
-    !Number.isSafeInteger(evidence.replySegmentCount) || evidence.replySegmentCount < 0 ||
-    !Array.isArray(evidence.ocrTexts) || evidence.ocrTexts.length > 8 ||
-    evidence.ocrTexts.some(value => typeof value !== 'string' ||
-      value !== value.normalize('NFC').trim() || Array.from(value).length > 2_000)) {
-    throw new TypeError('prepared message evidence is invalid')
-  }
-  if (!Object.isFrozen(evidence) || !Object.isFrozen(evidence.imageUrls) ||
-    !Object.isFrozen(evidence.ocrTexts)) {
-    throw new TypeError('prepared message evidence must be frozen')
-  }
-  if (evidence.mentionedUserIds !== undefined && (
-    !Array.isArray(evidence.mentionedUserIds) || !Object.isFrozen(evidence.mentionedUserIds) ||
-    evidence.mentionedUserIds.length > 32 || new Set(evidence.mentionedUserIds).size !== evidence.mentionedUserIds.length ||
-    evidence.mentionedUserIds.some(id => typeof id !== 'string' || !/^[1-9][0-9]{0,19}$/.test(id))
-  )) throw new TypeError('prepared mention evidence is invalid')
-  if (evidence.quotedMessage !== undefined && (
-    !Object.isFrozen(evidence.quotedMessage) ||
-    !Object.isFrozen(evidence.quotedMessage.sender) ||
-    !Object.isFrozen(evidence.quotedMessage.parts) ||
-    evidence.quotedMessage.parts.some(part => !Object.isFrozen(part))
-  )) {
-    throw new TypeError('prepared quoted message evidence must be frozen')
-  }
-  return evidence
 }
 
 function assertRouteMatchesEvent (

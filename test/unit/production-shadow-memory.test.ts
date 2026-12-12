@@ -20,7 +20,7 @@ function input (prompt: string, overrides: Partial<Input> = {}): Input {
       route: { schemaVersion: 1, requestKind: 'ordinary_chat', profile: 'ordinary',
         presentationIntent: { schemaVersion: 1, kind: 'ordinary', forcePicture: false }, actorId: '20002',
         sessionAddress: { botId: '10001', scope: { kind: 'private', userId: '20002' } } },
-      evidence: { schemaVersion: 1, prompt, speakerText: prompt, imageUrls: [], currentMessageId: `shadow-${id}`,
+      evidence: { schemaVersion: 1, prompt, currentRequestText: prompt, speakerText: prompt, imageUrls: [], currentMessageId: `shadow-${id}`,
         quotedMessageId: null, hasReply: false, replyResolved: true,
         currentSegmentCount: 1, replySegmentCount: 0, ocrTexts: [] }
     },

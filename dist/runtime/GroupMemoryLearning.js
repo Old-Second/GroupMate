@@ -371,7 +371,7 @@ export function createGroupMemoryLearningV1(options) {
             event: { isGroup: true, group_id: batch.groupId, user_id: batch.accountId, self_id: batch.accountId,
                 sender: { user_id: batch.accountId }, bot },
             accountId: batch.accountId, observedAt: now,
-            messageEvidence: { schemaVersion: 1, prompt: '群记忆自动候选', speakerText: '群记忆自动候选',
+            messageEvidence: { schemaVersion: 1, prompt: '群记忆自动候选', currentRequestText: '群记忆自动候选', speakerText: '群记忆自动候选',
                 imageUrls: [], currentMessageId: null,
                 quotedMessageId: null, hasReply: false, replyResolved: true,
                 currentSegmentCount: 1, replySegmentCount: 0, ocrTexts: [] }

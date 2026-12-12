@@ -454,26 +454,6 @@ function reportPersonalMemoryDiagnostic (
   }
 }
 
-function personalMemoryQueryText (evidence: PreparedYunzaiMessageEvidenceV1): string {
-  if (!evidence.hasReply) return evidence.prompt
-  const separator = evidence.prompt.indexOf('\n')
-  if (separator < 0) return evidence.prompt
-  try {
-    const payload = JSON.parse(evidence.prompt.slice(separator + 1)) as unknown
-    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
-      return evidence.prompt
-    }
-    const current = (payload as Record<string, unknown>).currentRequest
-    if (current === null || typeof current !== 'object' || Array.isArray(current)) {
-      return evidence.prompt
-    }
-    const content = (current as Record<string, unknown>).content
-    return typeof content === 'string' && content.trim() !== '' ? content : evidence.prompt
-  } catch {
-    return evidence.prompt
-  }
-}
-
 async function loadPersonalMemoryContext (
   source: YunzaiPersonalMemoryRecallSourceV1 | undefined,
   options: YunzaiAgentServiceBridgeOptions,
@@ -482,13 +462,14 @@ async function loadPersonalMemoryContext (
   signal: AbortSignal,
   freshAuthority = false
 ): Promise<readonly ContextItem[]> {
+  if (runtime.messageEvidence.currentRequestText === '') return Object.freeze([])
   return await resolveYunzaiPersonalMemoryContextV1(Object.freeze({
     source,
     recallInput: Object.freeze({
       request,
       event: runtime.event,
       messageEvidence: runtime.messageEvidence,
-      queryText: personalMemoryQueryText(runtime.messageEvidence),
+      queryText: runtime.messageEvidence.currentRequestText,
       ...(freshAuthority ? { freshAuthority: true } : {})
     }),
     onDiagnostic: code => { reportPersonalMemoryDiagnostic(options, code) }
@@ -2041,7 +2022,7 @@ export function createYunzaiAgentServiceBridge (
         signal
       )
       const authorityInput = { request, event: runtime.event, messageEvidence: runtime.messageEvidence,
-        queryText: personalMemoryQueryText(runtime.messageEvidence), freshAuthority: true }
+        queryText: runtime.messageEvidence.currentRequestText, freshAuthority: true }
       const authority = memoryRecall?.authority === undefined ? undefined : async (refs: readonly MemoryDependency[], boundarySignal: AbortSignal) =>
         await memoryRecall.authority!(authorityInput, refs, boundarySignal)
       let retained = inherited

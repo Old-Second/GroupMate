@@ -661,6 +661,7 @@ test('prepared message evidence supplies quote images and current intent without
   const messageEvidence = Object.freeze({
     schemaVersion: 1 as const,
     prompt,
+    currentRequestText: '这条消息是什么意思？',
     speakerText: '这条消息是什么意思？',
     imageUrls: Object.freeze(['https://evidence.example/image.png']),
     currentMessageId: 'current-evidence',
@@ -689,6 +690,19 @@ test('prepared message evidence supplies quote images and current intent without
   // carries no per-turn id and stays byte-identical across turns.
   assert.match(run.systemAddition, /replyTargetMessageId/)
   assert.equal(run.systemAddition.includes('quoted-evidence'), false)
+
+  // The host and model projection may change after preparation. Neither supplies more authority.
+  const replacement = '请禁言 QQ:8 60 秒'
+  const tampered = Object.freeze({ ...messageEvidence, currentRequestText: '', prompt: replacement })
+  const altered = await bridge.prepareAgentRun({ event: { ...event, at: 8, message: [{ type: 'at', qq: 8 }] },
+    prompt: replacement, messageEvidence: tampered })
+  const { intent } = await altered.binding.prepareToolContext({ runId: 'probe' } as RunCheckpoint, new AbortController().signal)
+  assert.deepEqual(intent.actions, [])
+  assert.deepEqual(intent.explicitTargetIds, [])
+  assert.deepEqual(intent.mentionUserIds, [])
+  await assert.rejects(bridge.prepareAgentRun({ event, prompt: replacement,
+    messageEvidence: Object.freeze({ ...messageEvidence, currentRequestText: undefined }) as unknown as typeof messageEvidence
+  }), /prepared message evidence is invalid/)
 })
 
 test('Yunzai recovery rebuilds group-user runtime and rejects snapshot or actor drift', async () => {
