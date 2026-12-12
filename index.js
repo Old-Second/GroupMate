@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { groupMateRelease } from './dist/runtime/host/loaded-release.js'
 import { Config } from './utils/config.js'
 import { newFetch } from './utils/proxy.js'
 import { collectProcessors } from './utils/postprocessors/BasicProcessor.js'
@@ -124,6 +125,7 @@ if (redisClient === undefined || redisClient === null) {
 
 runtimeLogger.info('**************************************')
 runtimeLogger.info(`${pluginDisplayName}加载中`)
+const finishReleaseLoad = groupMateRelease.begin(resolvePluginPath())
 
 if (!globalThis.segment) {
   try {
@@ -1054,8 +1056,9 @@ if (Config.enableToolbox) {
   runtimeLogger.info('提示：当前配置未开启chatgpt工具箱，可通过锅巴或`#chatgpt开启工具箱`指令开启')
 }
 
+const releaseStatus = finishReleaseLoad(files.length, apps)
 runtimeLogger.info(`${pluginDisplayName}加载成功`)
-runtimeLogger.info(`当前版本${Config.version}`)
+runtimeLogger.info(Object.freeze({ event: 'groupmate.release', status: releaseStatus }))
 runtimeLogger.info(`仓库地址 ${repositoryUrl}`)
 runtimeLogger.info('命令清单 docs/commands.md；发送 #chatgpt帮助 查看常用命令')
 runtimeLogger.info('**************************************')

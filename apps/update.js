@@ -1,6 +1,5 @@
 // modified from StarRail-plugin | 已经过StarRail-plugin作者本人同意
 import plugin from '../../../lib/plugins/plugin.js'
-import { pluginRoot } from '../dist/runtime/plugin-context.js'
 import { handleUpdateCommand } from '../dist/runtime/yunzai-update-controller.js'
 
 // The Yunzai interface stays JavaScript; update policy is built from TypeScript.
@@ -22,7 +21,6 @@ export class Update extends plugin {
   async update () {
     return await handleUpdateCommand({
       isMaster: this.e.isMaster === true,
-      root: pluginRoot,
       reply: message => this.reply(message)
     })
   }
