@@ -18,7 +18,7 @@ import { parseMemoryRetrievalRequestV2, retrieveMemoryV2, type MemoryRetrievalAd
 import type { PersonalMemoryCommandPortV1, PersonalMemoryCommandRequestV1 } from './personal-memory-command.js'
 import type { PersonalMemoryExportDeliveryV1 } from './yunzai-personal-memory-controller.js'
 import { createYunzaiSceneParticipantDirectoryV1, type YunzaiPersonalMemoryRecallInputV1 } from './yunzai-scene-participant-directory.js'
-import { GROUP_MEMORY_CANDIDATE_LIST_LIMIT_V1, GROUP_MEMORY_CANDIDATE_PAGE_V1, GROUP_MEMORY_IMPLICIT_APPROVAL_HOURS_V1, groupMemoryCandidateLineV1, issueGroupMemoryPolicyApprovalCapabilityV1, listGroupMemoryCandidateRowsV1, type GroupMemoryCandidateRowV1 } from './group-memory-candidates.js'
+import { selectGroupMemoryCandidates, GROUP_MEMORY_CANDIDATE_PAGE_V1, GROUP_MEMORY_IMPLICIT_APPROVAL_HOURS_V1, groupMemoryCandidateLineV1, issueGroupMemoryPolicyApprovalCapabilityV1, listGroupMemoryCandidateRowsV1, type GroupMemoryCandidateRowV1 } from './group-memory-candidates.js'
 import type { GroupMemoryFeatureV1, GroupMemoryPolicyStoreV1, GroupMemoryPolicyV1 } from './GroupMemoryPolicy.js'
 
 interface GroupMemoryOptions {
@@ -278,24 +278,6 @@ export function createGroupMemoryV1 (options: GroupMemoryOptions) {
       ? `\n共 ${total} 条，发送“#${label} 候选 ${page + 1}”看下一页。` : ''
     return `${more}\n审核：#${label} 通过 1 3 / #${label} 通过 全部 / #${label} 拒绝 全部`
   }
-  /** Resolves `1`, a legacy `@3f9a1b2c` or `全部` against one ordered snapshot of the pending list. */
-  const selectCandidates = (auth: Auth, body: string, culture: boolean): readonly GroupMemoryCandidateRowV1[] => {
-    const rows = candidateRows(auth, culture)
-    if (rows.length === 0) throw new GroupMemoryError('当前群没有待审核的候选。')
-    const selectors = body.split(/\s+/u).filter(value => value !== '')
-    if (selectors.length === 1 && (selectors[0] === '全部' || selectors[0] === '所有')) return rows
-    if (selectors.length > GROUP_MEMORY_CANDIDATE_LIST_LIMIT_V1) throw new GroupMemoryError('一次最多处理一个候选列表的编号。')
-    const picked = new Map<string, GroupMemoryCandidateRowV1>()
-    for (const selector of selectors) {
-      const legacy = /^@[0-9a-f]{8}$/u.exec(selector) === null ? []
-        : rows.filter(row => row.proposalId.slice(-8) === selector.slice(1))
-      const row = /^[1-9][0-9]?$/u.test(selector) ? rows.find(item => item.ordinal === Number(selector))
-        : legacy.length === 1 ? legacy[0] : undefined
-      if (row === undefined) throw new GroupMemoryError('请使用候选列表里的编号（1、2、3），或“全部”。')
-      picked.set(row.proposalId, row)
-    }
-    return [...picked.values()]
-  }
   const pendingProposal = async (auth: Auth, proposalId: string): Promise<MemoryProposalV2> => {
     const result = await options.control.execute({ ...controlBase(auth), operation: 'proposal.inspect', proposalId })
     if (result.status !== 'found' || result.operation !== 'proposal.inspect' ||
@@ -343,7 +325,8 @@ export function createGroupMemoryV1 (options: GroupMemoryOptions) {
   const reviewCandidates = async (auth: Auth, body: string, approve: boolean, culture: boolean,
     event: any, reply: (text: string) => Promise<void>): Promise<void> => {
     requireAdmin(auth)
-    const rows = selectCandidates(auth, body, culture)
+    const rows = selectGroupMemoryCandidates(candidateRows(auth, culture), body)
+    if (typeof rows === 'string') throw new GroupMemoryError(rows)
     const done: string[] = []
     const failed: string[] = []
     let savedCulture = false

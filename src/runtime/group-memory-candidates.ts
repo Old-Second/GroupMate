@@ -79,6 +79,26 @@ export function listGroupMemoryCandidateRowsV1 (
   }))
 }
 
+/** Resolve ordinals, a legacy proposal suffix or a batch against a single numbered snapshot. */
+export function selectGroupMemoryCandidates (
+  rows: readonly GroupMemoryCandidateRowV1[], body: string
+): readonly GroupMemoryCandidateRowV1[] | string {
+  if (rows.length === 0) return '当前群没有待审核的候选。'
+  const selectors = body.split(/\s+/u).filter(value => value !== '')
+  if (selectors.length === 1 && (selectors[0] === '全部' || selectors[0] === '所有')) return rows
+  if (selectors.length > GROUP_MEMORY_CANDIDATE_LIST_LIMIT_V1) return '一次最多处理一个候选列表的编号。'
+  const picked = new Map<string, GroupMemoryCandidateRowV1>()
+  for (const selector of selectors) {
+    const legacy = /^@[0-9a-f]{8}$/u.exec(selector) === null ? []
+      : rows.filter(row => row.proposalId.slice(-8) === selector.slice(1))
+    const row = /^[1-9][0-9]?$/u.test(selector) ? rows.find(item => item.ordinal === Number(selector))
+      : legacy.length === 1 ? legacy[0] : undefined
+    if (row === undefined) return '请使用候选列表里的编号（1、2、3），或“全部”。'
+    picked.set(row.proposalId, row)
+  }
+  return Object.freeze([...picked.values()])
+}
+
 /** Fixed labels only; the candidate text is already bounded by the group memory text rules. */
 export function groupMemoryCandidateLineV1 (
   row: GroupMemoryCandidateRowV1, implicitApprovalHours: number | null

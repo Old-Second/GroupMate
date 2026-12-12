@@ -12,7 +12,7 @@ import { memoryNamespaceRefV1, parseMemoryNamespaceV1 } from '../agent/memory/me
 import { MEMORY_RESOURCE_LIMITS } from '../agent/memory/memory-resource-limits.js';
 import { parseMemoryRetrievalRequestV2, retrieveMemoryV2 } from '../agent/memory/memory-retrieval.js';
 import { createYunzaiSceneParticipantDirectoryV1 } from './yunzai-scene-participant-directory.js';
-import { GROUP_MEMORY_CANDIDATE_LIST_LIMIT_V1, GROUP_MEMORY_CANDIDATE_PAGE_V1, GROUP_MEMORY_IMPLICIT_APPROVAL_HOURS_V1, groupMemoryCandidateLineV1, issueGroupMemoryPolicyApprovalCapabilityV1, listGroupMemoryCandidateRowsV1 } from './group-memory-candidates.js';
+import { selectGroupMemoryCandidates, GROUP_MEMORY_CANDIDATE_PAGE_V1, GROUP_MEMORY_IMPLICIT_APPROVAL_HOURS_V1, groupMemoryCandidateLineV1, issueGroupMemoryPolicyApprovalCapabilityV1, listGroupMemoryCandidateRowsV1 } from './group-memory-candidates.js';
 const ADMIN_ACTIONS = [
     'propose_create', 'list_safe', 'inspect_full', 'approve', 'reject', 'correct', 'renew', 'forget'
 ];
@@ -272,28 +272,6 @@ export function createGroupMemoryV1(options) {
             ? `\n共 ${total} 条，发送“#${label} 候选 ${page + 1}”看下一页。` : '';
         return `${more}\n审核：#${label} 通过 1 3 / #${label} 通过 全部 / #${label} 拒绝 全部`;
     };
-    /** Resolves `1`, a legacy `@3f9a1b2c` or `全部` against one ordered snapshot of the pending list. */
-    const selectCandidates = (auth, body, culture) => {
-        const rows = candidateRows(auth, culture);
-        if (rows.length === 0)
-            throw new GroupMemoryError('当前群没有待审核的候选。');
-        const selectors = body.split(/\s+/u).filter(value => value !== '');
-        if (selectors.length === 1 && (selectors[0] === '全部' || selectors[0] === '所有'))
-            return rows;
-        if (selectors.length > GROUP_MEMORY_CANDIDATE_LIST_LIMIT_V1)
-            throw new GroupMemoryError('一次最多处理一个候选列表的编号。');
-        const picked = new Map();
-        for (const selector of selectors) {
-            const legacy = /^@[0-9a-f]{8}$/u.exec(selector) === null ? []
-                : rows.filter(row => row.proposalId.slice(-8) === selector.slice(1));
-            const row = /^[1-9][0-9]?$/u.test(selector) ? rows.find(item => item.ordinal === Number(selector))
-                : legacy.length === 1 ? legacy[0] : undefined;
-            if (row === undefined)
-                throw new GroupMemoryError('请使用候选列表里的编号（1、2、3），或“全部”。');
-            picked.set(row.proposalId, row);
-        }
-        return [...picked.values()];
-    };
     const pendingProposal = async (auth, proposalId) => {
         const result = await options.control.execute({ ...controlBase(auth), operation: 'proposal.inspect', proposalId });
         if (result.status !== 'found' || result.operation !== 'proposal.inspect' ||
@@ -341,7 +319,9 @@ export function createGroupMemoryV1(options) {
     /** One command reviews several candidates; each outcome is echoed by text, never by ordinal alone. */
     const reviewCandidates = async (auth, body, approve, culture, event, reply) => {
         requireAdmin(auth);
-        const rows = selectCandidates(auth, body, culture);
+        const rows = selectGroupMemoryCandidates(candidateRows(auth, culture), body);
+        if (typeof rows === 'string')
+            throw new GroupMemoryError(rows);
         const done = [];
         const failed = [];
         let savedCulture = false;
