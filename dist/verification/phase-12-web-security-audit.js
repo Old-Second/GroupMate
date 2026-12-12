@@ -51,7 +51,10 @@ function forbidden(...value) {
     return Object.freeze(value);
 }
 const FORBIDDEN = Object.freeze({
-    'server/index.js': forbidden(['unguardedPathSinks', 'raw_body_entry_path', /path\.join\([^)]*body\.(entry|code)/], ['unguardedPathSinks', 'raw_body_qq_cache', /(getUserData|setUserData)\(body\.qq/], ['unauthenticatedEffects', 'empty_account_degradation', /if \(!user\) user = \{ user: '' \}/], ['missingRejectionReturns', 'unlink_without_exists', /userData\.chat\.forEach/]),
+    'server/index.js': forbidden(
+    // The retired outbound relay must stay absent, including its old commented call.
+    // The local Fastify WebSocket route and cloud transcode checks remain in service.
+    ['webSurfaceEdges', 'media_relay_entry', /\bmediaLink\b/], ['webSurfaceEdges', 'media_relay_command', /\bpost_(?:login|command)\b/], ['webSurfaceEdges', 'media_relay_client', /(?:\bfrom\s*|\b(?:import|require)\s*\(\s*)['"]ws['"]/], ['unguardedPathSinks', 'raw_body_entry_path', /path\.join\([^)]*body\.(entry|code)/], ['unguardedPathSinks', 'raw_body_qq_cache', /(getUserData|setUserData)\(body\.qq/], ['unauthenticatedEffects', 'empty_account_degradation', /if \(!user\) user = \{ user: '' \}/], ['missingRejectionReturns', 'unlink_without_exists', /userData\.chat\.forEach/]),
     'src/runtime/web-session-registry.ts': forbidden(['sessionRegistryDefects', 'always_true_predicate', /find\(user => user === user\)/], ['sessionRegistryDefects', 'object_to_string_compare', /findIndex\(user => user === data\.user\)/]),
     'server/modules/user.js': forbidden(['weakCredentialMinting', 'math_random_credentials', /randomString\(/], ['weakCredentialMinting', 'milliseconds_as_seconds_ttl', /EX: 60000/], ['weakCredentialMinting', 'optional_current_password', /if \(body\.passwd && body\.passwd != userData\.passwd\)/]),
     'utils/prompts.js': forbidden(
@@ -71,14 +74,6 @@ const FORBIDDEN = Object.freeze({
 const EDGES = Object.freeze({
     'utils/config.js': probes(['webSurfaceEdges', 'toolbox_default_off', 'enableToolbox: false']),
     'server/modules/groupmate_reply_route.js': probes(['webSurfaceEdges', 'render_route_no_store', "'Cache-Control', 'no-store'"], ['webSurfaceEdges', 'render_route_csp', "'Content-Security-Policy',"], ['webSurfaceEdges', 'render_route_csprng_token', 'const bytes = randomBytes(16)'])
-});
-const DEAD_RELAY = Object.freeze({
-    file: 'server/index.js',
-    // mediaLink forwards an unauthenticated websocket command to localhost and
-    // relays plaintext passwords. It is unreachable only because its single call
-    // site is commented out; the audit pins that.
-    commented: '// mediaLink()',
-    live: /^\s*mediaLink\(\)/m
 });
 export async function auditPhase12WebSecurity(projectRoot, options = {}) {
     const root = validateRoot(projectRoot);
@@ -156,13 +151,6 @@ export async function auditPhase12WebSecurity(projectRoot, options = {}) {
                 continue;
             finding(buckets[category], relativePath, code);
         }
-    }
-    const relay = await readSource(DEAD_RELAY.file);
-    if (relay !== null && DEAD_RELAY.live.test(relay)) {
-        finding(webSurfaceEdges, DEAD_RELAY.file, 'media_relay_enabled');
-    }
-    else if (relay === null || !relay.includes(DEAD_RELAY.commented)) {
-        finding(webSurfaceEdges, DEAD_RELAY.file, 'media_relay_marker');
     }
     const freeze = (value) => Object.freeze([...value].sort());
     const result = {

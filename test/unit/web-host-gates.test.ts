@@ -100,7 +100,6 @@ async function fixture (t: TestContext) {
       return existsSync(userPath(actor)) ? JSON.parse(readFileSync(userPath(actor), 'utf8')) : { chat: [], passwd: '' }
     },
     mkdirs: (path: string) => mkdirSync(path, { recursive: true }),
-    randomString: () => assert.fail('dead relay executed'),
     listYunzaiBots: () => [bot],
     resolvePluginPath: (...parts: string[]) => join(parts[0] === 'prompts' ? directory : root, ...parts),
     supportGuoba: () => ({ configInfo: { schemas: [] } }),
@@ -123,7 +122,7 @@ async function fixture (t: TestContext) {
     ['utils/config.js', 'Config'],
     ['Guoba-Plugin/server/service/both/LoginService.js', 'LoginService'],
     ['Guoba-Plugin/utils/common.js', 'getAllWebAddress'],
-    ['utils/common.js', 'getUserData, getMasterQQ, getUin, getPublicIP, randomString, mkdirs'],
+    ['utils/common.js', 'getUserData, getMasterQQ, getUin, getPublicIP, mkdirs'],
     ['./common.js', 'mkdirs'],
     ['dist/runtime/yunzai-bot-registry.js', 'listYunzaiBots'],
     ['dist/runtime/plugin-context.js', 'resolvePluginPath'],
@@ -290,6 +289,11 @@ test('real Fastify handlers with local host, Redis, file and Guoba fixtures', as
       await ordinary.dispatch({ command: 'initQQMessageInfo', token: member })
       assert.equal(calls.sends + calls.history, 0)
       assert.equal((await owner.dispatch({ command: 'login', token: admin }))?.state, true)
+      const before = calls.relay
+      for (const command of ['post_login', 'post_command']) {
+        assert.deepEqual(await owner.dispatch({ command, token: admin }), { state: false, error: '未知命令' })
+      }
+      assert.equal(calls.relay, before)
       assert.equal((await owner.dispatch({ ...command, token: admin }))?.state, true)
       assert.equal(calls.sends, 1)
       await owner.dispatch({ command: 'initQQMessageInfo', token: admin })
@@ -309,6 +313,15 @@ test('real Fastify handlers with local host, Redis, file and Guoba fixtures', as
       emit(20002)
       assert.equal(count(ordinary), 1)
       assert.equal(count(owner), 2)
+    })
+    await t.test('the configured transcode health check still performs a single GET', async () => {
+      f.config.cloudTranscode = 'https://transcode.invalid/'
+      f.respond('ok')
+      const before = f.outbound.length
+      assert.equal((await post('/serverTest')).json().cloud, true)
+      assert.deepEqual(f.outbound.slice(before).map(({ method, url }) => [method, url]), [
+        ['GET', f.config.cloudTranscode]
+      ])
     })
   } finally {
     await app.close()

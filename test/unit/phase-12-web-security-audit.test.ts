@@ -258,16 +258,29 @@ test('a handler that replies and falls through is reported as a missing rejectio
   assert.deepEqual(relay.missingRejectionReturns, ['server/modules/guoba.js:relay_non_ok_reply'])
 })
 
-test('surface edges are pinned: default-off toolbox, dead media relay, bounded render route', async () => {
+test('the removed media relay cannot return as a definition, call, callback or renamed client', async () => {
+  const file = 'server/index.js'
+  const current = await source(file)
+  for (const [fragment, finding] of [
+    ['async function mediaLink () {}', 'media_relay_entry'],
+    ['// mediaLink()', 'media_relay_entry'],
+    ['await mediaLink ()', 'media_relay_entry'],
+    ["server.addHook('onReady', mediaLink)", 'media_relay_entry'],
+    ["const command = 'post_login'", 'media_relay_command'],
+    ["const command = 'post_command'", 'media_relay_command'],
+    ["import Client from 'ws'", 'media_relay_client'],
+    ['const client = await import("ws")', 'media_relay_client']
+  ]) {
+    const result = await auditPhase12WebSecurity(root, fixture(file, current + '\n' + fragment))
+    assert.equal(result.passed, false, fragment)
+    assert.deepEqual(result.webSurfaceEdges, [file + ':' + finding], fragment)
+  }
+})
+
+test('surface edges are pinned: default-off toolbox and bounded render route', async () => {
   const toolbox = await withoutGuard('utils/config.js', 'enableToolbox: false',
     'enableToolbox: true')
   assert.deepEqual(toolbox.webSurfaceEdges, ['utils/config.js:toolbox_default_off'])
-
-  const relay = await withoutGuard('server/index.js', '// mediaLink()', 'mediaLink()')
-  assert.deepEqual(relay.webSurfaceEdges, ['server/index.js:media_relay_enabled'])
-
-  const marker = await withoutGuard('server/index.js', '// mediaLink()', '')
-  assert.deepEqual(marker.webSurfaceEdges, ['server/index.js:media_relay_marker'])
 
   const render = await withoutGuard('server/modules/groupmate_reply_route.js',
     "'Content-Security-Policy',", "'X-Nothing',")

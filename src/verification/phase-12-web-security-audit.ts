@@ -34,7 +34,7 @@ export interface Phase12WebSecurityAuditResult {
   readonly unboundedOutboundProxy: readonly string[]
   /** A rejected request must stop; the legacy handlers fell through after replying. */
   readonly missingRejectionReturns: readonly string[]
-  /** Invariants the surface relies on: default-off, dead relay, bounded render route. */
+  /** Invariants the surface relies on: default-off, no media relay, bounded render route. */
   readonly webSurfaceEdges: readonly string[]
   readonly passed: boolean
 }
@@ -183,6 +183,11 @@ function forbidden (...value: readonly Forbidden[]): readonly Forbidden[] {
 
 const FORBIDDEN: Readonly<Record<string, readonly Forbidden[]>> = Object.freeze({
   'server/index.js': forbidden(
+    // The retired outbound relay must stay absent, including its old commented call.
+    // The local Fastify WebSocket route and cloud transcode checks remain in service.
+    ['webSurfaceEdges', 'media_relay_entry', /\bmediaLink\b/],
+    ['webSurfaceEdges', 'media_relay_command', /\bpost_(?:login|command)\b/],
+    ['webSurfaceEdges', 'media_relay_client', /(?:\bfrom\s*|\b(?:import|require)\s*\(\s*)['"]ws['"]/],
     ['unguardedPathSinks', 'raw_body_entry_path', /path\.join\([^)]*body\.(entry|code)/],
     ['unguardedPathSinks', 'raw_body_qq_cache', /(getUserData|setUserData)\(body\.qq/],
     ['unauthenticatedEffects', 'empty_account_degradation', /if \(!user\) user = \{ user: '' \}/],
@@ -228,15 +233,6 @@ const EDGES: Readonly<Record<string, readonly Probe[]>> = Object.freeze({
     ['webSurfaceEdges', 'render_route_csp', "'Content-Security-Policy',"],
     ['webSurfaceEdges', 'render_route_csprng_token', 'const bytes = randomBytes(16)']
   )
-})
-
-const DEAD_RELAY = Object.freeze({
-  file: 'server/index.js',
-  // mediaLink forwards an unauthenticated websocket command to localhost and
-  // relays plaintext passwords. It is unreachable only because its single call
-  // site is commented out; the audit pins that.
-  commented: '// mediaLink()',
-  live: /^\s*mediaLink\(\)/m
 })
 
 export async function auditPhase12WebSecurity (
@@ -317,13 +313,6 @@ export async function auditPhase12WebSecurity (
       if (collapsed.includes(flat(expected))) continue
       finding(buckets[category], relativePath, code)
     }
-  }
-
-  const relay = await readSource(DEAD_RELAY.file)
-  if (relay !== null && DEAD_RELAY.live.test(relay)) {
-    finding(webSurfaceEdges, DEAD_RELAY.file, 'media_relay_enabled')
-  } else if (relay === null || !relay.includes(DEAD_RELAY.commented)) {
-    finding(webSurfaceEdges, DEAD_RELAY.file, 'media_relay_marker')
   }
 
   const freeze = (value: FindingSet): readonly string[] => Object.freeze([...value].sort())
