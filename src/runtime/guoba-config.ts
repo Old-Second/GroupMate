@@ -1,3 +1,4 @@
+import { isDeepStrictEqual, types as utilTypes } from 'node:util'
 import { CONFIGURABLE_TOOL_NAMES } from './tools/tool-availability.js'
 
 const CONTENT_LIST_FIELDS = new Set([
@@ -52,8 +53,46 @@ export const GUOBA_MASKED_SECRET_FIELDS = Object.freeze([
 ] as const)
 const GUOBA_MASKED_SECRET_FIELD_SET = new Set<string>(GUOBA_MASKED_SECRET_FIELDS)
 
+// Full-form clients post the displayed value back on every save. Reserve one
+// visible marker for credentials and for service URLs that can contain credentials.
+const MASK = '••••••••'
+const HIDDEN_FIELDS = new Set<string>([
+  ...GUOBA_MASKED_SECRET_FIELDS,
+  'model', 'openAiBaseUrl', 'proxy', 'cloudTranscode', 'ttsSpace', 'huggingFaceReverseProxy',
+  'emojiBaseURL', 'serverHost', 'viewHost', 'voicevoxSpace', 'extraUrl', 'githubAPI', 'live2dModel'
+])
+
+export function projectAdminConfig (
+  current: Readonly<Record<string, unknown>>,
+  supportedKeys: readonly string[]
+): Readonly<Record<string, unknown>> {
+  const entries: [string, unknown][] = []
+  for (const key of supportedKeys) {
+    if (!Object.hasOwn(current, key)) continue
+    const value = current[key]
+    if (HIDDEN_FIELDS.has(key)) {
+      entries.push([key, value ? MASK : ''])
+    } else if (Array.isArray(value) && value.every(item => typeof item === 'string' || typeof item === 'number')) {
+      entries.push([key, [...value]])
+    } else if (value === null || ['boolean', 'number', 'string'].includes(typeof value)) {
+      entries.push([key, value])
+    }
+  }
+  return Object.freeze(Object.fromEntries(entries))
+}
+
+function keepSetting (key: string, value: unknown): boolean {
+  if (!HIDDEN_FIELDS.has(key)) return false
+  if (value === null || value === undefined) return true
+  if (typeof value !== 'string') return false
+  return value.trim() === MASK || /^\*{6,}$/.test(value.trim()) ||
+    (GUOBA_MASKED_SECRET_FIELD_SET.has(key) && !value.trim())
+}
+
 export const RESTART_REQUIRED_CONFIG_FIELDS: ReadonlySet<string> = new Set([
   'toggleMode',
+  'enableToolbox',
+  'serverPort',
   'apiKey',
   'openAiBaseUrl',
   'openAiCompatibilityProfile',
@@ -140,11 +179,11 @@ export function buildGuobaConfigPatch (
   const patch: Record<string, unknown> = {}
   for (const [key, raw] of exactDataEntries(value)) {
     if (!supported.has(key) && !virtual.has(key)) continue
-    if (GUOBA_MASKED_SECRET_FIELD_SET.has(key)) {
-      if (raw === '' || raw === null || raw === undefined) continue
+    if (keepSetting(key, raw)) continue
+    if (HIDDEN_FIELDS.has(key)) {
       if (typeof raw !== 'string' || raw.includes('\0') ||
         Buffer.byteLength(raw, 'utf8') > GUOBA_SECRET_MAXIMUM_UTF8_BYTES) {
-        throw new TypeError('Guoba 密钥配置无效。')
+        throw new TypeError(GUOBA_MASKED_SECRET_FIELD_SET.has(key) ? 'Guoba 密钥配置无效。' : '服务地址或模型配置无效。')
       }
     }
     patch[key] = normalizeGuobaConfigValue(key, raw)
@@ -155,6 +194,42 @@ export function buildGuobaConfigPatch (
   // above the trigger is therefore a valid, deliberate choice and only the
   // per-field ranges are enforced here.
   return Object.freeze(patch)
+}
+
+// The legacy panel has single-field, grouped and whole-form clients. Ignore
+// unknown keys without rewriting the ignored real configuration object.
+export function buildWebConfigPatch (
+  payload: unknown,
+  current: Readonly<Record<string, unknown>>,
+  supportedKeys: readonly string[]
+): Readonly<Record<string, unknown>> {
+  const supported = new Set(supportedKeys)
+  const changed: Record<string, unknown> = {}
+  for (const [key, raw] of exactDataEntries(payload)) {
+    if (!supported.has(key) || !Object.hasOwn(current, key) || key === 'version' ||
+      /^live2d/i.test(key) || keepSetting(key, raw)) continue
+    const previous = current[key]
+    if (isDeepStrictEqual(previous, raw)) continue
+    // Only the Guoba callback runs the trace purge and re-enable barrier.
+    if (key === 'observabilityLevel') throw new TypeError('请通过锅巴切换可观测性级别。')
+    let value = raw
+    if (typeof previous === 'number' && typeof raw === 'string' && raw.trim()) value = Number(raw)
+    if (typeof previous === 'boolean' && (raw === 'true' || raw === 'false')) value = raw === 'true'
+    if (Array.isArray(previous)) {
+      const list = typeof value === 'string' && (CONTENT_LIST_FIELDS.has(key) || IDENTIFIER_LIST_FIELDS.has(key))
+      if (!list && (!Array.isArray(value) || value.some(item => typeof item !== 'string' &&
+        !(typeof item === 'number' && Number.isSafeInteger(item))))) throw new TypeError('列表设置无效。')
+    } else if (typeof previous !== typeof value || value === null || typeof value === 'object' ||
+      (typeof value === 'number' && !Number.isFinite(value))) {
+      throw new TypeError('设置类型无效。')
+    }
+    if (key === 'serverPort' && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > 65535)) {
+      throw new TypeError('端口无效。')
+    }
+    changed[key] = value
+  }
+  const patch = buildGuobaConfigPatch(changed, { current, supportedKeys })
+  return Object.freeze(Object.fromEntries(Object.entries(patch).filter(([key, value]) => !isDeepStrictEqual(current[key], value))))
 }
 
 export function normalizeGuobaConfigValue (key: string, value: unknown): unknown {
@@ -380,4 +455,3 @@ export function normalizeGuobaConfigValue (key: string, value: unknown): unknown
 
   return value
 }
-import { types as utilTypes } from 'node:util'

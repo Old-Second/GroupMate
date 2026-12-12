@@ -35,7 +35,15 @@ test('discover all Yunzai commands and postprocessors and render help with the p
     Object.defineProperty(globalThis, name, { configurable: true, value })
   }
   bind('Bot', Object.freeze({ uin: [] }))
-  bind('redis', Object.freeze({}))
+  const fixtureConfig = {
+    version: 'test', apiKey: 'test-key', openAiBaseUrl: 'https://private.invalid',
+    blockWords: ['first'], oldCredential: 'ignored-private', debug: false
+  }
+  bind('fixtureConfig', fixtureConfig)
+  bind('redis', {
+    get: async (key: string) => { assert.equal(key, 'CHATGPT:CONFIRM'); return 'on' },
+    set: async (key: string, value: string) => { assert.equal(key, 'CHATGPT:CONFIRM'); assert.equal(value, 'on') }
+  })
   bind('logger', { debug () {}, warn () {}, info () {}, error (error: unknown) { throw error } })
   bind('screenshot', async (...args: unknown[]) => {
     screenshots.push(args)
@@ -77,7 +85,10 @@ test('discover all Yunzai commands and postprocessors and render help with the p
     load (key, context, next) {
       if (key === url('index.js')) return { format: 'module', source: discovery, shortCircuit: true }
       if (key === url('utils/config.js')) {
-        return { format: 'module', source: "export const Config = { version: 'test' }, supportedConfigKeys = []", shortCircuit: true }
+        return { format: 'module', source: `
+          export const Config = globalThis.fixtureConfig
+          export const supportedConfigKeys = ['version', 'apiKey', 'openAiBaseUrl', 'blockWords', 'debug']
+        `, shortCircuit: true }
       }
       return next(key, context)
     }
@@ -103,4 +114,17 @@ test('discover all Yunzai commands and postprocessors and render help with the p
   const payload = screenshots[0]![1] as { helpData: unknown[], version: string }
   assert.ok(payload.helpData.length > 0)
   assert.equal(payload.version, 'test')
+
+  const { configInfo } = (await import(url('guoba.support.js'))).supportGuoba()
+  const form = await configInfo.getConfigData()
+  assert.doesNotMatch(JSON.stringify(form), /test-key|private\.invalid|ignored-private/)
+  assert.equal(form.oldCredential, undefined)
+  assert.ok(form.apiKey)
+  const Result = { ok: () => 'saved' }
+  const before = structuredClone(fixtureConfig)
+  assert.equal(await configInfo.setConfigData({ ...form, debug: true, oldCredential: 'replace' }, { Result }), 'saved')
+  assert.deepEqual(fixtureConfig, { ...before, debug: true })
+  assert.equal(await configInfo.setConfigData({ apiKey: 'changed-secret' }, { Result }), 'saved')
+  assert.equal(fixtureConfig.apiKey, 'changed-secret')
+  assert.doesNotMatch(JSON.stringify(await configInfo.getConfigData()), /changed-secret/)
 })

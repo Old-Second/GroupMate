@@ -7,7 +7,8 @@ import websocket from '@fastify/websocket'
 import fs from 'fs'
 import path from 'path'
 
-import { Config } from '../utils/config.js'
+import { Config, supportedConfigKeys } from '../utils/config.js'
+import { buildWebConfigPatch, projectAdminConfig } from '../dist/runtime/guoba-config.js'
 import { UserInfo, ReplaceUsers } from './modules/user_data.js'
 import { getPublicIP, getUserData } from '../utils/common.js'
 import { resolvePluginPath } from '../dist/runtime/plugin-context.js'
@@ -399,29 +400,18 @@ export async function createServer () {
   server.post('/sysconfig', async (request, reply) => {
     const token = request.cookies.token || request.body?.token || 'unknown'
     const user = UserInfo(token)
-    // 本响应携带配置与令牌，禁止任何中间层缓存。
+    // 配置响应禁止中间层缓存。
     reply.header('Cache-Control', 'no-store')
     if (!user) {
       reply.send({ err: '未登录' })
     } else if (user.autho === 'admin') {
-      let redisConfig = {}
-      if (await redis.exists('CHATGPT:BING_TOKENS') != 0) {
-        let bingTokens = await redis.get('CHATGPT:BING_TOKENS')
-        if (bingTokens) { bingTokens = JSON.parse(bingTokens) } else bingTokens = []
-        redisConfig.bingTokens = bingTokens
-      } else {
-        redisConfig.bingTokens = []
-      }
-      redisConfig.turnConfirm = await pendingIndicatorConfig.getEnabled()
-      if (await redis.exists('CHATGPT:USE') != 0) {
-        redisConfig.useMode = await redis.get('CHATGPT:USE')
-      }
-      if (await redis.exists('CHATGPT:?') != 0) {
-        redisConfig.openAiPlatformAccessToken = await redis.get('CHATGPT:TOKEN')
-      }
       reply.send({
-        chatConfig: Config,
-        redisConfig
+        chatConfig: projectAdminConfig(Config, supportedConfigKeys),
+        redisConfig: {
+          bingTokens: [],
+          useMode: 'api',
+          turnConfirm: await pendingIndicatorConfig.getEnabled()
+        }
       })
     } else {
       let userSetting = await redis.get(`CHATGPT:USER:${user.user}`)
@@ -446,60 +436,44 @@ export async function createServer () {
     const token = request.cookies.token || request.body?.token || 'unknown'
     const user = UserInfo(token)
     const body = request.body || {}
-    let changeConfig = []
+    reply.header('Cache-Control', 'no-store')
     if (!user) {
       reply.send({ state: false, error: '未登录' })
     } else if (user.autho === 'admin') {
-      const chatdata = body.chatConfig || {}
-      for (let [keyPath, value] of Object.entries(chatdata)) {
-        if (keyPath === 'blockWords' || keyPath === 'promptBlockWords' || keyPath === 'initiativeChatGroups') { value = value.toString().split(/[,，;；|]/) }
-        if (Config[keyPath] != value) {
-          // 检查云服务api
-          if (keyPath === 'cloudTranscode') {
-            const referer = request.headers.referer
-            // 旧实现无条件对 referer 做 match 取下标，缺少该头时直接 500。
-            const origin = typeof referer === 'string' ? referer.match(/(https?:\/\/[^/]+)/)?.[1] : undefined
-            if (!origin) {
-              value = ''
-            } else {
-              const checkCloud = await fetch(`${value}/check`,
-                {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json'
-                  },
-                  body: JSON.stringify({
-                    url: origin
-                  })
-                })
-              if (checkCloud.ok) {
-                const checkCloudData = await checkCloud.json()
-                if (checkCloudData.state != 'ok') {
-                  value = ''
-                }
-              } else value = ''
-            }
+      let patch
+      const turnConfirm = body.redisConfig?.turnConfirm
+      try {
+        patch = buildWebConfigPatch(body.chatConfig ?? {}, Config, supportedConfigKeys)
+        if (turnConfirm != null && typeof turnConfirm !== 'boolean') throw new TypeError('确认开关无效')
+        // Only a changed, unmasked endpoint can reach the existing transcode check.
+        if (patch.cloudTranscode) {
+          const referer = request.headers.referer
+          const origin = typeof referer === 'string' ? referer.match(/(https?:\/\/[^/]+)/)?.[1] : undefined
+          if (!origin) throw new TypeError('缺少来源')
+          const target = new URL(patch.cloudTranscode)
+          if (!['https:', 'http:'].includes(target.protocol) || target.username || target.password) {
+            throw new TypeError('转码服务地址无效')
           }
-          changeConfig.push({
-            item: keyPath,
-            old: Config[keyPath],
-            new: value
+          const checkCloud = await fetch(`${patch.cloudTranscode.replace(/\/+$/, '')}/check`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            redirect: 'error',
+            signal: AbortSignal.timeout(5_000),
+            body: JSON.stringify({ url: new URL(origin).origin })
           })
-          Config[keyPath] = value
+          if (!checkCloud.ok || (await checkCloud.json()).state !== 'ok') throw new Error('转码服务检查未通过')
         }
+      } catch {
+        reply.send({ state: false, error: '配置或服务校验失败，未保存。' })
+        return reply
       }
-      const redisConfig = body.redisConfig || {}
-      if (redisConfig.bingTokens != null) {
-        await redis.set('CHATGPT:BING_TOKENS', JSON.stringify(redisConfig.bingTokens))
+      const changeConfig = []
+      for (const [key, value] of Object.entries(patch)) {
+        Config[key] = value
+        changeConfig.push({ item: key })
       }
-      if (redisConfig.turnConfirm != null) {
-        await pendingIndicatorConfig.setEnabled(redisConfig.turnConfirm === true)
-      }
-      if (redisConfig.useMode != null) {
-        await redis.set('CHATGPT:USE', redisConfig.useMode)
-      }
-      if (redisConfig.openAiPlatformAccessToken != null) {
-        await redis.set('CHATGPT:TOKEN', redisConfig.openAiPlatformAccessToken)
+      if (turnConfirm != null && turnConfirm !== await pendingIndicatorConfig.getEnabled()) {
+        await pendingIndicatorConfig.setEnabled(turnConfirm)
       }
       reply.send({ change: changeConfig, state: true })
       // 通知所有WS客户端刷新数据

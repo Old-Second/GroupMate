@@ -112,6 +112,8 @@ const REQUIRED: Readonly<Record<string, readonly Probe[]>> = Object.freeze({
     ['sessionRegistryDefects', 'ws_recheck', 'const user = clients.current(connection.socket, data.token)'],
     ['unauthenticatedEffects', 'ws_send_admin_guard', "if (user?.autho !== 'admin') {"],
     ['missingRejectionReturns', 'referer_null_safe', 'typeof referer === \'string\' ? referer.match(/(https?:\\/\\/[^/]+)/)?.[1] : undefined'],
+    ['webSurfaceEdges', 'admin_read_projection', 'chatConfig: projectAdminConfig(Config, supportedConfigKeys)'],
+    ['webSurfaceEdges', 'admin_write_patch', 'patch = buildWebConfigPatch(body.chatConfig ?? {}, Config, supportedConfigKeys)'],
     ['webSurfaceEdges', 'sysconfig_no_store', "reply.header('Cache-Control', 'no-store')"]
   ),
   'server/modules/user_data.js': probes(
@@ -185,6 +187,9 @@ const FORBIDDEN: Readonly<Record<string, readonly Forbidden[]>> = Object.freeze(
   'server/index.js': forbidden(
     // The retired outbound relay must stay absent, including its old commented call.
     // The local Fastify WebSocket route and cloud transcode checks remain in service.
+    ['webSurfaceEdges', 'legacy_credentials', /CHATGPT:(?:BING_TOKENS|TOKEN)\b/],
+    ['webSurfaceEdges', 'raw_config_response', /chatConfig:\s*(?:Config\b|\{\s*\.\.\.Config\b)/],
+    ['webSurfaceEdges', 'raw_config_change', /\b(?:old|new):\s*(?:Config\[|value\b)/],
     ['webSurfaceEdges', 'media_relay_entry', /\bmediaLink\b/],
     ['webSurfaceEdges', 'media_relay_command', /\bpost_(?:login|command)\b/],
     ['webSurfaceEdges', 'media_relay_client', /(?:\bfrom\s*|\b(?:import|require)\s*\(\s*)['"]ws['"]/],

@@ -297,3 +297,23 @@ test('a missing audited file fails closed and overrides are validated', async ()
     auditPhase12WebSecurity(root, { sourceOverrides: { '/abs.js': '' } }), /path is invalid/)
   await assert.rejects(auditPhase12WebSecurity(''), /root is invalid/)
 })
+
+test('admin reads and writes must retain projection, masked patches and value-free changes', async () => {
+  const file = 'server/index.js'
+  const current = await source(file)
+  const read = await withoutGuard(file, 'chatConfig: projectAdminConfig(Config, supportedConfigKeys)', 'chatConfig: {}')
+  assert.deepEqual(read.webSurfaceEdges, [file + ':admin_read_projection'])
+  const save = await withoutGuard(file, 'patch = buildWebConfigPatch(body.chatConfig ?? {}, Config, supportedConfigKeys)',
+    'patch = body.chatConfig')
+  assert.deepEqual(save.webSurfaceEdges, [file + ':admin_write_patch'])
+  for (const [fragment, finding] of [
+    ["redis.get('CHATGPT:BING_TOKENS')", 'legacy_credentials'],
+    ["redis.set('CHATGPT:TOKEN', v)", 'legacy_credentials'],
+    ['reply.send({ chatConfig: Config })', 'raw_config_response'],
+    ['change.push({ item: key, old: Config[key], new: value })', 'raw_config_change']
+  ]) {
+    const result = await auditPhase12WebSecurity(root, fixture(file, current + '\n' + fragment))
+    assert.equal(result.passed, false)
+    assert.deepEqual(result.webSurfaceEdges, [file + ':' + finding])
+  }
+})

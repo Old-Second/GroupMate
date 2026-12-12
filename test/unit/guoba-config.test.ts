@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   buildGuobaConfigPatch,
+  buildWebConfigPatch,
+  projectAdminConfig,
+  GUOBA_MASKED_SECRET_FIELDS,
   guobaConfigSaveMessage,
   normalizeGuobaConfigValue,
   PERSONAL_MEMORY_CONFIG_DEFAULTS
@@ -329,4 +332,58 @@ test('disabled tools only accept distinct canonical names and preserve the calle
   for (const value of ['sendVideo', ['sendVideo', 'sendVideo'], ['unknown'], [null], ['kick']]) {
     assert.throws(() => normalizeGuobaConfigValue('disabledTools', value), /隐藏工具列表无效/)
   }
+})
+
+test('both settings forms reserve masks for secrets and addresses and preserve legacy values', () => {
+  const keys = [
+    ...GUOBA_MASKED_SECRET_FIELDS, 'openAiBaseUrl', 'model', 'proxy', 'cloudTranscode', 'ttsSpace',
+    'huggingFaceReverseProxy', 'emojiBaseURL', 'serverHost', 'viewHost', 'voicevoxSpace',
+    'extraUrl', 'githubAPI', 'live2dModel'
+  ]
+  const current = Object.fromEntries([...keys, 'unknown'].map(key => [key, 'synthetic-' + key]))
+  const view = projectAdminConfig(current, keys)
+  assert.deepEqual(Object.keys(view), keys)
+  assert.equal(typeof view.apiKey, 'string')
+  assert.ok(view.apiKey)
+  assert.equal(keys.every(key => view[key] === view.apiKey), true)
+  assert.doesNotMatch(JSON.stringify(view), /synthetic|unknown/)
+  for (const placeholder of [view.apiKey, '********', null]) {
+    const payload = Object.fromEntries(keys.map(key => [key, placeholder]))
+    assert.deepEqual(buildGuobaConfigPatch(payload, { current, supportedKeys: keys }), {})
+    assert.deepEqual(buildWebConfigPatch(payload, current, keys), {})
+  }
+  const empty = Object.fromEntries(GUOBA_MASKED_SECRET_FIELDS.map(key => [key, '  ']))
+  assert.deepEqual(buildWebConfigPatch(empty, current, keys), {})
+  assert.deepEqual(buildGuobaConfigPatch(empty, { current, supportedKeys: keys }), {})
+  assert.deepEqual(buildWebConfigPatch({ cloudTranscode: '', model: '' }, current, keys), { cloudTranscode: '', model: '' })
+  assert.deepEqual(buildWebConfigPatch({ apiKey: 'new', unexpected: 'discard' }, current, keys), { apiKey: 'new' })
+  assert.equal(projectAdminConfig({ apiKey: '' }, keys).apiKey, '')
+  assert.equal(current.unknown, 'synthetic-unknown')
+})
+
+test('legacy settings reject malformed values before writing and declare restart requirements', () => {
+  const current = { debug: true, serverPort: 3321, temperature: 0.5, blockWords: ['one'], version: 'test', live2d: false }
+  const build = (payload: unknown) => buildWebConfigPatch(payload, current, Object.keys(current))
+  assert.deepEqual(build({ serverPort: '3321', temperature: '0.75', debug: 'false', live2d: true, version: 'untrusted' }),
+    { temperature: 0.75, debug: false })
+  for (const payload of [{ debug: 'yes' }, { serverPort: 0 }, { serverPort: 65536 }, { serverPort: '1.5' },
+    { blockWords: [null] }, { temperature: 'NaN' }, [], null, new Proxy({}, {})]) assert.throws(() => build(payload))
+  assert.deepEqual(build({ unknown: 'ignored', constructor: {}, toString: 'discard' }), {})
+  for (const key of ['enableToolbox', 'serverPort']) assert.match(guobaConfigSaveMessage([key]), /重启/)
+})
+
+test('masked fields accept only bounded text and the old panel cannot bypass trace cleanup', () => {
+  const current = { model: 'synthetic', proxy: 'https://fixture.invalid', observabilityLevel: 'basic' }
+  const supportedKeys = Object.keys(current)
+  for (const key of ['model', 'proxy']) {
+    for (const raw of [{}, false, 0, 'a\0b', 'x'.repeat(16 * 1_024 + 1)]) {
+      const payload = { [key]: raw }
+      assert.throws(() => buildGuobaConfigPatch(payload, { current, supportedKeys }))
+      assert.throws(() => buildWebConfigPatch(payload, current, supportedKeys))
+    }
+  }
+  assert.deepEqual(buildWebConfigPatch(projectAdminConfig(current, supportedKeys), current, supportedKeys), {})
+  assert.throws(() => buildWebConfigPatch({ observabilityLevel: 'off' }, current, supportedKeys))
+  assert.deepEqual(buildGuobaConfigPatch({ observabilityLevel: 'off' }, { current, supportedKeys }),
+    { observabilityLevel: 'off' })
 })

@@ -4,6 +4,7 @@ import { supportConfigurations as azureRoleList } from './utils/tts/microsoft-az
 import { supportConfigurations as voxRoleList } from './utils/tts/voicevox.js'
 import {
   buildGuobaConfigPatch,
+  projectAdminConfig,
   guobaConfigSaveMessage
 } from './dist/runtime/guoba-config.js'
 import { buildGuobaSchemas } from './dist/runtime/guoba-schema.js'
@@ -63,7 +64,7 @@ export function supportGuoba () {
       }),
       async getConfigData () {
         return {
-          ...Config,
+          ...projectAdminConfig(Config, supportedConfigKeys),
           turnConfirm: await pendingIndicatorConfig.getEnabled(),
           personalMemoryOperationsStatus: formatPersonalMemoryOperationsStatusV1(
             await personalMemoryOperations.inspect()

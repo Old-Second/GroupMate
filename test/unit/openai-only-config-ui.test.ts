@@ -730,6 +730,8 @@ test('Guoba masks every password field and routes saves through the reviewed pat
   assert.deepEqual(passwordFields, [...GUOBA_MASKED_SECRET_FIELDS].sort())
 
   const support = await readSource('guoba.support.js')
+  assert.match(support, /projectAdminConfig\(Config, supportedConfigKeys\)/)
+  assert.doesNotMatch(support, /\.\.\.Config\b/)
   assert.match(support, /buildGuobaConfigPatch\(data, \{/)
   assert.match(support, /supportedKeys: supportedConfigKeys/)
   assert.match(support, /virtualKeys: \['turnConfirm', 'personalMemoryMaintenanceAction'\]/)

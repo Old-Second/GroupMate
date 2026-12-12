@@ -48,10 +48,12 @@ async function fixture (t: TestContext) {
 
   const state = new Map([['CHATGPT:ADMIN_PASSWD', 'test-current']])
   const calls = { addresses: 0, relay: 0, quickLink: 0, sends: 0, codes: 0, ttl: 0, ip: 0, userReads: 0, history: 0 }
+  const touches: string[] = []
   const redis = {
-    async get (key: string) { return state.get(key) ?? null },
-    async exists (key: string) { return Number(state.has(key)) },
+    async get (key: string) { touches.push(key); return state.get(key) ?? null },
+    async exists (key: string) { touches.push(key); return Number(state.has(key)) },
     async set (key: string, value: string, options?: { EX: number }) {
+      touches.push(key)
       state.set(key, value)
       if (options) calls.ttl = options.EX
     },
@@ -75,9 +77,14 @@ async function fixture (t: TestContext) {
     calls.relay++
     outbound.push({ url, method: init.method!, redirect: init.redirect, body: init.body as string })
     if (response === 'error') throw new Error('private error details')
-    return { ok: response === 'ok', json: async () => ({ accepted: true }) }
+    return { ok: response === 'ok', json: async () => url.endsWith('/check') ? { state: 'ok' } : { accepted: true } }
   })
-  const config = { debug: false, promptPrefixOverride: 'old', cloudTranscode: '' }
+  const config = {
+    debug: false, promptPrefixOverride: 'old', cloudTranscode: '', serverPort: 3321,
+    apiKey: 'test-key', model: 'synthetic-model', proxy: 'https://private.invalid/proxy',
+    blockWords: ['one', 'two'], promptBlockWords: ['three'], autoUsePictureThreshold: 1200,
+    unknownLegacy: 'preserved-setting', version: 'fixture'
+  }
   let route: undefined | ((connection: { socket: Socket }, request: object) => Promise<unknown>)
   const cache = join(directory, 'resources/ChatGPTCache')
   const userPath = (actor: string) => join(cache, 'user', actor + '.json')
@@ -92,6 +99,7 @@ async function fixture (t: TestContext) {
       return app
     },
     Config: config,
+    supportedConfigKeys: Object.keys(config).filter(name => name !== 'unknownLegacy'),
     getUin: () => bot.uin,
     getMasterQQ: async () => ['30003'],
     getPublicIP: async () => { calls.ip++; return 'service.invalid' },
@@ -119,7 +127,7 @@ async function fixture (t: TestContext) {
       : 'export const { ' + names + ' } = globalThis.__groupmateWebFixture')
   const bindings = new Map([
     ['fastify', 'default'],
-    ['utils/config.js', 'Config'],
+    ['utils/config.js', 'Config, supportedConfigKeys'],
     ['Guoba-Plugin/server/service/both/LoginService.js', 'LoginService'],
     ['Guoba-Plugin/utils/common.js', 'getAllWebAddress'],
     ['utils/common.js', 'getUserData, getMasterQQ, getUin, getPublicIP, mkdirs'],
@@ -142,8 +150,8 @@ async function fixture (t: TestContext) {
   const app: FastifyInstance = await (await load('server/index.js')).createServer()
   await app.ready()
   const registry = await load('server/modules/user_data.js')
-  const post = async (url: string, payload: object = {}, token?: string) => {
-    const res = await app.inject({ method: 'POST', url, payload, cookies: token ? { token } : {} })
+  const post = async (url: string, payload: object = {}, token?: string, headers: Record<string, string> = {}) => {
+    const res = await app.inject({ method: 'POST', url, payload, headers, cookies: token ? { token } : {} })
     assert.equal(res.statusCode, 200, url)
     return res
   }
@@ -153,7 +161,7 @@ async function fixture (t: TestContext) {
     await route({ socket }, {})
     return socket
   }
-  return { directory, cache, userPath, app, registry, calls, state, outbound, bot, config, connect, post,
+  return { directory, cache, userPath, app, registry, calls, state, touches, outbound, bot, config, connect, post,
     respond: (value: typeof response) => { response = value } }
 }
 
@@ -254,23 +262,91 @@ test('real Fastify handlers with local host, Redis, file and Guoba fixtures', as
       assert.equal(f.config.debug, true)
       assert.equal((await post('/serverTest')).json().cloud, false)
     })
+    await t.test('old whole forms and single fields cannot read, erase or echo stored credentials', async () => {
+      const legacy = ['CHATGPT:BING_TOKENS', 'CHATGPT:TOKEN', 'CHATGPT:?', 'CHATGPT:USE']
+      for (const key of legacy) f.state.set(key, '["legacy-private"]')
+      f.config.cloudTranscode = 'https://endpoint.invalid'
+      const before = structuredClone(f.config)
+      const outbound = f.outbound.length
+      f.touches.length = 0
+      const response = await post('/sysconfig', {}, admin)
+      const { chatConfig, redisConfig } = response.json()
+      assert.doesNotMatch(response.body, /test-key|synthetic-model|private\.invalid|endpoint\.invalid|legacy-private|preserved-setting/)
+      assert.equal(chatConfig.unknownLegacy, undefined)
+      assert.deepEqual(chatConfig.blockWords, ['one', 'two'])
+      assert.deepEqual(chatConfig.promptBlockWords, ['three'])
+      assert.deepEqual(redisConfig.bingTokens, [])
+      assert.equal(redisConfig.useMode, 'api')
+      assert.equal(typeof redisConfig.turnConfirm, 'boolean')
+      assert.ok(chatConfig.apiKey)
+      assert.equal(chatConfig.cloudTranscode, chatConfig.apiKey)
+      const save = await post('/saveconfig', {
+        chatConfig: { ...chatConfig, unknownLegacy: 'replace', unrelated: 'no', version: 'override' },
+        redisConfig: { ...redisConfig, bingTokens: ['replace'], openAiPlatformAccessToken: 'replace', useMode: 'old' }
+      }, admin)
+      assert.deepEqual(save.json(), { state: true, change: [] })
+      assert.equal(save.headers['cache-control'], 'no-store')
+      assert.deepEqual(f.config, before)
+      assert.equal(f.outbound.length, outbound)
+      assert.deepEqual(f.touches.filter(key => legacy.includes(key)), [])
+      for (const key of legacy) assert.equal(f.state.get(key), '["legacy-private"]')
+
+      const blank = await post('/saveconfig', { chatConfig: { apiKey: '', blockWords: 'one，two' } }, admin)
+      assert.deepEqual(blank.json().change, [])
+      assert.equal(f.config.apiKey, before.apiKey)
+      const invalid = await post('/saveconfig', { chatConfig: { apiKey: 'new-secret', debug: {} } }, admin)
+      assert.equal(invalid.json().state, false)
+      assert.doesNotMatch(invalid.body, /secret/)
+      assert.deepEqual(f.config, before)
+      const changed = await post('/saveconfig', {
+        chatConfig: { apiKey: 'replacement-secret', autoUsePictureThreshold: '1500' }
+      }, admin)
+      assert.deepEqual(changed.json(), { state: true, change: [{ item: 'apiKey' }, { item: 'autoUsePictureThreshold' }] })
+      assert.equal(f.config.apiKey, 'replacement-secret')
+      assert.equal(f.config.autoUsePictureThreshold, 1500)
+      assert.doesNotMatch((await post('/sysconfig', {}, admin)).body, /replacement-secret/)
+      const missingOrigin = await post('/saveconfig', { chatConfig: { cloudTranscode: 'https://new.invalid', debug: false } }, admin)
+      assert.equal(missingOrigin.json().state, false)
+      assert.equal(f.config.cloudTranscode, before.cloudTranscode)
+      assert.equal(f.config.debug, before.debug)
+      assert.equal(f.outbound.length, outbound)
+      const headers = { referer: 'https://dashboard.invalid/admin?private=secret' }
+      const endpoint = { chatConfig: { cloudTranscode: 'https://replacement.invalid/' } }
+      f.respond('rejected')
+      assert.equal((await post('/saveconfig', endpoint, admin, headers)).json().state, false)
+      assert.equal(f.config.cloudTranscode, before.cloudTranscode)
+      f.respond('ok')
+      assert.deepEqual((await post('/saveconfig', endpoint, admin, headers)).json().change, [{ item: 'cloudTranscode' }])
+      assert.equal(f.config.cloudTranscode, endpoint.chatConfig.cloudTranscode)
+      assert.deepEqual(f.outbound.at(-1), {
+        method: 'POST', url: 'https://replacement.invalid/check', redirect: 'error',
+        body: JSON.stringify({ url: 'https://dashboard.invalid' })
+      })
+      assert.equal(f.outbound.length, outbound + 2)
+      assert.equal((await post('/saveconfig', { chatConfig: { cloudTranscode: '' } }, admin)).json().state, true)
+      assert.equal(f.config.cloudTranscode, '')
+      assert.equal(f.outbound.length, outbound + 2)
+    })
     await t.test('Guoba denies before discovery, relays approved GET and POST, handles non-2xx and redacts failures', async () => {
       const payload = { path: 'api/config/data', guobaToken: 'test-relay', data: { key: 'system.bot' } }
       const before = calls.addresses
+      const outbound = f.outbound.length
+      const relays = calls.relay
       assert.equal((await post('/guobaLogin', {}, member)).json().state, false)
       assert.equal((await post('/guobaApi', payload, member)).json().state, false)
       assert.equal((await post('/guobaApi', { ...payload, data: { key: 'other' } }, admin)).json().state, false)
       assert.equal(calls.addresses, before)
-      assert.equal(calls.quickLink + calls.relay, 0)
+      assert.equal(calls.quickLink, 0)
+      assert.equal(calls.relay, relays)
       assert.equal((await post('/guobaLogin', {}, admin)).json().guoba, 'synthetic-link')
       assert.equal(calls.quickLink, 1)
       assert.equal((await post('/guobaApi', payload, admin)).json().accepted, true)
       assert.equal((await post('/guobaApi', { ...payload, post: true }, admin)).json().accepted, true)
-      assert.deepEqual(f.outbound.map(row => [row.method, row.url, row.redirect]), [
+      assert.deepEqual(f.outbound.slice(outbound).map(row => [row.method, row.url, row.redirect]), [
         ['GET', 'https://sibling.invalid/api/config/data?key=system.bot', 'error'],
         ['POST', 'https://sibling.invalid/api/config/data', 'error']
       ])
-      assert.deepEqual(JSON.parse(f.outbound[1]!.body!), payload.data)
+      assert.deepEqual(JSON.parse(f.outbound[outbound + 1]!.body!), payload.data)
       for (const mode of ['rejected', 'error'] as const) {
         f.respond(mode)
         assert.deepEqual((await post('/guobaApi', payload, admin)).json(), { state: false, error: '锅巴接口异常' })
