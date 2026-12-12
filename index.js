@@ -66,10 +66,7 @@ import {
 import {
   resolveYunzaiGroupHistoryCursor
 } from './dist/runtime/agent-service-bridge.js'
-import {
-  createBrowserReleaseLog,
-  releaseBrowserAfterRender
-} from './dist/runtime/browser-release.js'
+import { createBrowserRenderPorts } from './dist/runtime/presentation/browser-render-ports.js'
 import {
   pluginDisplayName,
   repositoryUrl,
@@ -113,11 +110,9 @@ const runtimeLogger = globalThis.logger ?? Object.freeze({
   debug: () => undefined
 })
 const redisClient = globalThis.redis
-const BROWSER_RELEASE_TIMEOUT_MS = 5_000
 const SUGGESTION_TIMEOUT_MS = 5_000
 const TTS_OPERATION_TIMEOUT_MS = 120_000
 const MAX_AUDIO_BYTES = 8 * 1024 * 1024
-const MAX_PICTURE_RASTER_BYTES = 32 * 1024 * 1024
 
 if (redisClient === undefined || redisClient === null) {
   throw new Error('GroupMate requires the Yunzai Redis runtime')
@@ -354,279 +349,12 @@ function createProductionModelPort () {
   })
 }
 
-function createBrowserOperationBoundary (requestedTimeoutMs, signal) {
-  const timeoutMs = Math.min(
-    requestedTimeoutMs,
-    finiteInteger(Config.chromeTimeoutMS, requestedTimeoutMs, 1_000, requestedTimeoutMs)
-  )
-  const controller = new AbortController()
-  const forwardAbort = () => controller.abort(signal?.reason)
-  if (signal?.aborted === true) forwardAbort()
-  else signal?.addEventListener('abort', forwardAbort, { once: true })
-  const timer = setTimeout(() => {
-    controller.abort(new DOMException('browser operation timed out', 'TimeoutError'))
-  }, timeoutMs)
-  timer.unref?.()
-  return Object.freeze({
-    signal: controller.signal,
-    timeoutMs,
-    dispose () {
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', forwardAbort)
-    }
-  })
-}
-
-async function runBrowserStep (factory, signal, lateCleanup) {
-  if (signal.aborted) throw signal.reason
-  return await new Promise((resolve, reject) => {
-    let settled = false
-    const finish = (callback, value) => {
-      if (settled) return false
-      settled = true
-      signal.removeEventListener('abort', abort)
-      callback(value)
-      return true
-    }
-    const abort = () => finish(reject, signal.reason)
-    signal.addEventListener('abort', abort, { once: true })
-    let operation
-    try {
-      operation = Promise.resolve(factory())
-    } catch (error) {
-      finish(reject, error)
-      return
-    }
-    operation.then(value => {
-      if (!finish(resolve, value) && signal.aborted) {
-        try { void Promise.resolve(lateCleanup?.(value)).catch(() => undefined) } catch {}
-      }
-    }, error => finish(reject, error))
-  })
-}
-
-async function closePageWithinBoundary (page) {
-  if (typeof page?.close !== 'function') return
-  let timer
-  const close = Promise.resolve().then(async () => await page.close()).catch(() => undefined)
-  await Promise.race([
-    close,
-    new Promise(resolve => {
-      timer = setTimeout(resolve, BROWSER_RELEASE_TIMEOUT_MS)
-      timer.unref?.()
-    })
-  ])
-  if (timer !== undefined) clearTimeout(timer)
-}
-
-async function releaseManagedBrowser (manager, browserHandle) {
-  if (!browserHandle) return 'not_connected'
-  let releaseTimer
-  const releasePromise = releaseBrowserAfterRender({
-    browser: browserHandle,
-    reportFailure: () => undefined
-  }).then(result => {
-    if ((result === 'closed' || result === 'disconnected') &&
-      manager?.browser === browserHandle) manager.browser = null
-    return result
-  })
-  const releaseResult = await Promise.race([
-    releasePromise,
-    new Promise(resolve => {
-      releaseTimer = setTimeout(() => resolve('failed'), BROWSER_RELEASE_TIMEOUT_MS)
-      releaseTimer.unref?.()
-    })
-  ])
-  if (releaseTimer !== undefined) clearTimeout(releaseTimer)
-  runtimeLogger.info(createBrowserReleaseLog(releaseResult))
-  return releaseResult
-}
-
-function boundedScreenshotDpr (width, height, requested) {
-  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 ||
-    !Number.isFinite(requested)) return null
-  const maximum = Math.sqrt(MAX_PICTURE_RASTER_BYTES / (width * height * 4))
-  const bounded = Math.min(Math.max(requested, 0.5), 4, maximum)
-  if (!Number.isFinite(bounded) || bounded < 0.5) return null
-  return Math.floor(bounded * 100) / 100
-}
-
-function createLazyBrowserPicturePort () {
-  return Object.freeze({
-    async render (input, signal) {
-      if (signal?.aborted === true) {
-        return Object.freeze({ kind: 'not_rendered', code: 'render_failed' })
-      }
-      // The tracked local assets do not expose an independent renderer API.
-      // Fail fast so the renderer performs its one bounded no-decoration retry.
-      if (input.live2d !== null) {
-        return Object.freeze({ kind: 'not_rendered', code: 'live2d_unavailable' })
-      }
-      const boundary = createBrowserOperationBoundary(input.timeoutMs, signal)
-      let manager
-      let page
-      let browserHandle
-      const onAbort = () => {
-        void closePageWithinBoundary(page)
-      }
-      boundary.signal.addEventListener('abort', onAbort, { once: true })
-      try {
-        manager = (await import('./utils/browser.js')).default
-        const browser = await runBrowserStep(
-          async () => await manager.getBrowser(),
-          boundary.signal,
-          async lateBrowser => await releaseManagedBrowser(manager, lateBrowser)
-        )
-        if (!browser) return Object.freeze({ kind: 'not_rendered', code: 'local_renderer_unavailable' })
-        browserHandle = browser
-        page = await runBrowserStep(
-          async () => await browser.newPage(),
-          boundary.signal,
-          closePageWithinBoundary
-        )
-        await runBrowserStep(async () => await page.setViewport({
-          width: input.viewport.width,
-          height: 720,
-          deviceScaleFactor: Math.min(input.viewport.deviceScaleFactor, 1)
-        }), boundary.signal)
-        await runBrowserStep(async () => await page.setContent(input.html, {
-          waitUntil: 'networkidle0', timeout: boundary.timeoutMs
-        }), boundary.signal)
-        const height = await runBrowserStep(async () => await page.evaluate(() => Math.max(
-          document.documentElement?.scrollHeight ?? 0,
-          document.body?.scrollHeight ?? 0
-        )), boundary.signal)
-        if (!Number.isFinite(height) || height <= 0 || height > input.maxContentHeightCssPx) {
-          return Object.freeze({ kind: 'not_rendered', code: 'height_limit' })
-        }
-        const screenshotDpr = boundedScreenshotDpr(
-          input.viewport.width, height, input.viewport.deviceScaleFactor
-        )
-        if (screenshotDpr === null) {
-          return Object.freeze({ kind: 'not_rendered', code: 'height_limit' })
-        }
-        await runBrowserStep(async () => await page.setViewport({
-          width: input.viewport.width,
-          height: 720,
-          deviceScaleFactor: screenshotDpr
-        }), boundary.signal)
-        const bytes = new Uint8Array(await runBrowserStep(
-          async () => await page.screenshot({ type: 'png', fullPage: true }),
-          boundary.signal
-        ))
-        if (boundary.signal.aborted || bytes.byteLength === 0 ||
-          bytes.byteLength > 8 * 1024 * 1024) {
-          return Object.freeze({ kind: 'not_rendered', code: 'render_failed' })
-        }
-        return Object.freeze({
-          kind: 'rendered',
-          source: 'local',
-          resource: Object.freeze({
-            kind: 'buffer', data: bytes, mimeType: 'image/png', byteLength: bytes.byteLength
-          })
-        })
-      } catch {
-        return Object.freeze({
-          kind: 'not_rendered',
-          code: boundary.signal.aborted ? 'render_timeout' : 'render_failed'
-        })
-      } finally {
-        boundary.signal.removeEventListener('abort', onAbort)
-        await closePageWithinBoundary(page)
-        if (boundary.signal.aborted || input.closeBrowserAfterRender === true) {
-          await releaseManagedBrowser(manager, browserHandle ?? manager?.browser)
-        }
-        boundary.dispose()
-      }
-    }
-  })
-}
-
-function createLazyRemotePageBrowserPort () {
-  return Object.freeze({
-    async capture (input, signal) {
-      if (signal?.aborted === true) {
-        return Object.freeze({ kind: 'not_rendered', code: 'render_failed' })
-      }
-      const boundary = createBrowserOperationBoundary(input.timeoutMs, signal)
-      let manager
-      let page
-      let browserHandle
-      const onAbort = () => {
-        void closePageWithinBoundary(page)
-      }
-      boundary.signal.addEventListener('abort', onAbort, { once: true })
-      try {
-        manager = (await import('./utils/browser.js')).default
-        const browser = await runBrowserStep(
-          async () => await manager.getBrowser(),
-          boundary.signal,
-          async lateBrowser => await releaseManagedBrowser(manager, lateBrowser)
-        )
-        if (!browser) return Object.freeze({ kind: 'not_rendered', code: 'local_renderer_unavailable' })
-        browserHandle = browser
-        page = await runBrowserStep(
-          async () => await browser.newPage(),
-          boundary.signal,
-          closePageWithinBoundary
-        )
-        await runBrowserStep(async () => await page.setViewport({
-          width: input.width,
-          height: 720,
-          deviceScaleFactor: Math.min(input.deviceScaleFactor, 1)
-        }), boundary.signal)
-        await runBrowserStep(async () => await page.goto(input.pageUrl, {
-          waitUntil: 'networkidle0', timeout: boundary.timeoutMs
-        }), boundary.signal)
-        const height = await runBrowserStep(async () => await page.evaluate(() => Math.max(
-          document.documentElement?.scrollHeight ?? 0,
-          document.body?.scrollHeight ?? 0
-        )), boundary.signal)
-        if (!Number.isFinite(height) || height <= 0 || height > input.maxContentHeightCssPx) {
-          return Object.freeze({ kind: 'not_rendered', code: 'height_limit' })
-        }
-        const screenshotDpr = boundedScreenshotDpr(input.width, height, input.deviceScaleFactor)
-        if (screenshotDpr === null) {
-          return Object.freeze({ kind: 'not_rendered', code: 'height_limit' })
-        }
-        await runBrowserStep(async () => await page.setViewport({
-          width: input.width,
-          height: 720,
-          deviceScaleFactor: screenshotDpr
-        }), boundary.signal)
-        const bytes = new Uint8Array(await runBrowserStep(
-          async () => await page.screenshot({ type: 'png', fullPage: true }),
-          boundary.signal
-        ))
-        if (boundary.signal.aborted || bytes.byteLength === 0 ||
-          bytes.byteLength > 8 * 1024 * 1024) {
-          return Object.freeze({ kind: 'not_rendered', code: 'render_failed' })
-        }
-        return Object.freeze({
-          kind: 'rendered',
-          source: 'remote_page_local_browser',
-          resource: Object.freeze({
-            kind: 'buffer', data: bytes, mimeType: 'image/png', byteLength: bytes.byteLength
-          })
-        })
-      } catch {
-        return Object.freeze({
-          kind: 'not_rendered',
-          code: boundary.signal.aborted ? 'render_timeout' : 'render_failed'
-        })
-      } finally {
-        boundary.signal.removeEventListener('abort', onAbort)
-        await closePageWithinBoundary(page)
-        if (boundary.signal.aborted || Config.closeBrowserAfterRender !== false) {
-          await releaseManagedBrowser(manager, browserHandle ?? manager?.browser)
-        }
-        boundary.dispose()
-      }
-    }
-  })
-}
-
-const remotePageBrowser = createLazyRemotePageBrowserPort()
+const browserPorts = createBrowserRenderPorts({
+  manager: async () => (await import('./utils/browser.js')).default,
+  timeout: () => Config.chromeTimeoutMS,
+  closeRemoteBrowser: () => Config.closeBrowserAfterRender !== false,
+  onRelease: event => runtimeLogger.info(event)
+})
 const remotePictureRenderer = Object.freeze({
   async render (input, signal) {
     const page = createRemotePicturePagePort({
@@ -644,7 +372,7 @@ const remotePictureRenderer = Object.freeze({
       : null
     return await createRemoteGroupMatePictureRenderer({
       page,
-      localBrowser: remotePageBrowser,
+      localBrowser: browserPorts.remote,
       cloud,
       chatViewWidth: () => Config.chatViewWidth
     }).render(input, signal)
@@ -653,7 +381,7 @@ const remotePictureRenderer = Object.freeze({
 
 const pictureRenderer = createGroupMatePictureRenderer({
   template: fs.readFileSync(resolvePluginPath('resources/reply/groupmate.html'), 'utf8'),
-  browser: createLazyBrowserPicturePort(),
+  browser: browserPorts.local,
   remote: remotePictureRenderer,
   live2dAssets: createLive2dAssetResolver(resolvePluginPath('server/static/live2d')),
   chatViewWidth: () => Config.chatViewWidth,

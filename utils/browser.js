@@ -1,5 +1,6 @@
 import lodash from 'lodash'
 import { Config } from './config.js'
+import { rememberBrowserConnection, releaseBrowserAfterRender } from '../dist/runtime/browser-release.js'
 let puppeteer = {}
 const MAX_BROWSER_START_TIMEOUT_MS = 120_000
 
@@ -96,14 +97,14 @@ class Puppeteer {
     const browserURL = 'http://127.0.0.1:51777'
     try {
       try {
-        this.browser = await withinBrowserStartTimeout(
+        this.browser = rememberBrowserConnection(await withinBrowserStartTimeout(
           puppeteer.connect({
             browserURL,
             protocolTimeout: boundedBrowserTimeout()
           }),
           boundedBrowserTimeout(),
           async browser => await browser?.disconnect?.()
-        )
+        ))
       } catch {
         /** 初始化puppeteer */
         this.browser = await withinBrowserStartTimeout(
@@ -127,7 +128,9 @@ class Puppeteer {
     logger.mark('GroupMate Chromium 启动成功')
 
     /** 监听Chromium实例是否断开 */
-    this.browser.on('disconnected', (e) => {
+    const current = this.browser
+    current.on('disconnected', () => {
+      if (this.browser !== current) return
       logger.info('Chromium实例关闭或崩溃！')
       this.browser = false
     })
@@ -155,11 +158,16 @@ export class ChatGPTPuppeteer extends Puppeteer {
   }
 
   async close () {
-    if (this.browser) {
-      await this.browser.close()
+    const current = this.browser
+    if (!current) return
+    const result = await releaseBrowserAfterRender({
+      browser: current,
+      reportFailure: () => logger.error('groupmate.browser.release_failed')
+    })
+    if (result !== 'failed' && this.browser === current) {
+      this._page = null
+      this.browser = null
     }
-    this._page = null
-    this.browser = null
   }
 }
 
