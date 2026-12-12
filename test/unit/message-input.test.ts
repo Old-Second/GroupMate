@@ -1475,3 +1475,87 @@ test('forwarded text and adapter labels never supply the current command or a me
   assert.equal(evidence.currentRequestText, text)
   assert.equal(evidence.speakerText, text)
 })
+
+test('projects image provenance before deduplication, including missing and repeated slots', async () => {
+  const shared = 'https://fixture.invalid/shared.png'
+  const second = 'https://fixture.invalid/b.png'
+  const image = (url: string) => ({ type: 'image', data: { url } })
+  const result = await prepareYunzaiMessageEvidence({
+    currentPrompt: '两张图相同吗', ocrTexts: [],
+    event: { isGroup: true, group_id: 'g', reply_id: 'q',
+      message: [image(shared), image(''), image(shared)],
+      getReply: async () => ({ message_id: 'q', group_id: 'g',
+        message: [image(second), image(shared), image('file:///private'), { type: 'text', data: { text: '原话' } }] }) }
+  })
+  const payload = parseInputPayload(result.prompt)
+  assert.deepEqual(result.imageUrls, [shared, second])
+  assert.ok(payload.quotedMessage.content.includes('原话'))
+  assert.deepEqual(payload.imageSources, { current: [1, null, 1], quoted: [2, 1, null] })
+  assert.equal(JSON.stringify(result).includes('file:///private'), false)
+  assert.deepEqual(result.quotedMessage?.parts.filter(part => part.type === 'resource_ref').map(p => p.resourceId),
+    [second, shared])
+})
+
+test('preserves the reference but cannot claim to read a placeholder, wrong chat or another reply', async () => {
+  const restricted = new URL('https://fixture.invalid/image')
+  restricted.username = 'synthetic'
+  for (const reply of [
+    { message: [{ type: 'image', file: 'base64://not-an-image' }] },
+    { message: [{ type: 'image', url: restricted.href }] },
+    { message: [{ type: 'image' }], raw_message: '[CQ:image]' },
+    { message: [{ type: 'text', text: '  ' }], raw_message: '  ' },
+    { message: [{ type: 'text', text: '其他群消息' }], group_id: 'another' },
+    { message: [{ type: 'text', text: '其他引用' }], message_id: 'another' }
+  ]) {
+    const result = await buildModelMessageInput({ currentPrompt: '这是哪天', event: {
+      isGroup: true, group_id: 'here', reply_id: 'expected',
+      getReply: async () => ({ group_id: 'here', message_id: 'expected', ...reply })
+    } })
+    assert.equal(result.hasReply, true)
+    assert.equal(result.replyResolved, false)
+    assert.equal(result.quotedMessageId, 'expected')
+    assert.equal(result.quotedMessage, undefined)
+    assert.deepEqual(result.imageUrls, [])
+    assert.deepEqual(parseInputPayload(result.prompt).quotedMessage, { status: 'unavailable' })
+  }
+})
+
+test('only valid model resources occupy positions and missing quote images never reuse earlier slots', async () => {
+  const url = (n: number) => 'https://fixture.invalid/' + n
+  const current = Array.from({ length: 8 }, (_, i) => ({ type: 'image', url: url(i) }))
+  const event = { isGroup: true, message: current, reply_id: 'q', getReply: async () => ({
+    message_id: 'q', message: [{ type: 'image', url: url(9) }, { type: 'image', url: url(0) + '#fragment' }]
+  }) }
+  const result = await prepareYunzaiMessageEvidence({ event, currentPrompt: '读图', ocrTexts: [] })
+  assert.equal(result.replyResolved, false)
+  assert.equal(result.quotedMessage, undefined)
+  assert.deepEqual(result.imageUrls, current.map(item => item.url))
+  assert.deepEqual(result.currentImageUrls, result.imageUrls)
+  assert.equal(Object.isFrozen(result.currentImageUrls), true)
+  assert.deepEqual(parseInputPayload(result.prompt).imageSources,
+    { current: [1, 2, 3, 4, 5, 6, 7, 8], quoted: [null, null] })
+})
+
+test('never resolves a private reply from a group message, a different peer or the wrong inline source', async () => {
+  const message = [{ type: 'text', text: '另一条私聊内容' }]
+  const base = { message, user_id: 'actor', message_id: 'q' }
+  for (const other of [
+    { ...base, group_id: 'g' },
+    { ...base, message_type: 'group' },
+    { ...base, peer_id: 'other' },
+    { ...base, user_id: 'other', target_id: 'bot' }
+  ]) {
+    const result = await buildModelMessageInput({ currentPrompt: '是什么', event: {
+      isGroup: false, user_id: 'actor', reply_id: 'q',
+      getReply: async () => other, bot: { getMsg: async () => other }
+    } })
+    assert.equal(result.replyResolved, false)
+    assert.equal(result.prompt.includes('另一条私聊内容'), false)
+  }
+  const source = { ...base, message_id: 'old' }
+  const inline = await buildModelMessageInput({ currentPrompt: '是什么', event: {
+    isGroup: false, user_id: 'actor', reply_id: 'q', source
+  } })
+  assert.equal(inline.quotedMessageId, 'q')
+  assert.equal(inline.replyResolved, false)
+})

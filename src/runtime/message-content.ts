@@ -1,3 +1,5 @@
+import { publicModelImageUrl } from '../agent/model/model-adapter.js'
+
 const MAX_FIELD_CHARACTERS = 500
 const MAX_CONTENT_CHARACTERS = 12000
 const MAX_TYPE_CHARACTERS = 64
@@ -38,6 +40,9 @@ export interface NormalizeMessageOptions {
 export interface NormalizedMessageContent {
   text: string
   imageUrls: string[]
+  /** One entry per image, including repeats and placeholders that lack a usable address. */
+  imageSlots: (string | null)[]
+  hasNonImageContent: boolean
   segmentCount: number
 }
 
@@ -55,6 +60,14 @@ function getContentText (value: unknown): string {
   return String(value).trim().slice(0, MAX_CONTENT_CHARACTERS)
 }
 
+export function publicImageReference (value: string): boolean {
+  try {
+    return publicModelImageUrl(value) === value
+  } catch {
+    return false
+  }
+}
+
 function getMediaReference (value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
@@ -69,7 +82,7 @@ function getFirstScalar (record: UnknownRecord, fields: string[]): string {
 
 function getFirstMediaReference (record: UnknownRecord, fields: string[]): string {
   for (const field of fields) {
-    const value = getMediaReference(record[field])
+    const value = getMediaReference(segmentField(record, field))
     if (value) return value
   }
   return ''
@@ -225,7 +238,7 @@ function appendForwardNode (
       // Keep inner spacing: adjacent text segments of one node are one sentence.
       inline.push(getSafeType(flat.type) === 'text' && typeof flat.text === 'string'
         ? flat.text.slice(0, MAX_FORWARD_NODE_CHARACTERS)
-        : normalizeSegment(flat, new Set()))
+        : normalizeSegment(flat, []))
     }
   }
   const text = inline.join('').trim().slice(0, MAX_FORWARD_NODE_CHARACTERS)
@@ -290,14 +303,14 @@ export function forwardSegmentText (
 
 function normalizeSegment (
   value: unknown,
-  imageUrls: Set<string>
+  imageSlots: (string | null)[]
 ): string {
   const segment = isRecord(value) ? value : {}
   const type = getSafeType(segment.type)
 
   switch (type) {
     case 'text':
-      return getContentText(segment.text)
+      return getContentText(segmentField(segment, 'text'))
     case 'at': {
       const name = getFirstScalar(segment, ['name', 'text'])
       const qq = getBoundedMetadataScalar(segment.qq)
@@ -308,7 +321,7 @@ function normalizeSegment (
       return withDetail('表情', getFirstScalar(segment, ['name', 'text', 'id']))
     case 'image': {
       const image = getFirstMediaReference(segment, ['url', 'file'])
-      if (image) imageUrls.add(image)
+      imageSlots.push(image || null)
       return '[图片]'
     }
     case 'file':
@@ -337,30 +350,42 @@ export function normalizeMessageContent (
   options: NormalizeMessageOptions = {}
 ): NormalizedMessageContent {
   const values = Array.isArray(segments) ? segments : []
-  const imageUrls = new Set<string>()
+  const imageSlots: (string | null)[] = []
+  let hasNonImageContent = false
   const parts: string[] = []
   const hasTextOverride = typeof options.textOverride === 'string'
 
   if (hasTextOverride) {
     const text = getContentText(options.textOverride)
-    if (text) parts.push(text)
+    if (text) {
+      hasNonImageContent = true
+      parts.push(text)
+    }
   }
 
   for (const segment of values) {
     const type = isRecord(segment) ? getSafeType(segment.type) : 'unknown'
     if (hasTextOverride && type === 'text') continue
-    const text = normalizeSegment(segment, imageUrls)
-    if (text) parts.push(text)
+    const text = normalizeSegment(segment, imageSlots)
+    if (text) {
+      if (type !== 'image' && type !== 'reply' && type !== 'source' && type !== 'unknown') hasNonImageContent = true
+      parts.push(text)
+    }
   }
 
   if (parts.length === 0) {
     const fallbackText = getContentText(options.fallbackText)
-    if (fallbackText) parts.push(fallbackText)
+    if (fallbackText) {
+      hasNonImageContent = !/^\s*(?:\[图片\]|\[CQ:image(?:,[^\]]*)?\])\s*$/i.test(fallbackText)
+      parts.push(fallbackText)
+    }
   }
 
   return {
     text: parts.join('\n').slice(0, MAX_CONTENT_CHARACTERS),
-    imageUrls: [...imageUrls],
+    imageUrls: [...new Set(imageSlots.filter((value): value is string => value !== null))],
+    imageSlots,
+    hasNonImageContent,
     segmentCount: values.length
   }
 }

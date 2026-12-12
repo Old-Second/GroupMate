@@ -47,7 +47,7 @@ export function dialogueFindings (row: DialogueCase, o: Observation) {
     check('quote-author', reply?.messageId === 'quoted' && reply.sender.userId === (author ? people[author] : 'unknown'))
     check('cited-content', ordered(cited, expect.quoteText) && ordered(model.request, expect.quoteText))
     check('quoted-as-own', expect.quoteText.every(text => ![o.speaker, ...o.queries, ...o.extraction].some(s => s.includes(text))))
-  } else if (typeof input.quote === 'string' || input.quote === null) {
+  } else {
     check('missing-source', reply === null && !model.request.includes('未被引用的旧消息') &&
       !model.request.includes('这是另一条内容'))
   }
@@ -69,6 +69,16 @@ export function dialogueFindings (row: DialogueCase, o: Observation) {
   const quotedImages = reply?.parts.flatMap(p => p.type === 'resource_ref' ? [p.resourceId] : []) ?? []
   check('quoted-image', same(quotedImages, urls(expect.citedImages)))
   check('model-images', same(model.images, [...new Set(urls([...expect.ownImages, ...expect.citedImages]))]))
+  if ((input.quote && input.extra.some(segment => segment.type === 'image')) || row.id === 'T4-06') {
+    const urlsSeen = model.images
+    const indices = (values: string[]) => values.map(value => urlsSeen.indexOf(value) + 1)
+    const before = model.request.indexOf('{')
+    const metadata = before < 0 ? undefined : JSON.parse(model.request.slice(before).split('\n')[0]).imageSources
+    check('image-sources', same(metadata, {
+      current: row.id === 'T4-06' ? [null] : indices(urls(expect.ownImages)),
+      quoted: indices(urls(expect.citedImages))
+    }))
+  }
   if (row.id === 'T4-03') check('shared-image-source', o.distinguishable === true)
   if (row.id === 'T4-06') check('lost-image-state', o.distinguishable === true)
   check('ocr', same(o.ocr, input.ocr) && input.ocr.every(text => model.request.includes(text) &&
@@ -107,10 +117,5 @@ export function dialogueFindings (row: DialogueCase, o: Observation) {
 
 /** A resolved gap can disappear without changing this list. Any new finding fails the suite. */
 export const previouslyObserved: Readonly<Record<string, readonly string[]>> = {
-  'T2-05': ['quote-state'],
-  'T2-08': ['quote-state'],
-  'T3-08': ['duplicate-quote'],
-  'T4-03': ['shared-image-source'],
-  'T4-06': ['lost-image-state'],
   'T4-08': ['old-image-authorized']
 }

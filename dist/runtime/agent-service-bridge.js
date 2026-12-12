@@ -553,7 +553,7 @@ function optionalNonBlankIdentity(...values) {
 function firstNonBlankIdentity(...values) {
     return optionalNonBlankIdentity(...values) ?? 'unknown';
 }
-function groupContextItem(requestId, raw, position, fallbackTime, currentMessageId) {
+function groupContextItem(requestId, raw, position, fallbackTime, references) {
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw))
         return null;
     const record = raw;
@@ -561,7 +561,7 @@ function groupContextItem(requestId, raw, position, fallbackTime, currentMessage
     const sourceId = sourceIdCandidate === ''
         ? `${requestId}-${position}`.slice(0, 128)
         : sourceIdCandidate;
-    if (currentMessageId !== null && sourceId === currentMessageId)
+    if (sourceId === references.currentMessageId || sourceId === references.quotedMessageId)
         return null;
     const text = boundedText(typeof record.raw_message === 'string'
         ? record.raw_message
@@ -667,22 +667,17 @@ function runtimeIdentityItem(request, event, messageEvidence) {
         })
     });
 }
-async function loadGroupContext(options, event, requestId, createdAt, enabled, readGroupHistory) {
+async function loadGroupContext(options, event, requestId, createdAt, enabled, references, readGroupHistory) {
     if (!enabled || event.isGroup !== true || readGroupHistory === undefined) {
         return Object.freeze([]);
     }
     const limit = configInteger(options.config, 'groupContextLength', 50, 1, MAX_GROUP_CONTEXT_ITEMS);
     try {
         const history = await readGroupHistory(event, MAX_GROUP_CONTEXT_ITEMS);
-        const rawCurrentMessageId = event.message_id ?? event.seq;
-        const currentMessageId = (typeof rawCurrentMessageId === 'string' ||
-            typeof rawCurrentMessageId === 'number') && String(rawCurrentMessageId).length <= 128
-            ? String(rawCurrentMessageId)
-            : null;
         const fetched = history.slice(-MAX_GROUP_CONTEXT_ITEMS);
         const window = stableGroupContextWindow(fetched, limit);
         return Object.freeze(window.flatMap((raw, position) => {
-            const item = groupContextItem(requestId, raw, position, createdAt, currentMessageId);
+            const item = groupContextItem(requestId, raw, position, createdAt, references);
             return item === null ? [] : [item];
         }));
     }
@@ -947,7 +942,7 @@ export class YunzaiAgentServiceBridge {
                 prompt: messageEvidence.prompt,
                 messageEvidence
             });
-            const groupContext = await loadGroupContext(this.#options, event, requestId, createdAt, options.enableGroupContext === true, this.#options.loadGroupHistory === undefined
+            const groupContext = await loadGroupContext(this.#options, event, requestId, createdAt, options.enableGroupContext === true, messageEvidence, this.#options.loadGroupHistory === undefined
                 ? undefined
                 : async (historyEvent, limit) => await this.#readGroupHistory(historyEvent, limit));
             const requestModel = modelConfig(this.#options.config, options);

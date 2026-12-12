@@ -28,6 +28,7 @@ export interface GroupHistorySnapshotRow {
 }
 
 export interface GroupHistoryReadInput {
+  /** Bot and group identifiers separated by NUL, as supplied by the host bridge. */
   readonly key: string
   readonly limit: number
   readonly load: () => Promise<readonly unknown[]>
@@ -141,8 +142,14 @@ function hasForwardSegment (value: unknown): boolean {
   return false
 }
 
-function snapshotRow (raw: unknown): GroupHistorySnapshotRow | null {
+function snapshotRow (raw: unknown, botId: string, groupId: string): GroupHistorySnapshotRow | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
+  // Scoped older hosts may omit both fields. Never cache a contradictory identity.
+  const group = ownData(raw, 'group_id')
+  const bot = ownData(raw, 'self_id')
+  if (ownData(raw, 'message_type') === 'private' ||
+    (group !== undefined && identifierText(group) !== groupId) ||
+    (bot !== undefined && identifierText(bot) !== botId)) return null
   const messageId = identifierText(ownData(raw, 'message_id') ?? ownData(raw, 'seq'))
   const rawMessage = ownData(raw, 'raw_message')
   const structured = ownData(raw, 'message')
@@ -183,14 +190,15 @@ function snapshotRow (raw: unknown): GroupHistorySnapshotRow | null {
 
 function snapshotRows (
   raw: readonly unknown[],
-  limit: number,
+  { limit, key }: GroupHistoryReadInput,
   maximumBytes: number
 ): readonly GroupHistorySnapshotRow[] {
+  const [botId = '', groupId = ''] = key.split('\0')
   const boundedLimit = Number.isSafeInteger(limit)
     ? Math.min(Math.max(limit, 1), MAX_HISTORY_ITEMS)
     : MAX_HISTORY_ITEMS
   const rows = raw.slice(-boundedLimit).flatMap(value => {
-    const row = snapshotRow(value)
+    const row = snapshotRow(value, botId, groupId)
     return row === null ? [] : [row]
   })
   while (rows.length > 0 && Buffer.byteLength(JSON.stringify(rows), 'utf8') > maximumBytes) {
@@ -253,7 +261,7 @@ export class GroupHistoryReadCoordinator {
       const startedAt = this.#now()
       const expiresAt = startedAt + this.#cacheTtlMs
       const operation = Promise.resolve()
-        .then(async () => snapshotRows(await input.load(), input.limit, this.#maxEntryBytes))
+        .then(async () => snapshotRows(await input.load(), input, this.#maxEntryBytes))
         .then(value => {
           if (this.#now() < expiresAt) {
             this.#store(input.key, value, expiresAt)

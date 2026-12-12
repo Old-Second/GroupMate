@@ -17,6 +17,7 @@ import {
 import type { ContextBudget } from '../agent/context/context-budget.js'
 import type { SessionHistoryCompactionPolicy } from '../agent/session/session-history-compaction.js'
 import type { RunModelConfig } from '../agent/run/run-checkpoint.js'
+import { publicImageReference } from './message-content.js'
 import { RUN_REF_PATTERN } from '../agent/run/run-reference.js'
 import {
   assertPreparedEvidence,
@@ -113,15 +114,6 @@ function firstNonBlankDisplayName (...values: readonly unknown[]): string | unde
     if (typeof value === 'string' && value.trim().length > 0) return value.slice(0, 256)
   }
   return undefined
-}
-
-function publicImageReference (value: string): boolean {
-  try {
-    const url = new URL(value)
-    return url.protocol === 'http:' || url.protocol === 'https:'
-  } catch {
-    return false
-  }
 }
 
 function frozenModel (input: RunModelConfig): RunModelConfig {

@@ -952,7 +952,7 @@ function groupContextItem (
   raw: unknown,
   position: number,
   fallbackTime: string,
-  currentMessageId: string | null
+  references: Pick<PreparedYunzaiMessageEvidenceV1, 'currentMessageId' | 'quotedMessageId'>
 ): ContextItem | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
   const record = raw as YunzaiRecord
@@ -962,7 +962,7 @@ function groupContextItem (
   const sourceId = sourceIdCandidate === ''
     ? `${requestId}-${position}`.slice(0, 128)
     : sourceIdCandidate
-  if (currentMessageId !== null && sourceId === currentMessageId) return null
+  if (sourceId === references.currentMessageId || sourceId === references.quotedMessageId) return null
   const text = boundedText(
     typeof record.raw_message === 'string'
       ? record.raw_message
@@ -1082,6 +1082,7 @@ async function loadGroupContext (
   requestId: string,
   createdAt: string,
   enabled: boolean,
+  references: Pick<PreparedYunzaiMessageEvidenceV1, 'currentMessageId' | 'quotedMessageId'>,
   readGroupHistory: YunzaiAgentServiceBridgeOptions['loadGroupHistory']
 ): Promise<readonly ContextItem[]> {
   if (!enabled || event.isGroup !== true || readGroupHistory === undefined) {
@@ -1096,11 +1097,6 @@ async function loadGroupContext (
   )
   try {
     const history = await readGroupHistory(event, MAX_GROUP_CONTEXT_ITEMS)
-    const rawCurrentMessageId = event.message_id ?? event.seq
-    const currentMessageId = (typeof rawCurrentMessageId === 'string' ||
-      typeof rawCurrentMessageId === 'number') && String(rawCurrentMessageId).length <= 128
-      ? String(rawCurrentMessageId)
-      : null
     const fetched = history.slice(-MAX_GROUP_CONTEXT_ITEMS)
     const window = stableGroupContextWindow(fetched, limit)
     return Object.freeze(window.flatMap((raw, position) => {
@@ -1109,7 +1105,7 @@ async function loadGroupContext (
         raw,
         position,
         createdAt,
-        currentMessageId
+        references
       )
       return item === null ? [] : [item]
     }))
@@ -1475,6 +1471,7 @@ export class YunzaiAgentServiceBridge {
         requestId,
         createdAt,
         options.enableGroupContext === true,
+        messageEvidence,
         this.#options.loadGroupHistory === undefined
           ? undefined
           : async (historyEvent, limit) => await this.#readGroupHistory(historyEvent, limit)

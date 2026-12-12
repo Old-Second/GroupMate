@@ -1,5 +1,6 @@
 import { parseAgentMessage } from '../agent/contracts/content.js';
 import { parsePresentationRoute } from '../agent/contracts/interaction.js';
+import { publicImageReference } from './message-content.js';
 import { RUN_REF_PATTERN } from '../agent/run/run-reference.js';
 import { assertPreparedEvidence } from './message-input.js';
 function identifier(value, label) {
@@ -28,15 +29,6 @@ function firstNonBlankDisplayName(...values) {
             return value.slice(0, 256);
     }
     return undefined;
-}
-function publicImageReference(value) {
-    try {
-        const url = new URL(value);
-        return url.protocol === 'http:' || url.protocol === 'https:';
-    }
-    catch {
-        return false;
-    }
 }
 function frozenModel(input) {
     if (typeof input.model !== 'string' || input.model.length === 0 ||

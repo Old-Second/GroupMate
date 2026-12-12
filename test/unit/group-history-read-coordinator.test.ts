@@ -438,3 +438,18 @@ test('diagnostics use fixed cache-aware codes and isolate callback failures', as
     'read_rejected'
   ])
 })
+
+test('drops rows explicitly belonging to a different group, account or private chat before caching', async () => {
+  const coordinator = new GroupHistoryReadCoordinator()
+  const key = 'bot\0group'
+  const expected = [snapshotRow('one', '这里'), snapshotRow('two', '旧宿主')]
+  const rows = await coordinator.read({ key, limit: 50, load: async () => [
+    { ...rawRow('one', '这里'), group_id: 'group', self_id: 'bot' },
+    { ...rawRow('other', '另一群'), group_id: 'another-group' },
+    { ...rawRow('other', '另一账号'), self_id: 'another-bot' },
+    { ...rawRow('other', '私聊'), message_type: 'private' },
+    rawRow('two', '旧宿主')
+  ] })
+  assert.deepEqual(rows, expected)
+  assert.deepEqual(await coordinator.read({ key, limit: 50, load: async () => { throw new Error() } }), expected)
+})
