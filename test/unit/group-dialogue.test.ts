@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { test, type TestContext } from 'node:test'
+import { test } from 'node:test'
 import { clock, colours, dialogueCases, dialogueDigest, people, type DialogueCase } from '../helpers/group-dialogue-cases.js'
-import { dialogueFindings, previouslyObserved } from '../helpers/group-dialogue-checks.js'
+import { dialogueFindings } from '../helpers/group-dialogue-checks.js'
 import { replayDialogue } from '../helpers/group-dialogue-replay.js'
 
 const base = dialogueCases.filter(row => row.variant === 'base')
@@ -34,21 +34,20 @@ test('dialogue set v2 has 48 unique scenes and 12 one-message interventions', ()
   }
 })
 
-async function checkedReplay (t: TestContext, row: DialogueCase) {
+async function checkedReplay (row: DialogueCase) {
   const observed = await replayDialogue(row)
   const findings = dialogueFindings(row, observed)
-  if (findings.length > 0) t.diagnostic(row.id + ' unresolved: ' + findings.join(', '))
-  assert.deepEqual(findings.filter(code => !previouslyObserved[row.id]?.includes(code)), [], row.id + ' new regression')
+  assert.deepEqual(findings, [], row.id + ' regression')
   return observed
 }
 
 for (const row of base) {
   test(row.id + ' checks evidence and tool admission for ' + row.expect.goal, async t => {
     t.mock.timers.enable({ apis: ['Date'], now: clock })
-    const observed = await checkedReplay(t, row)
+    const observed = await checkedReplay(row)
     const pair = pairs.find(other => other.id === row.id)
     if (!pair) return
-    const noisy = await checkedReplay(t, pair)
+    const noisy = await checkedReplay(pair)
     assert.equal(noisy.model.context.length, observed.model.context.length + 1)
     assert.ok(noisy.model.context.at(-1)?.includes(pair.input.history.at(-1)!.text))
     assert.deepEqual({ ...noisy, model: { ...noisy.model, context: noisy.model.context.slice(0, -1) } }, observed)

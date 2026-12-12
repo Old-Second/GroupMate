@@ -157,6 +157,8 @@ export class PolicyFetch {
                 if (redirectStatuses.has(transportResponse.status)) {
                     const location = header(transportResponse.headers, 'location');
                     transportResponse.cancel?.();
+                    if (request.redirect === 'error')
+                        throw new NetworkPolicyError('redirect_invalid');
                     if (redirects >= 3)
                         throw new NetworkPolicyError('redirect_limit');
                     if (location === undefined)

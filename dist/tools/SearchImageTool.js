@@ -29,8 +29,8 @@ function normalize(data, backend, limit) {
             ? value.thumbnail : {};
         // Brave's top-level url is the source page; properties.url is the image.
         const url = httpUrl(backend === 'brave'
-            ? properties.url ?? value.image ?? thumbnail.src ?? value.url
-            : value.murl ?? value.image ?? value.url ?? properties.url ?? thumbnail.src);
+            ? properties.url ?? value.image
+            : value.murl ?? value.image ?? value.url ?? properties.url);
         if (url === null || seen.has(urlIdentity(url)))
             continue;
         seen.add(urlIdentity(url));

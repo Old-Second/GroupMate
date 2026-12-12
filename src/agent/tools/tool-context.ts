@@ -3,6 +3,7 @@ import type {
   ChannelIdentity,
   ConversationScope
 } from '../contracts/identity.js'
+import type { ToolCall } from './tool-call.js'
 import type { ApprovalDecision } from '../run/interruption.js'
 import type { IntentEvidence } from '../../runtime/tools/intent-evidence.js'
 import type { ToolPolicyProfile } from './policy-engine.js'
@@ -35,7 +36,11 @@ export interface AuthorizedToolContext {
   readonly signal: AbortSignal
 }
 
+export type PictureSource = 'current_request' | 'image_search'
+
 export interface ToolPreparationContext {
+  /** Evaluated against the current checkpoint, never serialized into a model message. */
+  readonly pictureSource?: (call: ToolCall, urls: unknown) => PictureSource | undefined
   readonly runId: string
   readonly runRef?: string
   readonly profile: ToolPolicyProfile

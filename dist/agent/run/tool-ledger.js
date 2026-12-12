@@ -232,6 +232,23 @@ export function toolLedgerRequiresToolDisabledFinalResponse(ledger) {
 export function toolLedgerHasIndeterminate(ledger) {
     return ledger.calls.some(call => call.status === 'indeterminate');
 }
+export function sameCallIds(message, ledger) {
+    if (message?.role !== 'assistant' || message.toolCalls === undefined ||
+        message.toolCalls.length !== ledger.calls.length)
+        return false;
+    return message.toolCalls.every((call, index) => call.callId === ledger.calls[index]?.callId);
+}
+export function protocolMessages(messages, ledger) {
+    for (const [index, message] of messages.entries()) {
+        if (!sameCallIds(message, ledger))
+            continue;
+        const protocol = messages.slice(index, index + ledger.calls.length + 1);
+        if (protocol.length !== ledger.calls.length + 1 || protocol.slice(1).some((result, offset) => (result.role !== 'tool' || result.toolCallId !== ledger.calls[offset]?.callId)))
+            continue;
+        return Object.freeze(protocol);
+    }
+    return null;
+}
 export function toolLedgerModelMessages(ledger) {
     if (!toolLedgerIsTerminal(ledger))
         throw new TypeError('tool ledger is not terminal');

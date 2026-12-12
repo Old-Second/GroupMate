@@ -8,6 +8,7 @@ import type {
 import { RUN_REF_PATTERN } from '../run/run-reference.js'
 import type { ToolCall } from './tool-call.js'
 import type {
+  PictureSource,
   ToolExecutionContext,
   ToolPreparationContext,
   ToolTarget
@@ -26,6 +27,7 @@ import type { ToolObjectSchema } from './tool-schema.js'
 import {
   completedPreparedCall,
   parseSerializablePreparedCapability,
+  toolArgumentIdentity,
   type PreparedToolCall,
   type SerializablePreparedCapability
 } from './prepared-capability.js'
@@ -130,6 +132,20 @@ function idempotencyKey (
   return definition.idempotency === 'semantic'
     ? hash(JSON.stringify({ version: 2, tool: definition.name, runId: call.runId, argumentHash }))
     : hash(JSON.stringify({ version: 1, tool: definition.name, runId: call.runId, callId: call.callId }))
+}
+
+function verifiedSource (
+  definition: ToolDefinition,
+  context: ToolPreparationContext,
+  call: ToolCall,
+  input: Readonly<Record<string, unknown>>
+): PictureSource | undefined {
+  if ((definition.name !== 'sendPicture' && definition.name !== 'sendAvatar') || context.runId !== call.runId) return undefined
+  try {
+    return context.pictureSource?.(call, input.urls)
+  } catch {
+    return undefined
+  }
 }
 
 function sameJson (left: unknown, right: unknown): boolean {
@@ -310,6 +326,7 @@ export class ToolExecutor implements ToolRuntime {
   ): Promise<PreparedToolCall> {
     const { definition, call, input, target, resourceKeys } = discovered
     const auditRequest: ToolAuditRequest = { call, profile: context.profile }
+    const pictureSource = verifiedSource(definition, context, call, input)
     let decision
     try {
       decision = this.#options.policy.decide({
@@ -319,6 +336,7 @@ export class ToolExecutor implements ToolRuntime {
         facts: context.facts,
         target,
         intent: context.intent,
+        pictureSource,
         targetFacts: 'unresolved'
       })
     } catch {
@@ -353,7 +371,7 @@ export class ToolExecutor implements ToolRuntime {
         toolVersion: 1,
         snapshotId: call.snapshotId,
         canonicalArguments: input,
-        argumentHash: this.#options.hash(JSON.stringify(input)),
+        argumentHash: this.#options.hash(toolArgumentIdentity(definition.name, call, input, pictureSource)),
         target,
         resourceKeys,
         executionClass: definition.executionClass,
@@ -420,10 +438,12 @@ export class ToolExecutor implements ToolRuntime {
     } catch {
       return deniedResult('tool_unavailable', '该工具在当前场景不可用。')
     }
+    const pictureSource = verifiedSource(definition, freshContext, call, prepared.canonicalArguments)
+    const identity = toolArgumentIdentity(definition.name, call, prepared.canonicalArguments, pictureSource)
     if (definition.version !== prepared.toolVersion ||
       definition.executionClass !== prepared.executionClass ||
       definition.retrySafe !== prepared.retrySafe ||
-      this.#options.hash(JSON.stringify(prepared.canonicalArguments)) !== prepared.argumentHash) {
+      this.#options.hash(identity) !== prepared.argumentHash) {
       return deniedResult('approval_invalid', '该审批已失效，请重新发起。')
     }
     let target: ToolTarget
@@ -450,6 +470,7 @@ export class ToolExecutor implements ToolRuntime {
         facts: freshContext.facts,
         target,
         intent: freshContext.intent,
+        pictureSource,
         targetFacts: 'resolved'
       })
     } catch {

@@ -109,6 +109,7 @@ function decide (input: {
   facts?: ToolRuntimeFacts
   target?: ToolTarget
   intent?: IntentEvidence
+  pictureSource?: 'current_request' | 'image_search'
   targetFacts?: 'resolved' | 'unresolved'
 }): ToolPolicyDecision {
   return new ToolPolicyEngine().decide({
@@ -118,6 +119,7 @@ function decide (input: {
     facts: input.facts ?? baseFacts,
     target: input.target ?? { kind: 'none' },
     intent: input.intent ?? intent('查询天气'),
+    pictureSource: input.pictureSource,
     ...(input.targetFacts === undefined ? {} : { targetFacts: input.targetFacts })
   })
 }
@@ -329,9 +331,13 @@ test('read-only, visible and cross-channel policy rows are fail closed', () => {
     definition: tools.picture,
     target: { kind: 'group', groupId: '9' },
     intent: intent('发一张图片')
+  }).kind, 'deny')
+  assert.equal(decide({
+    definition: tools.picture, pictureSource: 'current_request',
+    target: { kind: 'group', groupId: '9' }, intent: intent('发一张图片')
   }).kind, 'allow')
   assert.equal(decide({
-    profile: 'strict', definition: tools.picture,
+    profile: 'strict', definition: tools.picture, pictureSource: 'image_search',
     target: { kind: 'group', groupId: '9' }, intent: intent('发一张图片')
   }).kind, 'approval_required')
   assert.equal(decide({

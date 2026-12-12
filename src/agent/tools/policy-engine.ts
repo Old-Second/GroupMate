@@ -1,5 +1,5 @@
 import type { IntentAction, IntentEvidence } from '../../runtime/tools/intent-evidence.js'
-import type { ToolRuntimeFacts, ToolTarget } from './tool-context.js'
+import type { PictureSource, ToolRuntimeFacts, ToolTarget } from './tool-context.js'
 import type { ToolDefinition } from './tool-definition.js'
 import type { ToolDenyCode } from './tool-result.js'
 
@@ -15,6 +15,7 @@ export type ToolPolicyDecision =
   | { readonly kind: 'deny'; readonly reasonCode: ToolDenyCode; readonly userMessage: string }
 
 export interface ToolPolicyInput {
+  readonly pictureSource?: PictureSource
   readonly profile: ToolPolicyProfile
   readonly definition: ToolDefinition
   readonly input: Readonly<Record<string, unknown>>
@@ -255,6 +256,14 @@ export class ToolPolicyEngine {
     if (input.definition.permission === 'current_channel') {
       if (!currentTarget(input.target, input.facts)) return deny('target_invalid')
       if (action === null || !input.intent.actions.includes(action)) return deny('explicit_intent_required')
+      if (input.definition.name === 'sendAvatar' && input.pictureSource !== 'current_request') {
+        return deny('explicit_intent_required')
+      }
+      if (input.definition.name === 'sendPicture' && input.pictureSource !== 'current_request' &&
+        input.pictureSource !== 'image_search') {
+        return Object.freeze({ kind: 'deny', reasonCode: 'explicit_intent_required',
+          userMessage: '仅能发送用户本条提供的图片或本次搜索已返回的原图，不能重发已尝试投递的图片。' })
+      }
     } else if (input.definition.permission === 'cross_channel') {
       if (input.target.kind !== 'group' && input.target.kind !== 'private') return deny('target_invalid')
       if (currentTarget(input.target, input.facts)) return deny('current_channel_uses_normal_reply')

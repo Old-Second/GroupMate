@@ -1,6 +1,6 @@
 import type { JsonObject } from '../model/json-value.js'
 import { parseJsonValue } from '../model/json-value.js'
-import type { NormalizedToolCall } from '../model/model-adapter.js'
+import type { ModelMessage, NormalizedToolCall } from '../model/model-adapter.js'
 import { parseExactToolArgumentsText } from '../model/tool-arguments-text.js'
 import type { SerializablePreparedCapability } from '../tools/prepared-capability.js'
 import type { ToolResult } from '../tools/tool-result.js'
@@ -342,6 +342,30 @@ export function toolLedgerRequiresToolDisabledFinalResponse (
 
 export function toolLedgerHasIndeterminate (ledger: ToolExecutionLedger): boolean {
   return ledger.calls.some(call => call.status === 'indeterminate')
+}
+
+export function sameCallIds (
+  message: ModelMessage | undefined,
+  ledger: ToolExecutionLedger
+): boolean {
+  if (message?.role !== 'assistant' || message.toolCalls === undefined ||
+    message.toolCalls.length !== ledger.calls.length) return false
+  return message.toolCalls.every((call, index) => call.callId === ledger.calls[index]?.callId)
+}
+
+export function protocolMessages (
+  messages: readonly ModelMessage[],
+  ledger: ToolExecutionLedger
+): readonly ModelMessage[] | null {
+  for (const [index, message] of messages.entries()) {
+    if (!sameCallIds(message, ledger)) continue
+    const protocol = messages.slice(index, index + ledger.calls.length + 1)
+    if (protocol.length !== ledger.calls.length + 1 || protocol.slice(1).some((result, offset) => (
+      result.role !== 'tool' || result.toolCallId !== ledger.calls[offset]?.callId
+    ))) continue
+    return Object.freeze(protocol)
+  }
+  return null
 }
 
 export function toolLedgerModelMessages (

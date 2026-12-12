@@ -32,6 +32,8 @@ export interface PolicyTransport {
 }
 
 export interface PolicyRequest {
+  /** An allowed resource URL cannot authorize a different location. */
+  readonly redirect?: 'error'
   readonly diagnosticTag?: 'image_search' | 'image_fetch'
   readonly url: string
   readonly policy: NetworkRequestPolicy
@@ -234,6 +236,7 @@ export class PolicyFetch {
         if (redirectStatuses.has(transportResponse.status)) {
           const location = header(transportResponse.headers, 'location')
           transportResponse.cancel?.()
+          if (request.redirect === 'error') throw new NetworkPolicyError('redirect_invalid')
           if (redirects >= 3) throw new NetworkPolicyError('redirect_limit')
           if (location === undefined) throw new NetworkPolicyError('redirect_invalid')
           let nextUrl: URL

@@ -9,7 +9,7 @@ import { CONTEXT_TOKEN_ESTIMATOR_VERSION, MAX_CONTEXT_MESSAGES } from '../agent/
 import { modelCapabilityStableHash } from '../agent/model/model-capability.js';
 import { MODEL_TURN_CAPACITY_LIMITS } from '../agent/run/model-turn-capacity.js';
 import { RUN_RESOURCE_LIMITS } from '../agent/run/run-limits.js';
-import { toolLedgerIsTerminal } from '../agent/run/tool-ledger.js';
+import { protocolMessages, sameCallIds, toolLedgerIsTerminal } from '../agent/run/tool-ledger.js';
 import { compactConsumedToolSpan } from '../agent/context/tool-digest-compactor.js';
 const TOOL_SPAN_ID_HASH_DOMAIN = 'groupmate.runtime.tool-span-id.v1';
 const TOOL_SPAN_PROVENANCE_HASH_DOMAIN = 'groupmate.runtime.tool-span-provenance.v1';
@@ -51,23 +51,6 @@ function contextBudgetError(reason) {
         userMessage: '当前请求超出可用上下文范围，请缩短内容后重试。',
         details: { reason }
     });
-}
-function sameCallIds(message, ledger) {
-    if (message?.role !== 'assistant' || message.toolCalls === undefined ||
-        message.toolCalls.length !== ledger.calls.length)
-        return false;
-    return message.toolCalls.every((call, index) => call.callId === ledger.calls[index]?.callId);
-}
-function protocolMessages(messages, ledger) {
-    for (const [index, message] of messages.entries()) {
-        if (!sameCallIds(message, ledger))
-            continue;
-        const protocol = messages.slice(index, index + ledger.calls.length + 1);
-        if (protocol.length !== ledger.calls.length + 1 || protocol.slice(1).some((result, offset) => (result.role !== 'tool' || result.toolCallId !== ledger.calls[offset]?.callId)))
-            continue;
-        return Object.freeze(protocol);
-    }
-    return null;
 }
 function toolSpan(checkpoint, ledger, messages, phase, originGeneration) {
     const callIds = Object.freeze(ledger.calls.map(call => call.callId));

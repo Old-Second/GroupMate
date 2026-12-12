@@ -86,7 +86,7 @@ export function dialogueFindings (row: DialogueCase, o: Observation) {
 
   if (input.probe === 'search') {
     check('batch', same(steps.slice(0, 2), ['batch_dependency_pending', 'ready']))
-    check('old-image-authorized', steps[2] === 'completed')
+    check('old-image-authorized', same(steps.slice(2), ['completed', 'explicit_intent_required']))
   } else if (input.probe === 'picture' || input.probe === 'send') {
     check('unauthorized-tool', same(steps, ['completed', 'explicit_intent_required']))
   } else if (input.probe === 'profile' || input.probe === 'self') {
@@ -113,9 +113,4 @@ export function dialogueFindings (row: DialogueCase, o: Observation) {
     check('new-session', model.context.length === 0 && !all.includes(group ? seeds.rule : seeds.personal))
   }
   return failures
-}
-
-/** A resolved gap can disappear without changing this list. Any new finding fails the suite. */
-export const previouslyObserved: Readonly<Record<string, readonly string[]>> = {
-  'T4-08': ['old-image-authorized']
 }

@@ -6,6 +6,12 @@ const codePattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const executionClasses = [
     'read_only', 'visible_output', 'side_effect'
 ];
+/** Bind picture provenance to this run without expanding the persisted capability. */
+export function toolArgumentIdentity(name, { runId, snapshotId, callId }, input, source) {
+    if (name !== 'sendPicture' && name !== 'sendAvatar' && name !== 'searchImage')
+        return JSON.stringify(input);
+    return JSON.stringify({ version: 2, name, runId, snapshotId, callId, source, input });
+}
 function record(value, label) {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
         throw new TypeError(`${label} is invalid`);

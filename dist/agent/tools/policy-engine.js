@@ -237,6 +237,14 @@ export class ToolPolicyEngine {
                 return deny('target_invalid');
             if (action === null || !input.intent.actions.includes(action))
                 return deny('explicit_intent_required');
+            if (input.definition.name === 'sendAvatar' && input.pictureSource !== 'current_request') {
+                return deny('explicit_intent_required');
+            }
+            if (input.definition.name === 'sendPicture' && input.pictureSource !== 'current_request' &&
+                input.pictureSource !== 'image_search') {
+                return Object.freeze({ kind: 'deny', reasonCode: 'explicit_intent_required',
+                    userMessage: '仅能发送用户本条提供的图片或本次搜索已返回的原图，不能重发已尝试投递的图片。' });
+            }
         }
         else if (input.definition.permission === 'cross_channel') {
             if (input.target.kind !== 'group' && input.target.kind !== 'private')

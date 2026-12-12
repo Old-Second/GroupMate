@@ -246,6 +246,7 @@ export async function sendRemoteImages (
       if (controller.signal.aborted || Date.now() >= deadline) return sent > 0 ? confirmed() : cancelledResult()
       const fetched = await request(services.policyFetch, {
         url, policy: openImagePolicy, timeoutMs: Math.max(100, Math.min(8_000, deadline - Date.now())),
+        ...(label === '图片' ? { redirect: 'error' as const } : {}),
         signal: controller.signal, diagnosticTag: 'image_fetch'
       })
       if (isToolResult(fetched)) {

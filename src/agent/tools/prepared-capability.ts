@@ -2,7 +2,8 @@ import type { JsonObject, JsonValue } from '../model/json-value.js'
 import { parseJsonValue } from '../model/json-value.js'
 import { RUN_RESOURCE_LIMITS } from '../run/run-limits.js'
 import type { ToolExecutionClass } from './tool-definition.js'
-import type { ToolTarget } from './tool-context.js'
+import type { PictureSource, ToolTarget } from './tool-context.js'
+import type { ToolCall } from './tool-call.js'
 import { freezeResourceKeys } from './resource-key.js'
 import { parseToolResult, type ToolResult } from './tool-result.js'
 
@@ -23,6 +24,17 @@ export interface SerializablePreparedCapability {
   readonly resourceKeys: readonly string[]
   readonly executionClass: ToolExecutionClass
   readonly retrySafe: boolean
+}
+
+/** Bind picture provenance to this run without expanding the persisted capability. */
+export function toolArgumentIdentity (
+  name: string,
+  { runId, snapshotId, callId }: Pick<ToolCall, 'runId' | 'snapshotId' | 'callId'>,
+  input: Readonly<Record<string, unknown>>,
+  source?: PictureSource
+): string {
+  if (name !== 'sendPicture' && name !== 'sendAvatar' && name !== 'searchImage') return JSON.stringify(input)
+  return JSON.stringify({ version: 2, name, runId, snapshotId, callId, source, input })
 }
 
 export type PreparedToolCall =

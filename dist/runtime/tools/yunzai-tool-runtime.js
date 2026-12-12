@@ -6,6 +6,7 @@ import { ToolExecutor } from '../../agent/tools/tool-executor.js';
 import { intentActionForToolCapability, ToolPolicyEngine } from '../../agent/tools/policy-engine.js';
 import { extractIntentEvidence } from './intent-evidence.js';
 import { PolicyFetch } from './policy-fetch.js';
+import { currentPictures, pictureSource } from './picture-source.js';
 import { RedisIdempotencyStore } from './redis-idempotency-store.js';
 import { resolveToolRuntimeFacts } from './runtime-facts.js';
 import { resolveCrossChannelAccess } from './cross-channel-policy.js';
@@ -1032,6 +1033,7 @@ export function createYunzaiToolRuntimeBridge(options) {
             enabledTools,
             initialFacts,
             refreshFacts,
+            pictures: currentPictures(evidence?.currentRequestText ?? (typeof event.groupmateCurrentRequestText === 'string' ? event.groupmateCurrentRequestText : ''), evidence?.currentImageUrls ?? []),
             intent: extractIntentEvidence({
                 text: intentText,
                 mentions: evidence === undefined ? mentions(event) : evidence.mentionedUserIds ?? [],
@@ -1054,6 +1056,7 @@ export function createYunzaiToolRuntimeBridge(options) {
                 profile,
                 facts: await captured.refreshFacts(Object.freeze({ kind: 'none' }), signal),
                 intent: recoveredIntent ?? captured.intent,
+                pictureSource: pictureSource(checkpoint, snapshot.id, captured.pictures, persistedCapability),
                 now: new Date().toISOString()
             }),
             contextFor: async (capability, checkpoint, signal) => Object.freeze({
@@ -1062,6 +1065,7 @@ export function createYunzaiToolRuntimeBridge(options) {
                 profile,
                 facts: await captured.refreshFacts(capability.target, signal),
                 intent: recoveredIntent ?? captured.intent,
+                pictureSource: pictureSource(checkpoint, snapshot.id, captured.pictures, persistedCapability),
                 now: new Date().toISOString()
             }),
             approvalControlContext: async () => Object.freeze({

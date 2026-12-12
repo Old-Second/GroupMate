@@ -37,6 +37,7 @@ import {
   type IntentEvidence
 } from './intent-evidence.js'
 import { PolicyFetch } from './policy-fetch.js'
+import { currentPictures, pictureSource } from './picture-source.js'
 import type { RedisToolClient } from './redis-tool-client.js'
 import { RedisIdempotencyStore } from './redis-idempotency-store.js'
 import { resolveToolRuntimeFacts, type ToolRuntimeFactsSource } from './runtime-facts.js'
@@ -114,6 +115,7 @@ interface YunzaiToolCapture {
   readonly enabledTools: readonly string[]
   readonly initialFacts: ToolRuntimeFacts
   readonly intent: ReturnType<typeof extractIntentEvidence>
+  readonly pictures?: ReturnType<typeof currentPictures>
   readonly refreshFacts: (target: ToolTarget, signal: AbortSignal) => Promise<ToolRuntimeFacts>
   readonly promptAddition: string
   readonly systemAddition: string
@@ -1251,6 +1253,9 @@ export function createYunzaiToolRuntimeBridge (
       enabledTools,
       initialFacts,
       refreshFacts,
+      pictures: currentPictures(evidence?.currentRequestText ?? (
+        typeof event.groupmateCurrentRequestText === 'string' ? event.groupmateCurrentRequestText : ''
+      ), evidence?.currentImageUrls ?? []),
       intent: extractIntentEvidence({
         text: intentText,
         mentions: evidence === undefined ? mentions(event) : evidence.mentionedUserIds ?? [],
@@ -1281,6 +1286,7 @@ export function createYunzaiToolRuntimeBridge (
         profile,
         facts: await captured.refreshFacts(Object.freeze({ kind: 'none' }), signal),
         intent: recoveredIntent ?? captured.intent,
+        pictureSource: pictureSource(checkpoint, snapshot.id, captured.pictures, persistedCapability),
         now: new Date().toISOString()
       }),
       contextFor: async (
@@ -1293,6 +1299,7 @@ export function createYunzaiToolRuntimeBridge (
         profile,
         facts: await captured.refreshFacts(capability.target, signal),
         intent: recoveredIntent ?? captured.intent,
+        pictureSource: pictureSource(checkpoint, snapshot.id, captured.pictures, persistedCapability),
         now: new Date().toISOString()
       }),
       approvalControlContext: async () => Object.freeze({
