@@ -1183,3 +1183,25 @@ test('the preference command in the production graph feeds the next ordinary req
   assert.deepEqual(graph.conversationPreferenceController.hostRules().map(rule => rule.fnc),
     ['conversationPreference'])
 })
+
+test('production preference diagnostics distinguish a store fault, an empty result, policy and a hit', async () => {
+  const { redis, ordinary, graph } = preferenceGraph({ personalMemoryMode: 'off' })
+  const activity = graph.observability.metrics.memory
+  try {
+    await setPreference(redis, 'actor-a', { address: '小陈' })
+    await ordinary('actor-a', 'm-first', '你好')
+    await ordinary('actor-b', 'm-empty', '你好')
+    redis.failNextGet('GROUPMATE:PREFERENCE:v1:actor-a')
+    await ordinary('actor-a', 'm-failed', '再见')
+    for (const code of ['recallHit', 'recallEmpty', 'recallFailed'] as const) {
+      assert.equal(activity.count('preference', code), 1, code)
+    }
+    assert.equal(activity.count('personal', 'recallOff'), 3)
+    assert.equal(activity.count('group', 'recallOff'), 3)
+  } finally { await graph.shutdown('unit_test') }
+  const blocked = preferenceGraph({ conversationPreferencesEnabled: false })
+  try {
+    await blocked.ordinary('actor-a', 'm-off', '你好')
+    assert.equal(blocked.graph.observability.metrics.memory.count('preference', 'recallOff'), 1)
+  } finally { await blocked.graph.shutdown('unit_test') }
+})

@@ -608,3 +608,23 @@ test('a committed personal fact and failed derived index are both reported', asy
     assert.equal(activity.count('personal', 'retried'), 0)
   } finally { lexical.close() }
 })
+
+test('personal recall counts lookups once, excluding fresh authority checks and group lanes', async t => {
+  const { activity, runtime, send } = await setup(t, 'automatic')
+  const request = input('我喜欢喝茉莉花茶')
+  await runtime.postReplyCandidate!.enqueue(request)
+  await runtime.waitForCandidateIdle!()
+  const recall = async (freshAuthority = false) => await runtime.recallSource.recall({
+    event: request.event,
+    request: { sessionAddress: request.prepared.route.sessionAddress, createdAt: new Date().toISOString() },
+    messageEvidence: request.prepared.evidence, queryText: '茉莉花茶', freshAuthority
+  })
+  await recall()
+  await recall(true)
+  assert.equal(activity.count('personal', 'recallHit'), 1)
+  assert.equal(activity.count('group', 'recallHit'), 0)
+  await send('#长期记忆 关闭')
+  await recall()
+  assert.equal(activity.count('personal', 'recallOff'), 1)
+  assert.equal(activity.count('personal', 'recallFailed'), 0)
+})

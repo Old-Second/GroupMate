@@ -1,4 +1,4 @@
-import { MemoryActivity } from './observability/memory-activity.js'
+import { MemoryActivity, noteMemoryActivity, recallOutcome } from './observability/memory-activity.js'
 import { canonicalMemoryAuthorityStamp, validateCanonicalMemoryDependencies } from './CanonicalMemoryBoundary.js'
 import { parseContextDependencyProof, type MemoryDependency } from '../agent/context/ContextDependency.js'
 import { randomBytes } from 'node:crypto'
@@ -781,9 +781,18 @@ export async function createProductionPersonalMemoryRuntimeV1 (
         },
         recall: async (input: unknown, signal?: AbortSignal) => {
           const typed = input as Parameters<typeof recallSource.recall>[0]
-          const personal = parseMemoryRetrievalResultV2(await recallSource.recall(typed, signal))
+          // Revalidation and dependency checks are not new searches.
+          const sink = typed.freshAuthority || typed.dependencyCheck ? undefined : memoryActivity.capture()
+          let personal: ReturnType<typeof parseMemoryRetrievalResultV2>
+          try {
+            personal = parseMemoryRetrievalResultV2(await recallSource.recall(typed, signal))
+          } catch (error) {
+            noteMemoryActivity(sink, 'personal', 'recallFailed')
+            throw error
+          }
+          noteMemoryActivity(sink, 'personal', recallOutcome(personal))
           if (typed.event.isGroup !== true) return personal
-          const group = await groupMemory.recall(typed, signal)
+          const group = await groupMemory.recall(typed, signal, sink)
           if (group.status !== 'completed' || group.candidates.length === 0) return personal
           if (personal.status !== 'completed') return group
           const candidates: MemoryRetrievalCandidateV2[] = []
@@ -797,6 +806,13 @@ export async function createProductionPersonalMemoryRuntimeV1 (
             candidates.push(candidate)
             tokens += candidate.estimatedTokens
             bytes += size
+          }
+          if (sink) {
+            // A path can be dropped entirely by the combined item, byte or token limit.
+            if (personal.candidates.length && !candidates.some(item => personal.candidates.includes(item))) {
+              noteMemoryActivity(sink, 'personal', 'omitted')
+            }
+            if (!candidates.some(item => group.candidates.includes(item))) noteMemoryActivity(sink, 'group', 'omitted')
           }
           return parseMemoryRetrievalResultV2({ ...personal, candidates })
         }

@@ -156,6 +156,12 @@ test('an automatic group candidate stays pending until a current administrator a
   const memory = /@[0-9a-f]{8}/u.exec(await f.send('#群记忆 列表'))![0]
   assert.match(await f.send(`#群记忆 遗忘 ${memory}`), /已遗忘/)
   assert.equal((await f.recall('刷屏')).candidates?.length ?? 0, 0)
+  assert.equal(f.activity.count('group', 'recallHit'), 1)
+  assert.equal(f.activity.count('group', 'recallEmpty'), 2)
+  await f.send('#群记忆 关闭')
+  await f.recall('刷屏')
+  assert.equal(f.activity.count('group', 'recallOff'), 1)
+  assert.equal(f.activity.count('group', 'recallFailed'), 0)
   const usage = f.diagnostics.find(item => item.stage === 'usage')
   assert.equal(usage.inputTokens, 900)
   assert.equal(usage.outputTokens, 60)

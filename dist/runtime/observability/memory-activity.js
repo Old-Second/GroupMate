@@ -29,10 +29,23 @@ export function noteMemoryActivity(sink, path, outcome) {
 export class MemoryActivity {
     #counts = new Uint32Array(pathKeys.length * outcomeKeys.length);
     #enabled = false;
+    #window = 0;
     setEnabled(enabled) {
         this.#enabled = enabled;
-        if (!enabled)
+        if (!enabled) {
+            this.#window++;
             this.#counts.fill(0);
+        }
+    }
+    /** In-flight reads and provider attempts cannot repopulate a new window after off/on. */
+    capture() {
+        if (!this.#enabled)
+            return undefined;
+        const window = this.#window;
+        return (path, outcome) => {
+            if (window === this.#window)
+                this.record(path, outcome);
+        };
     }
     record = (path, outcome) => {
         if (!this.#enabled)
@@ -70,4 +83,14 @@ export function memoryActivityLines(activity) {
     catch {
         return [];
     }
+}
+export function recallOutcome(result) {
+    if (result.status === 'completed')
+        return result.candidates.length > 0 ? 'recallHit' : 'recallEmpty';
+    if (result.status === 'denied')
+        return 'recallDenied';
+    if (result.reason === 'disabled' || result.reason === 'not_opted_in' || result.reason === 'not_in_canary') {
+        return 'recallOff';
+    }
+    return 'recallFailed';
 }

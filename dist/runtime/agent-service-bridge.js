@@ -1,3 +1,4 @@
+import { noteMemoryActivity } from './observability/memory-activity.js';
 import { captureSceneDependency, sceneBoundary, combineBoundaries } from './SceneBoundary.js';
 import { memoryContextBoundary, changedContextError, captureMemoryContextProof, provenMemoryContextBoundary } from './MemoryContextBoundary.js';
 import { randomUUID } from 'node:crypto';
@@ -164,6 +165,12 @@ function reportPersonalMemoryDiagnostic(options, code) {
 async function loadPersonalMemoryContext(source, options, request, runtime, signal, freshAuthority = false) {
     if (runtime.messageEvidence.currentRequestText === '')
         return Object.freeze([]);
+    if (!source && !freshAuthority) {
+        const outcome = options.config.personalMemoryMode === 'off' ? 'recallOff' : 'recallFailed';
+        noteMemoryActivity(options.memoryActivity?.record, 'personal', outcome);
+        if (runtime.event.isGroup === true)
+            noteMemoryActivity(options.memoryActivity?.record, 'group', outcome);
+    }
     return await resolveYunzaiPersonalMemoryContextV1(Object.freeze({
         source,
         recallInput: Object.freeze({
@@ -1021,22 +1028,29 @@ export class YunzaiAgentServiceBridge {
      * turn. A read failure answers without preferences.
      */
     async #preferenceFacts(request) {
-        if (!conversationPreferencesEnabled(this.#options.config))
+        const sink = this.#options.memoryActivity?.capture();
+        if (!conversationPreferencesEnabled(this.#options.config)) {
+            noteMemoryActivity(sink, 'preference', 'recallOff');
             return Object.freeze([]);
+        }
         try {
+            const preferences = await this.#preferences.load(request.actor.userId);
             const item = conversationPreferenceContextItem({
                 requestId: request.requestId,
                 createdAt: request.createdAt,
                 sensitivity: request.channel.kind === 'group' ? 'group' : 'private',
-                preferences: await this.#preferences.load(request.actor.userId),
+                preferences,
                 blockWords: Object.freeze([
                     ...configStringList(this.#options.config, 'promptBlockWords'),
                     ...configStringList(this.#options.config, 'blockWords')
                 ])
             });
+            noteMemoryActivity(sink, 'preference', item !== null ? 'recallHit' :
+                preferences === null ? 'recallEmpty' : 'recallDenied');
             return Object.freeze(item === null ? [] : [item]);
         }
         catch {
+            noteMemoryActivity(sink, 'preference', 'recallFailed');
             return Object.freeze([]);
         }
     }

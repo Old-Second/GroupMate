@@ -1,4 +1,4 @@
-import { noteMemoryActivity, type MemoryActivitySink, type MemoryOutcome } from './observability/memory-activity.js'
+import { noteMemoryActivity, recallOutcome, type MemoryActivitySink, type MemoryOutcome } from './observability/memory-activity.js'
 import { CULTURE_LABELS, CULTURE_TTL_DAYS, cultureKindV1, type CultureKindV1 } from '../agent/contracts/CultureRecord.js'
 import { validateCanonicalMemoryDependencies } from './CanonicalMemoryBoundary.js'
 import { createHash } from 'node:crypto'
@@ -74,6 +74,7 @@ const HELP = ['群记忆命令：',
   '群管理员可以保存和修改；普通成员可以查看。第三方个人信息不会写入群记忆。'].join('\n')
 const digest = (value: string): string => createHash('sha256').update(value).digest('hex')
 class GroupMemoryError extends Error {}
+class GroupMemoryDisabled extends GroupMemoryError {}
 const FEATURE_LABELS: Readonly<Record<GroupMemoryFeatureV1, string>> = Object.freeze({
   group_memory: '群记忆', group_culture: '群文化'
 })
@@ -113,11 +114,11 @@ export function createGroupMemoryV1 (options: GroupMemoryOptions) {
   // Recall and dependency checks require the group switch; management commands opt out of that check.
   const authorize = async (event: any, text: string, messageId: string, signal: AbortSignal,
     refreshCurrentRole = true, freshAuthority = false, requireEnabled = true) => {
-    if (!options.enabled() || event?.isGroup !== true) throw new GroupMemoryError('当前场景未启用群记忆。')
+    if (!options.enabled() || event?.isGroup !== true) throw new GroupMemoryDisabled('当前场景未启用群记忆。')
     const policy = groupPolicy(event)
     if (policy === null) throw new GroupMemoryError('无法核实当前群记忆开关状态，操作未执行。')
     if (requireEnabled && !policy.group_memory.enabled) {
-      throw new GroupMemoryError('当前群记忆已由管理员关闭；群管理员可发送“#群记忆 开启”恢复。')
+      throw new GroupMemoryDisabled('当前群记忆已由管理员关闭；群管理员可发送“#群记忆 开启”恢复。')
     }
     const accountId = String(event.self_id ?? event.bot?.uin ?? '')
     const now = options.now()
@@ -587,11 +588,13 @@ export function createGroupMemoryV1 (options: GroupMemoryOptions) {
   return Object.freeze({ commands,
     /** Live policy view for authority stamps; null when the policy store is unreadable. */
     policy: groupPolicy,
-    async recall (input: YunzaiPersonalMemoryRecallInputV1, callerSignal?: AbortSignal): Promise<MemoryRetrievalResultV2> {
+    async recall (input: YunzaiPersonalMemoryRecallInputV1, callerSignal?: AbortSignal,
+      observe?: MemoryActivitySink): Promise<MemoryRetrievalResultV2> {
       const controller = new AbortController()
       const onAbort = (): void => controller.abort(callerSignal?.reason)
       callerSignal?.addEventListener('abort', onAbort, { once: true })
       if (callerSignal?.aborted) onAbort()
+      let outcome: MemoryOutcome = 'recallFailed'
       const requestedAt = options.now()
       const timeoutMs = input.freshAuthority === true ? 2_000 : options.recallTimeoutMs()
       const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -621,12 +624,19 @@ export function createGroupMemoryV1 (options: GroupMemoryOptions) {
           return { schemaVersion: 2, status: 'completed', mode: 'none', candidates: [], index: { lexical: 'disabled', vector: 'disabled', watermark: null } }
         }
         const result = await retrieveMemoryV2(options.retriever, request, { signal: controller.signal })
-        if (result.status !== 'completed') return result
+        if (result.status !== 'completed') {
+          outcome = recallOutcome(result)
+          return result
+        }
         const allowCulture = cultureEnabled(input.event)
-        return { ...result, candidates: result.candidates.filter(c => groupRecordAllowed(c, allowCulture)) }
-      } catch {
+        const filtered = { ...result, candidates: result.candidates.filter(c => groupRecordAllowed(c, allowCulture)) }
+        outcome = result.candidates.length > 0 && !filtered.candidates.length ? 'recallDenied' : recallOutcome(filtered)
+        return filtered
+      } catch (error) {
+        if (error instanceof GroupMemoryDisabled) outcome = 'recallOff'
         return { schemaVersion: 2, status: 'unavailable', reason: 'policy_unavailable' }
       } finally {
+        noteMemoryActivity(observe, 'group', outcome)
         clearTimeout(timer)
         callerSignal?.removeEventListener('abort', onAbort)
       }

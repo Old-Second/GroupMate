@@ -858,6 +858,7 @@ export function createProductionYunzaiAgent (
   }
   const bridge = createYunzaiAgentServiceBridge(Object.freeze({
     ...options.bridge,
+    memoryActivity: observability.metrics.memory,
     groupActivities,
     botPicker: options.botPicker,
     presentationRuntime: Object.freeze({

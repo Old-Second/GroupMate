@@ -1,3 +1,4 @@
+import type { MemoryRetrievalResultV2 } from '../../agent/memory/memory-retrieval.js'
 import { types as utilTypes } from 'node:util'
 
 const paths = Object.freeze({ personal: '个人记忆', group: '群候选', preference: '对话偏好' })
@@ -36,10 +37,23 @@ export function noteMemoryActivity (
 export class MemoryActivity {
   readonly #counts = new Uint32Array(pathKeys.length * outcomeKeys.length)
   #enabled = false
+  #window = 0
 
   setEnabled (enabled: boolean): void {
     this.#enabled = enabled
-    if (!enabled) this.#counts.fill(0)
+    if (!enabled) {
+      this.#window++
+      this.#counts.fill(0)
+    }
+  }
+
+  /** In-flight reads and provider attempts cannot repopulate a new window after off/on. */
+  capture (): MemoryActivitySink | undefined {
+    if (!this.#enabled) return undefined
+    const window = this.#window
+    return (path, outcome) => {
+      if (window === this.#window) this.record(path, outcome)
+    }
   }
 
   readonly record: MemoryActivitySink = (path, outcome) => {
@@ -73,4 +87,13 @@ export function memoryActivityLines (activity?: MemoryActivity): readonly string
     })
     return ['记忆分阶段计数（各阶段分别统计）', ...rows]
   } catch { return [] }
+}
+
+export function recallOutcome (result: MemoryRetrievalResultV2): MemoryOutcome {
+  if (result.status === 'completed') return result.candidates.length > 0 ? 'recallHit' : 'recallEmpty'
+  if (result.status === 'denied') return 'recallDenied'
+  if (result.reason === 'disabled' || result.reason === 'not_opted_in' || result.reason === 'not_in_canary') {
+    return 'recallOff'
+  }
+  return 'recallFailed'
 }

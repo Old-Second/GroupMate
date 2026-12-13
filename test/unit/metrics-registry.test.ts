@@ -953,3 +953,16 @@ test('a throwing or asynchronously rejected memory observer cannot fail a caller
   noteMemoryActivity(async () => { throw new Error('ignored') }, 'group', 'saved')
   await new Promise(resolve => setImmediate(resolve))
 })
+
+test('a lookup begun before off cannot add a late observation to a new window', () => {
+  const memory = new MemoryActivity()
+  assert.equal(memory.capture(), undefined)
+  memory.setEnabled(true)
+  const old = memory.capture()!
+  memory.setEnabled(false)
+  memory.setEnabled(true)
+  old('group', 'recallHit')
+  assert.equal(memory.count('group', 'recallHit'), 0)
+  memory.capture()!('group', 'recallHit')
+  assert.equal(memory.count('group', 'recallHit'), 1)
+})
