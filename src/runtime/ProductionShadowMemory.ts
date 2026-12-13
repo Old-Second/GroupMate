@@ -1,3 +1,4 @@
+import { awaitMemoryOperation } from '../agent/memory/await-memory-operation.js'
 import { noteMemoryActivity, type MemoryActivitySink, type MemoryOutcome } from './observability/memory-activity.js'
 import { createHash } from 'node:crypto'
 import { isManualMemoryEnrollmentPolicy } from './ManualMemoryEnrollment.js'
@@ -49,17 +50,6 @@ interface ShadowOptions {
   readonly onDerivedIndexFailure?: (operation: string) => void
 }
 
-async function abortable<T> (pending: Promise<T>, signal: AbortSignal): Promise<T> {
-  let onAbort: () => void = () => undefined
-  const aborted = new Promise<never>((_resolve, reject) => {
-    onAbort = () => reject(new DOMException('aborted', 'AbortError'))
-    if (signal.aborted) onAbort()
-    else signal.addEventListener('abort', onAbort, { once: true })
-  })
-  try { return await Promise.race([pending, aborted]) }
-  finally { signal.removeEventListener('abort', onAbort) }
-}
-
 function aborted (signal?: AbortSignal): boolean { return signal?.aborted === true }
 
 /** Event driven single worker; automatic defaults remain subordinate to a durable personal opt-out. */
@@ -91,15 +81,18 @@ export function createProductionShadowMemoryV1 (options: ShadowOptions) {
     if (job.source.scene.kind === 'group') {
       // Durable jobs cannot turn the original event into a fresh membership proof.
       // Refresh both subject and bot lifecycle through the trusted host on each authorization.
-      const bot = await options.bot?.(job.namespace.accountId) as { sendApi?: (action: string, input: unknown) => Promise<unknown> } | undefined
-      if (typeof bot?.sendApi !== 'function' || signal === undefined) return null
-      const raw = await abortable(bot.sendApi('get_group_member_info', {
-        group_id: job.source.scene.groupId, user_id: job.subject.userId, no_cache: true
-      }), signal) as Record<string, any> | null
+      if (signal === undefined) return null
+      const { groupId } = job.source.scene
+      const bot = await awaitMemoryOperation(signal, () => Promise.resolve(options.bot?.(job.namespace.accountId))) as
+        { sendApi?: (action: string, input: unknown) => Promise<unknown> } | undefined
+      if (typeof bot?.sendApi !== 'function') return null
+      const raw = await awaitMemoryOperation(signal, () => bot.sendApi!('get_group_member_info', {
+        group_id: groupId, user_id: job.subject.userId, no_cache: true
+      })) as Record<string, any> | null
       const member = raw?.data ?? raw
       if (signal.aborted || String(member?.user_id) !== job.subject.userId) return null
-      const snapshot = await abortable(participants.resolve({
-        event: { isGroup: true, group_id: job.source.scene.groupId, user_id: job.subject.userId,
+      const snapshot = await awaitMemoryOperation(signal, () => participants.resolve({
+        event: { isGroup: true, group_id: groupId, user_id: job.subject.userId,
           self_id: job.namespace.accountId, sender: member, bot },
         accountId: job.namespace.accountId, observedAt: options.now(),
         messageEvidence: { schemaVersion: 1, prompt: job.source.normalizedText,
@@ -107,7 +100,7 @@ export function createProductionShadowMemoryV1 (options: ShadowOptions) {
           speakerText: job.source.normalizedText, imageUrls: [],
           currentMessageId: job.source.messageId, quotedMessageId: null, hasReply: false,
           replyResolved: true, currentSegmentCount: 1, replySegmentCount: 0, ocrTexts: [] }
-      }, signal), signal)
+      }, signal))
       if (snapshot?.scene.kind !== 'group' ||
         snapshot.scene.groupLifecycleId !== job.source.scene.groupLifecycleId) return null
     }
@@ -280,8 +273,9 @@ export function createProductionShadowMemoryV1 (options: ShadowOptions) {
     try {
       const instant = options.now()
       const accountId = input.prepared.route.sessionAddress.botId
-      const snapshot = await abortable(participants.resolve({ event: input.event, messageEvidence: evidence,
-        accountId, observedAt: instant }, controller.signal), controller.signal)
+      const snapshot = await awaitMemoryOperation(controller.signal, () => participants.resolve({
+        event: input.event, messageEvidence: evidence, accountId, observedAt: instant
+      }, controller.signal))
       if (snapshot === null || closed || controller.signal.aborted) { report(stage, 'rejected'); return }
       stage = 'scope'
       const address = input.prepared.route.sessionAddress.scope
@@ -353,7 +347,7 @@ export function createProductionShadowMemoryV1 (options: ShadowOptions) {
           enrollment.policy.candidateMode === 'policy_approved' ? 'automatic' : 'shadow', priority: 'asserted',
         enqueuedAt: instant, assistantReply: reply })
       stage = 'authorization'
-      if (await abortable(authorize(job, controller.signal), controller.signal) === null) {
+      if (await awaitMemoryOperation(controller.signal, () => authorize(job, controller.signal)) === null) {
         report(stage, 'rejected', enrollment.policy.state !== 'opted_in' ||
           enrollment.policy.candidateMode === 'off' ? 'disabled' : 'policyChanged')
         return

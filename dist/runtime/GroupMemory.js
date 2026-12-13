@@ -12,7 +12,7 @@ import { memoryNamespaceRefV1, parseMemoryNamespaceV1 } from '../agent/memory/me
 import { MEMORY_RESOURCE_LIMITS } from '../agent/memory/memory-resource-limits.js';
 import { parseMemoryRetrievalRequestV2, retrieveMemoryV2 } from '../agent/memory/memory-retrieval.js';
 import { createYunzaiSceneParticipantDirectoryV1 } from './yunzai-scene-participant-directory.js';
-import { awaitMemoryOperation } from './await-memory-operation.js';
+import { awaitMemoryOperation } from '../agent/memory/await-memory-operation.js';
 import { createGroupReviewGuard } from './group-memory-review.js';
 import { GROUP_MEMORY_CANDIDATE_PAGE_V1, GROUP_MEMORY_IMPLICIT_APPROVAL_HOURS_V1, groupMemoryCandidateLineV1, issueGroupMemoryPolicyApprovalCapabilityV1, listGroupMemoryCandidateRowsV1, matchesGroupCandidate, selectGroupMemoryCandidates } from './group-memory-candidates.js';
 const ADMIN_ACTIONS = [
@@ -80,11 +80,11 @@ export function createGroupMemoryV1(options) {
         }
         const accountId = String(event.self_id ?? event.bot?.uin ?? '');
         const now = options.now();
-        const snapshot = await awaitMemoryOperation(participants.resolve({ event, accountId, observedAt: now,
+        const snapshot = await awaitMemoryOperation(signal, () => participants.resolve({ event, accountId, observedAt: now,
             refreshCurrentRole, freshAuthority,
             messageEvidence: { schemaVersion: 1, prompt: text, currentRequestText: text, speakerText: text, imageUrls: [], currentMessageId: messageId,
                 quotedMessageId: null, hasReply: false, replyResolved: true,
-                currentSegmentCount: 1, replySegmentCount: 0, ocrTexts: [] } }, signal), signal);
+                currentSegmentCount: 1, replySegmentCount: 0, ocrTexts: [] } }, signal));
         if (signal.aborted || snapshot?.scene.kind !== 'group' ||
             (refreshCurrentRole && snapshot.current.identity.roleStatus !== 'verified'))
             throw new GroupMemoryError('无法核实当前群生命周期或成员权限，群记忆操作未执行。');

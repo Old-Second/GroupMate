@@ -8,7 +8,7 @@ import { createMemoryLifecycleCommandV1 } from '../agent/memory/memory-lifecycle
 import { MEMORY_PROPOSAL_DEADLINE_DAYS_V2, parseMemoryProposalV2 } from '../agent/memory/memory-lifecycle-domain.js';
 import { memoryNamespaceRefV1, parseMemoryNamespaceV1 } from '../agent/memory/memory-namespace.js';
 import { calculateModelCost } from '../agent/model/model-cost.js';
-import { awaitMemoryOperation } from './await-memory-operation.js';
+import { awaitMemoryOperation } from '../agent/memory/await-memory-operation.js';
 import { groupLearningGeneration } from './config-persistence.js';
 import { confirmedGroupNotice, GroupNoticeWindow, prepareGroupNotice } from './group-memory-notice.js';
 import { admittedGroupText } from './group-memory-admission.js';
@@ -230,11 +230,11 @@ export function createGroupMemoryLearningV1(options) {
         catch { /* observation runs on the host message path: a failure drops this message, never the reply */ }
     };
     const resolveScene = async (batch, signal) => {
-        const bot = await options.bot(batch.accountId);
+        const bot = await awaitMemoryOperation(signal, () => Promise.resolve(options.bot(batch.accountId)));
         if (bot === undefined || bot === null || signal.aborted)
             return null;
         const now = options.now();
-        const snapshot = await participants.resolve({
+        const snapshot = await awaitMemoryOperation(signal, () => participants.resolve({
             event: { isGroup: true, group_id: batch.groupId, user_id: batch.accountId, self_id: batch.accountId,
                 sender: { user_id: batch.accountId }, bot },
             accountId: batch.accountId, observedAt: now,
@@ -242,8 +242,8 @@ export function createGroupMemoryLearningV1(options) {
                 imageUrls: [], currentMessageId: null,
                 quotedMessageId: null, hasReply: false, replyResolved: true,
                 currentSegmentCount: 1, replySegmentCount: 0, ocrTexts: [] }
-        }, signal);
-        if (snapshot?.scene.kind !== 'group' || snapshot.scene.groupId !== batch.groupId)
+        }, signal));
+        if (signal.aborted || snapshot?.scene.kind !== 'group' || snapshot.scene.groupId !== batch.groupId)
             return null;
         const namespace = parseMemoryNamespaceV1({ schemaVersion: 1, botInstanceId: options.botInstanceId,
             adapter: 'qq', accountId: batch.accountId, scope: { kind: 'group', groupId: batch.groupId,
@@ -283,7 +283,7 @@ export function createGroupMemoryLearningV1(options) {
         });
         const startedAt = new Date();
         const outputBudget = limits.maxOutputTokens;
-        const turn = await options.model.adapter.complete({
+        const turn = await awaitMemoryOperation(signal, () => options.model.adapter.complete({
             model,
             messages: [
                 { role: 'system', content: INSTRUCTION },
@@ -291,7 +291,7 @@ export function createGroupMemoryLearningV1(options) {
             ],
             tools: [], toolMode: 'disabled', streaming: false,
             maxOutputTokens: outputBudget, reasoning: { enabled: false }
-        }, signal);
+        }, signal));
         try {
             const start = options.model.resolveModelPrice?.(model, startedAt);
             const end = options.model.resolveModelPrice?.(model, new Date());
@@ -393,7 +393,7 @@ export function createGroupMemoryLearningV1(options) {
         if (notify === undefined)
             return;
         try {
-            const bot = await awaitMemoryOperation(Promise.resolve(options.bot(group.accountId)), signal);
+            const bot = await awaitMemoryOperation(signal, () => Promise.resolve(options.bot(group.accountId)));
             const policy = readPolicy(group.accountId, group.groupId);
             if (!bot || !enabled() || signal.aborted || !policy?.group_memory.enabled) {
                 report({ stage: 'notice', outcome: 'failed' });
@@ -403,7 +403,7 @@ export function createGroupMemoryLearningV1(options) {
             const prepared = prepareGroupNotice(rows, policy.group_culture.enabled, consentPolicyGeneration(policy), implicitApprovalOpen() ? Math.round(limits.implicitApprovalWindowMs / 3_600_000) : null, limits.pendingAutoCandidatesPerGroup);
             if (!prepared)
                 return;
-            const result = await awaitMemoryOperation(notify(bot, group.groupId, prepared.text), signal);
+            const result = await awaitMemoryOperation(signal, () => notify(bot, group.groupId, prepared.text));
             const current = readPolicy(group.accountId, group.groupId);
             if (!confirmedGroupNotice(result) || !enabled() || signal.aborted || !current?.group_memory.enabled ||
                 current.group_memory.generation !== policy.group_memory.generation ||

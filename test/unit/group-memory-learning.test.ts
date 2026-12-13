@@ -458,6 +458,8 @@ async function harness (t: TestContext, options: {
   readonly implicitApproval?: () => boolean
   readonly notify?: () => unknown
   readonly timeout?: number
+  readonly beforeBot?: () => Promise<void>
+  readonly beforeExtraction?: () => Promise<void>
   readonly rebuildLexical?: () => Promise<number>
 } = {}) {
   const { createGroupMemoryLearningV1 } = await import('../../src/runtime/GroupMemoryLearning.js')
@@ -481,7 +483,7 @@ async function harness (t: TestContext, options: {
   const bot = { sendApi: async (_method: string, input: any) => ({ user_id: input.user_id, role: 'member', join_time: 1700000000 }) }
   let batch = 0
   const start = () => createGroupMemoryLearningV1({ botInstanceId: 'groupmate-production', database: canonical.database,
-    policy, lifecycle, bot: () => bot, enabled: () => true, now,
+    policy, lifecycle, bot: () => options.beforeBot ? options.beforeBot().then(() => bot) : bot, enabled: () => true, now,
     implicitApprovalEnabled: options.implicitApproval ?? (() => true),
     ...(options.rebuildLexical === undefined ? {} : { rebuildLexical: options.rebuildLexical }),
     onDerivedIndexFailure: operation => derivedFailures.push(operation),
@@ -494,6 +496,7 @@ async function harness (t: TestContext, options: {
     limits: { groupCooldownMs: 1_000, groupDailyExtractions: 10, extractionTimeoutMs: options.timeout ?? 30_000 },
     model: { model: () => 'test-model', adapter: { complete: async () => {
       batch += 1
+      await options.beforeExtraction?.()
       return turn(JSON.stringify({ candidates: options.candidates?.() ??
         [{ category: '规则', text: `本群禁止刷屏第${batch}条`, evidence: ['m1', 'm2'], confidence: 0.9 }] }))
     } } } })
@@ -1005,3 +1008,30 @@ test('a retried delete-all command cannot delete a fact created after the first 
   await f.send(command, ADMIN, 'delete-1')
   assert.match(await f.send('#群记忆 列表'), /本群禁止发广告/u)
 })
+
+for (const wait of ['beforeBot', 'beforeExtraction'] as const) {
+  test(`a stalled ${wait} cannot pin the group worker after discard or timeout`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    for (const cancel of ['discard', 'timeout']) {
+      let started!: () => void, release!: () => void
+      const ready = new Promise<void>(resolve => { started = resolve })
+      const pending = new Promise<void>(resolve => { release = resolve })
+      const f = await harness(t, {
+        timeout: 3_000,
+        candidates: factSequence(firstFact),
+        [wait]: async () => { started(); await pending }
+      })
+      const processing = proposeFact(f, firstFact)
+      await ready
+      if (cancel === 'discard') f.learner.discard(BOT, GROUP)
+      else t.mock.timers.tick(3_000)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      const stillRunning = f.learner.inspect().running
+      release()
+      await processing
+      await new Promise<void>(resolve => setImmediate(resolve))
+      assert.equal(stillRunning, false, cancel)
+      assert.deepEqual([f.rows().length, f.notices.length, f.heads().length], [0, 0, 0])
+    }
+  })
+}
