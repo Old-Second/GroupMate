@@ -136,11 +136,12 @@ function itemId(item) {
 function summaryLineFor(item) {
     const role = item.kind === 'message'
         ? item.message.role
-        : 'assistant';
+        : 'tool';
     const at = item.kind === 'message' ? item.message.createdAt : item.createdAt;
     const text = item.kind === 'message'
         ? agentMessageText(item.message)
         : item.messages
+            .filter(message => message.role === 'tool')
             .map(message => message.content ?? '')
             .filter(value => value.length > 0)
             .join('\n') || '[工具调用记录]';

@@ -2427,3 +2427,32 @@ test('real session codec accepts own append and conditional save never restores 
     }
   }
 })
+
+test('the summary and its acknowledgement are replayed together under item or token pressure', async () => {
+  const summary = createSessionHistorySummary(undefined, seededSession(4).state.messages, createdAt)
+  const history = { ...seededSession(0),
+    state: parseAgentSessionState({ schemaVersion: 3, messages: [], historySummary: summary }) }
+  for (const pressure of ['items', 'tokens', 'none']) {
+    const draft = request(`summary-pair-${pressure}`, '继续聊')
+    let replayed: readonly (string | null)[] = []
+    const service = new AgentService({
+      sessions: { ...contractSessions(), get: async () => history },
+      runStore: new InMemoryRunStore(),
+      admission: { acquire: async () => noOpLease(), recover: async () => noOpLease() },
+      contextEngine: contractContextEngine(), progressPresenter: new RunProgressPresenter(),
+      createEngine: () => contractEngine({ start: async input => {
+        const { messages } = await input.runtime.prepareContext(new AbortController().signal)
+        replayed = messages.map(item => item.content)
+        return completedResult(input.runId, input.runRef, { kind: 'reply_text', text: '本轮答复' })
+      } }),
+      createRuntime: async () => contractRuntime(),
+      now: () => new Date(createdAt)
+    })
+    const outcome = await service.handle({ ...draft, contextBudget: { ...draft.contextBudget,
+      maxItems: pressure === 'items' ? 3 : 64,
+      modelContextTokens: pressure === 'tokens' ? 256 + 512 + 128 + 3 : 8_192 } })
+    assert.equal(outcome.kind, 'completed', pressure)
+    assert.equal(replayed.some(text => text?.startsWith('历史摘要')), pressure === 'none', `${pressure}: digest`)
+    assert.equal(replayed.includes('已确认摘要。'), pressure === 'none', `${pressure}: acknowledgement`)
+  }
+})

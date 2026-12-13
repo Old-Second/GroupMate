@@ -744,6 +744,8 @@ function historySummaryItems (
     return Object.freeze({
       id: `session:${id}`,
       source: 'session_history' as const,
+      // A standalone acknowledgement can look like a reply to an unrelated turn.
+      atomicGroupId: 'session:history-summary',
       message: Object.freeze({
         id,
         role: entry.role,
@@ -785,7 +787,9 @@ function atomicGroups (items: readonly ContextItem[]): readonly (readonly Contex
   const groups: Array<readonly ContextItem[]> = []
   const positions = new Map<string, number>()
   for (const item of items) {
-    const key = item.protocolSpanId ?? item.atomicGroupId ?? `item:${item.id}`
+    const key = item.protocolSpanId !== undefined
+      ? `protocol:${item.protocolSpanId}`
+      : item.atomicGroupId !== undefined ? `group:${item.atomicGroupId}` : `item:${item.id}`
     const position = positions.get(key)
     if (position === undefined) {
       positions.set(key, groups.length)

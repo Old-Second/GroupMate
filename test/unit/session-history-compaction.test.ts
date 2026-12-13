@@ -276,3 +276,37 @@ test('the summary character limit follows the configured policy', () => {
   )
   assert.ok(chars <= 600)
 })
+
+test('a large final reply keeps its prompting user and the complete tool exchange together', () => {
+  const prompt = message(2, '更正，甲不参加，乙参加。')
+  const protocol: CanonicalConversationItem = {
+    kind: 'provider_protocol_span', id: 'last-call', profileId: 'standard', profileVersion: 1,
+    createdAt: CREATED_AT,
+    messages: [
+      { role: 'assistant', content: null, toolCalls: [{ callId: 'lookup', name: 'search', arguments: {} }] },
+      { role: 'tool', toolCallId: 'lookup', content: 'result' }
+    ]
+  }
+  const turn = [prompt, protocol, message(3, '明细'.repeat(4_000))]
+  const folded = compactSessionHistory([...items(2), ...turn], { budget: budget(5_000), updatedAt: UPDATED_AT })
+  assert.equal(folded.summary?.coveredItems, 2)
+  assert.deepEqual(folded.items, turn)
+  const only = compactSessionHistory(turn, { budget: budget(5_000), updatedAt: UPDATED_AT })
+  assert.equal(only.compacted, false)
+  assert.deepEqual(only.items, turn)
+})
+
+test('folding a protocol does not attribute external results to the assistant', () => {
+  const summary = createSessionHistorySummary(undefined, [{
+    kind: 'provider_protocol_span', id: 'lookup', profileId: 'standard', profileVersion: 1,
+    createdAt: CREATED_AT,
+    messages: [
+      { role: 'assistant', content: '我来查询。', toolCalls: [{ callId: 'lookup', name: 'search', arguments: {} }] },
+      { role: 'tool', toolCallId: 'lookup', content: '外部材料' }
+    ]
+  }], UPDATED_AT)
+  assert.equal(summary.coveredItems, 1)
+  assert.equal(summary.lines[0]?.role, 'tool')
+  assert.equal(summary.lines[0]?.text, '外部材料')
+  assert.doesNotMatch(historySummaryMessages(summary)[0]!.text, /助手[^\n]*外部材料/)
+})

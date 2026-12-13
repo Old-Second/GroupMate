@@ -161,11 +161,12 @@ function itemId (item: CanonicalConversationItem): string {
 function summaryLineFor (item: CanonicalConversationItem): SessionHistorySummaryLine {
   const role = item.kind === 'message'
     ? item.message.role
-    : 'assistant' as const
+    : 'tool' as const
   const at = item.kind === 'message' ? item.message.createdAt : item.createdAt
   const text = item.kind === 'message'
     ? agentMessageText(item.message)
     : item.messages
+        .filter(message => message.role === 'tool')
         .map(message => message.content ?? '')
         .filter(value => value.length > 0)
         .join('\n') || '[工具调用记录]'

@@ -231,10 +231,17 @@ export function compactSessionHistory (
 
   // Boundary repair: the replayed tail must not open with a reply whose
   // prompting message fell outside the window.
-  for (let index = cut; index < items.length; index += 1) {
-    if (isUserMessage(items[index])) {
-      cut = index
-      break
+  const nextPrompt = items.findIndex((item, index) => index >= cut && isUserMessage(item))
+  if (nextPrompt >= 0) {
+    cut = nextPrompt
+  } else {
+    // A single large reply can consume the entire target. Keep the complete
+    // newest turn in storage. The planner still bounds each outgoing request.
+    for (let index = cut - 1; index >= 0; index -= 1) {
+      if (isUserMessage(items[index])) {
+        cut = index
+        break
+      }
     }
   }
   if (cut <= 0) return unchanged(items, options.summary)
