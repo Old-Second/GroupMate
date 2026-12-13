@@ -10,7 +10,7 @@ import {
 } from '../../src/agent/session/redis-agent-session-store.js'
 import { legacySessionCodec } from '../../src/agent/session/legacy-session-codec.js'
 import type { SessionRecord } from '../../src/agent/session/session-record.js'
-import type { AgentSessionState } from '../../src/agent/session/agent-session-state.js'
+import { MAX_AGENT_SESSION_BYTES, type AgentSessionState } from '../../src/agent/session/agent-session-state.js'
 import { FakeRedis } from '../helpers/fake-redis.js'
 
 const timestamp = '2026-07-14T01:00:00.000Z'
@@ -134,4 +134,41 @@ test('projection failure writes a fresh v2 session and emits only fixed metadata
   assert.notEqual(await redis.get(agentSessionKey(address)), null)
   assert.match(agentSessionKey(address), new RegExp(`^${AGENT_SESSION_NAMESPACE}`))
   assert.doesNotMatch(JSON.stringify(events), /do-not-log|actor-1|group-1|bot-1/)
+})
+
+test('a session lasts until the explicitly selected expiry and a default save does not impose one', async () => {
+  let now = Date.parse(timestamp)
+  const redis = new FakeRedis(() => now)
+  const key = agentSessionKey(address)
+  const store = new RedisAgentSessionStore({ redis })
+  await store.save(v2Record())
+  assert.equal(await redis.ttl(key), -1)
+  now += 365 * 24 * 60 * 60 * 1_000
+  assert.deepEqual(await new RedisAgentSessionStore({ redis }).get(address), v2Record())
+  await store.save(v2Record(), { ttlSeconds: 10 })
+  assert.equal(await redis.ttl(key), 10)
+  now += 9_999
+  assert.ok(await store.get(address))
+  now += 1
+  assert.equal(await store.get(address), null)
+  assert.equal(await redis.ttl(key), -2)
+})
+
+test('the serialized session byte limit includes its envelope and rejected saves preserve the previous TTL', async () => {
+  const redis = new FakeRedis(() => Date.parse(timestamp))
+  const store = new RedisAgentSessionStore({ redis })
+  const key = agentSessionKey(address)
+  const overhead = Buffer.byteLength(agentSessionCodec.encode(v2Record('x'))) - 1
+  const at = (delta: number) => v2Record('x'.repeat(MAX_AGENT_SESSION_BYTES - overhead + delta))
+  for (const delta of [-1, 0]) {
+    await store.save(at(delta), { ttlSeconds: 90 })
+    const raw = await redis.get(key)
+    assert.ok(raw)
+    assert.equal(Buffer.byteLength(raw), MAX_AGENT_SESSION_BYTES + delta)
+  }
+  const preserved = await redis.get(key)
+  await assert.rejects(store.save(at(1)), { code: 'storage_invalid_data', stage: 'agent.session.save' })
+  assert.equal((await redis.get(key)) === preserved, true)
+  assert.equal(await redis.ttl(key), 90)
+  assert.equal((await store.get(address))?.sessionId, 'session-v2')
 })
