@@ -1,3 +1,4 @@
+import { awaitMemoryOperation } from './await-memory-operation.js';
 import { createHash } from 'node:crypto';
 import { types as utilTypes } from 'node:util';
 import { deriveMemoryCandidateProvenanceV1, memoryCandidateHashV1, memoryCandidateProvenanceHashV1, memoryCandidateValueRejectionReasonV1, parseMemoryExtractionJobV1, parseMemoryExtractorResultV1 } from './memory-candidate-pipeline.js';
@@ -347,7 +348,7 @@ export function createMemoryCandidateWorkerV1(optionsValue, observe) {
                     note(event);
                 failure = undefined;
             };
-            const policy = parsePolicyDecision(await options.policy.decide(job, boundedSignal));
+            const policy = parsePolicyDecision(await awaitMemoryOperation(boundedSignal, () => options.policy.decide(job, boundedSignal)));
             const now = readNow(options.now);
             if (policy.status === 'disabled') {
                 done('policyChanged');
@@ -363,7 +364,7 @@ export function createMemoryCandidateWorkerV1(optionsValue, observe) {
                 return;
             }
             failure = 'extractionFailed';
-            const extracted = parseMemoryExtractorResultV1(await options.extractor.extract(job, boundedSignal), job);
+            const extracted = parseMemoryExtractorResultV1(await awaitMemoryOperation(boundedSignal, () => options.extractor.extract(job, boundedSignal)), job);
             done(extracted.status === 'no_op' ? 'noFact' : 'extracted');
             if (extracted.status === 'no_op') {
                 await recordAudit({
@@ -378,6 +379,8 @@ export function createMemoryCandidateWorkerV1(optionsValue, observe) {
                 return;
             }
             for (const candidate of extracted.candidates) {
+                if (boundedSignal.aborted)
+                    throw new CandidateAbortErrorV1();
                 failure = 'notSaved';
                 const valueRejection = memoryCandidateValueRejectionReasonV1(job, candidate);
                 if (valueRejection !== null) {
@@ -394,7 +397,7 @@ export function createMemoryCandidateWorkerV1(optionsValue, observe) {
                     continue;
                 }
                 const provenance = deriveMemoryCandidateProvenanceV1(job, candidate);
-                const classification = parseClassification(await options.classifier.classify(Object.freeze({ job, candidate, provenance }), boundedSignal));
+                const classification = parseClassification(await awaitMemoryOperation(boundedSignal, () => options.classifier.classify(Object.freeze({ job, candidate, provenance }), boundedSignal)));
                 if (classification.status === 'duplicate') {
                     done('unchanged');
                     await recordAudit({
@@ -422,6 +425,8 @@ export function createMemoryCandidateWorkerV1(optionsValue, observe) {
                     approvalMode,
                     submittedAt: readNow(options.now)
                 });
+                if (boundedSignal.aborted)
+                    throw new CandidateAbortErrorV1();
                 const result = parseSubmissionResult(await options.sink.submit(submission, boundedSignal));
                 if (result.status === 'aborted')
                     throw new CandidateAbortErrorV1();
@@ -459,7 +464,9 @@ export function createMemoryCandidateWorkerV1(optionsValue, observe) {
                 });
             }
         }, signal).catch((error) => {
-            if (failure !== undefined)
+            if (isAborted(signal))
+                note('cancelled');
+            else if (failure !== undefined)
                 note(failure);
             throw error;
         });

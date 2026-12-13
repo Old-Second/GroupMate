@@ -5,7 +5,7 @@ const outcomes = Object.freeze({
   disabled: '未开启', identity: '身份不明', undelivered: '未投递', ineligible: '不符合条件',
   buffered: '等待成批', limited: '频限', queued: '已入队', duplicateJob: '重复任务',
   queueRejected: '队列拒绝', admissionFailed: '准入异常',
-  policyChanged: '授权失效', paused: '资源暂停', extracted: '有候选', noFact: '无持久事实',
+  policyChanged: '授权失效', cancelled: '取消', paused: '资源暂停', extracted: '有候选', noFact: '无持久事实',
   extractionFailed: '抽取失败', retried: '安排重试', exhausted: '重试耗尽',
   pending: '待审核', saved: '已保存', cleared: '清除', unchanged: '重复',
   notSaved: '未保存', indexReady: '索引成功', indexFailed: '索引失败',

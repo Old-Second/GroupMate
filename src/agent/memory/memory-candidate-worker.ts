@@ -1,3 +1,4 @@
+import { awaitMemoryOperation } from './await-memory-operation.js'
 import { createHash } from 'node:crypto'
 import { types as utilTypes } from 'node:util'
 import type { MemoryConflictV1 } from './memory-domain.js'
@@ -433,7 +434,7 @@ function retryAt (now: string, attemptCount: number): string {
 
 /** Fixed progress signals only. No jobs, candidate values, identities or model errors. */
 export type MemoryCandidateProgress =
-  | 'policyChanged' | 'admissionFailed' | 'paused' | 'noFact' | 'extracted' | 'extractionFailed'
+  | 'policyChanged' | 'cancelled' | 'admissionFailed' | 'paused' | 'noFact' | 'extracted' | 'extractionFailed'
   | 'retried' | 'exhausted' | 'unchanged' | 'saved' | 'pending' | 'notSaved'
 
 export function createMemoryCandidateWorkerV1 (
@@ -497,7 +498,8 @@ export function createMemoryCandidateWorkerV1 (
         if (!boundedSignal.aborted) note(event)
         failure = undefined
       }
-      const policy = parsePolicyDecision(await options.policy.decide(job, boundedSignal))
+      const policy = parsePolicyDecision(await awaitMemoryOperation(boundedSignal, () =>
+        options.policy.decide(job, boundedSignal)))
       const now = readNow(options.now)
       if (policy.status === 'disabled') {
         done('policyChanged')
@@ -514,7 +516,7 @@ export function createMemoryCandidateWorkerV1 (
       }
       failure = 'extractionFailed'
       const extracted = parseMemoryExtractorResultV1(
-        await options.extractor.extract(job, boundedSignal),
+        await awaitMemoryOperation(boundedSignal, () => options.extractor.extract(job, boundedSignal)),
         job
       )
       done(extracted.status === 'no_op' ? 'noFact' : 'extracted')
@@ -531,6 +533,7 @@ export function createMemoryCandidateWorkerV1 (
         return
       }
       for (const candidate of extracted.candidates) {
+        if (boundedSignal.aborted) throw new CandidateAbortErrorV1()
         failure = 'notSaved'
         const valueRejection = memoryCandidateValueRejectionReasonV1(job, candidate)
         if (valueRejection !== null) {
@@ -547,10 +550,8 @@ export function createMemoryCandidateWorkerV1 (
           continue
         }
         const provenance = deriveMemoryCandidateProvenanceV1(job, candidate)
-        const classification = parseClassification(await options.classifier.classify(
-          Object.freeze({ job, candidate, provenance }),
-          boundedSignal
-        ))
+        const classification = parseClassification(await awaitMemoryOperation(boundedSignal, () =>
+          options.classifier.classify(Object.freeze({ job, candidate, provenance }), boundedSignal)))
         if (classification.status === 'duplicate') {
           done('unchanged')
           await recordAudit({
@@ -578,6 +579,7 @@ export function createMemoryCandidateWorkerV1 (
           approvalMode,
           submittedAt: readNow(options.now)
         })
+        if (boundedSignal.aborted) throw new CandidateAbortErrorV1()
         const result = parseSubmissionResult(await options.sink.submit(submission, boundedSignal))
         if (result.status === 'aborted') throw new CandidateAbortErrorV1()
         if (result.status === 'capacity' || result.status === 'unavailable') {
@@ -616,7 +618,8 @@ export function createMemoryCandidateWorkerV1 (
         })
       }
     }, signal).catch((error: unknown) => {
-      if (failure !== undefined) note(failure)
+      if (isAborted(signal)) note('cancelled')
+      else if (failure !== undefined) note(failure)
       throw error
     })
   }

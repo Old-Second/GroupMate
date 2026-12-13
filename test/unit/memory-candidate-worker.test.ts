@@ -437,3 +437,56 @@ test('observer failures do not change durable candidate approval or acknowledgem
     assert.deepEqual(progress, ['extracted', 'pending'])
   } finally { current.database.close() }
 })
+
+for (const boundary of ['policy', 'extractor', 'classifier'] as const) {
+  test(`aborting a pending ${boundary} stops new calls and ignores late results`, async () => {
+    const currentJob = job({ tag: 'cancel-' + boundary })
+    const controller = new AbortController()
+    let release!: () => void
+    const waiting = new Promise<void>(resolve => { release = resolve })
+    const events: string[] = []
+    const current = fixture({
+      currentJob,
+      observer: value => { events.push(value) },
+      ...(boundary === 'policy'
+        ? { policy: waiting.then(() => ({ status: 'enabled', mode: 'shadow' })) }
+        : {}),
+      extractor: async value => {
+        if (boundary === 'extractor') await waiting
+        return { schemaVersion: 1, status: 'candidates', extractorVersion: 'candidate-v1',
+          modelProfile: 'deepseek-chat', candidates: [candidate(value)] }
+      },
+      classify: async () => {
+        if (boundary === 'classifier') await waiting
+        return { status: 'distinct' }
+      }
+    })
+    try {
+      await current.queue.enqueue(currentJob)
+      let stopped = false
+      const batch = current.worker.runBatch(controller.signal).then(result => {
+        stopped = true
+        return result
+      })
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(stopped, false)
+      controller.abort()
+      await new Promise(resolve => setImmediate(resolve))
+      const stoppedBeforeSettlement = stopped
+      release()
+      const result = await batch
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(current.extractionCalls(), boundary === 'policy' ? 0 : 1)
+      assert.equal(current.submissions.length, 0)
+      assert.equal(stoppedBeforeSettlement, true)
+      assert.equal(result.status, 'aborted')
+      assert.equal(result.retried, 0)
+      assert.equal(current.database.prepare('SELECT COUNT(*) AS n FROM memory_extraction_jobs').get()?.n, 1)
+      assert.equal(current.database.prepare('SELECT COUNT(*) AS n FROM memory_candidate_audits').get()?.n, 0)
+      assert.deepEqual(events, boundary === 'classifier' ? ['extracted', 'cancelled'] : ['cancelled'])
+    } finally {
+      release()
+      current.database.close()
+    }
+  })
+}

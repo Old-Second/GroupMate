@@ -173,8 +173,10 @@ test('admission failures report only a bounded stage/outcome and leave ordinary 
 })
 
 test('kernel run refs become namespaced memory provenance; invalid refs never reach the queue', async t => {
+  let calledAfterAbort = false
   const { runtime, send, directory, admissions } = await setup(t, 'shadow', async (_request, signal) =>
     await new Promise<ModelTurn>((_resolve, reject) => {
+      if (signal.aborted) calledAfterAbort = true
       signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
     }))
   await send('#长期记忆 开启')
@@ -189,6 +191,7 @@ test('kernel run refs become namespaced memory provenance; invalid refs never re
     const columns = queue.prepare('SELECT job_wire FROM memory_extraction_jobs').get()!
     assert.equal(JSON.parse(String(columns.job_wire)).sourceRunRef, `run:${request.envelope.runRef}`)
   } finally { queue.close(); await runtime.close() }
+  assert.equal(calledAfterAbort, false)
 })
 
 test('group candidates recheck live membership after extraction and reject users who left', async t => {
