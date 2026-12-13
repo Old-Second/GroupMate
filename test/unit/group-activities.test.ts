@@ -622,3 +622,84 @@ test('read-only activity queries respect cancellation before and during the stor
     assert.equal(gets, before ? 0 : 1)
   }
 })
+
+
+test('a worker closed before sending releases its claim for one first-tick delivery on restart', async () => {
+  const f = fixture()
+  const id = await f.created()
+  f.advance(10_000)
+  let arrive = (): void => {}
+  const claimed = new Promise<void>(resolve => { arrive = resolve })
+  const first = worker(f, {
+    authorize: async signal => {
+      arrive()
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+      signal.throwIfAborted()
+      return 'allowed'
+    }
+  })
+  const before = first.create()
+  const running = before.tick()
+  await claimed
+  assert.equal((await f.store.read()).records[0].state, 'claimed')
+  await before.close()
+  assert.equal(await running, 0)
+  assert.equal(first.releases(), 1)
+  assert.equal((await f.store.read()).records[0].state, 'pending')
+  f.advance(30_000)
+  assert.equal(await before.tick(), 0)
+  assert.deepEqual(first.messages, [])
+
+  const after = worker({ ...f, store: new ActivityStore(f.redis) })
+  const restarted = after.create()
+  assert.equal(await restarted.tick(), 1)
+  f.advance(10_000)
+  assert.equal(await restarted.tick(), 0)
+  assert.deepEqual(after.messages, ['⏰ 定时提醒\n\n记得喝水\n\n任务编号：' + id])
+  const record = (await f.store.read()).records[0]
+  assert.deepEqual([record.state, record.remaining, record.token, record.leaseUntil], ['completed', 0, '', 0])
+  await restarted.close()
+})
+
+test('the production dispatch budget expires at exactly 45 seconds and never aborts the next attempt', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = fixture()
+  await f.created()
+  f.advance(10_000)
+  const signals: AbortSignal[] = []
+  let arrive = (): void => {}
+  const arrived = new Promise<void>(resolve => { arrive = resolve })
+  const peer = worker(f, {
+    authorize: async signal => {
+      signals.push(signal)
+      if (signals.length === 1) {
+        arrive()
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+      }
+      signal.throwIfAborted()
+      return 'allowed'
+    }
+  })
+  const w = peer.create()
+  const first = w.tick()
+  await arrived
+  f.advance(44_999)
+  t.mock.timers.tick(44_999)
+  assert.equal(signals[0].aborted, false)
+  assert.equal((await f.store.read()).records[0].state, 'claimed')
+  f.advance(1)
+  t.mock.timers.tick(1)
+  assert.equal(signals[0].aborted, true)
+  assert.equal((signals[0].reason as Error).name, 'TimeoutError')
+  assert.equal(await first, 0)
+  assert.equal((await f.store.read()).records[0].state, 'pending')
+  assert.equal(peer.messages.length, 0)
+  assert.equal(await w.tick(), 1)
+  assert.notEqual(signals[1], signals[0])
+  t.mock.timers.tick(45_001)
+  assert.equal(signals[1].aborted, false)
+  assert.equal(peer.messages.length, 1)
+  assert.equal(peer.releases(), 2)
+  assert.equal((await f.store.read()).records[0].state, 'completed')
+  await w.close()
+})
