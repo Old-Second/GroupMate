@@ -1,3 +1,4 @@
+import { noteMemoryActivity } from './observability/memory-activity.js';
 import { createHash } from 'node:crypto';
 import { CULTURE_TTL_DAYS, cultureKindV1 } from '../agent/contracts/CultureRecord.js';
 import { createMemoryAccessCapabilityIssuerV1, issueMemoryAccessCapabilityV1 } from '../agent/memory/memory-access-gate.js';
@@ -78,6 +79,7 @@ export function createGroupMemoryLearningV1(options) {
     let closed = false;
     let notices = 0;
     let implicitApprovals = 0;
+    const note = (value) => noteMemoryActivity(options.activity, 'group', value);
     const report = (diagnostic) => {
         try {
             options.onDiagnostic?.(Object.freeze(diagnostic));
@@ -145,8 +147,10 @@ export function createGroupMemoryLearningV1(options) {
             global.day = day;
             global.count = 0;
         }
-        if (global.count >= limits.globalDailyExtractions || queue.length >= limits.queuedBatches)
-            return false;
+        if (global.count >= limits.globalDailyExtractions)
+            return 'limited';
+        if (queue.length >= limits.queuedBatches)
+            return 'queueRejected';
         let entry = tracked.get(key);
         if (entry === undefined) {
             if (tracked.size >= limits.trackedGroups) {
@@ -155,7 +159,7 @@ export function createGroupMemoryLearningV1(options) {
                         tracked.delete(other);
                 // A full tracker refuses new groups rather than resetting another group's counters.
                 if (tracked.size >= limits.trackedGroups)
-                    return false;
+                    return 'limited';
             }
             entry = { day, count: 0, lastMs: 0, sweepMs: 0,
                 window: new GroupNoticeWindow(limits.pendingAutoCandidatesPerGroup, limits.implicitApprovalWindowMs) };
@@ -166,11 +170,11 @@ export function createGroupMemoryLearningV1(options) {
             entry.count = 0;
         }
         if (entry.count >= limits.groupDailyExtractions || nowMs - entry.lastMs < limits.groupCooldownMs)
-            return false;
+            return 'limited';
         entry.count += 1;
         entry.lastMs = nowMs;
         global.count += 1;
-        return true;
+        return 'queued';
     };
     /**
      * Queues an implicit-approval check for a group whose notice window has
@@ -189,12 +193,24 @@ export function createGroupMemoryLearningV1(options) {
     };
     const observe = (event) => {
         try {
-            if (!enabled())
+            if (!enabled()) {
+                note('disabled');
                 return;
+            }
             const nowMs = Date.parse(options.now());
             const message = eligibleMessage(event, limits, nowMs);
-            if (message === null || !policyOpen(message.accountId, message.groupId, false))
+            if (message === 'identity') {
+                note('identity');
                 return;
+            }
+            if (message === null) {
+                note('ineligible');
+                return;
+            }
+            if (!policyOpen(message.accountId, message.groupId, false)) {
+                note('disabled');
+                return;
+            }
             const key = `${message.accountId}:${message.groupId}`;
             scheduleSweep({ key, accountId: message.accountId, groupId: message.groupId, groupName: message.groupName }, nowMs);
             let buffer = buffers.get(key);
@@ -215,19 +231,27 @@ export function createGroupMemoryLearningV1(options) {
             if (buffer.messages.length > limits.batchMessages)
                 buffer.messages.splice(0, buffer.messages.length - limits.batchMessages);
             if (buffer.messages.length < limits.batchMessages ||
-                new Set(buffer.messages.map(item => item.userId)).size < limits.minimumSpeakers)
+                new Set(buffer.messages.map(item => item.userId)).size < limits.minimumSpeakers) {
+                note('buffered');
                 return;
+            }
             // A full window keeps sliding while the group is cooling down; skips are not logged per message.
-            if (!reserve(key, nowMs))
+            const reservation = reserve(key, nowMs);
+            if (reservation !== 'queued') {
+                note(reservation);
                 return;
+            }
             queue.push(Object.freeze({ kind: 'extract',
                 batch: Object.freeze({ key, accountId: buffer.accountId, groupId: buffer.groupId,
                     groupName: buffer.groupName, messages: Object.freeze([...buffer.messages]) }) }));
             buffer.messages = [];
+            note('queued');
             report({ stage: 'schedule', outcome: 'accepted' });
             kick();
         }
-        catch { /* observation runs on the host message path: a failure drops this message, never the reply */ }
+        catch {
+            note('admissionFailed');
+        }
     };
     const resolveScene = async (batch, signal) => {
         const bot = await awaitMemoryOperation(signal, () => Promise.resolve(options.bot(batch.accountId)));
@@ -495,10 +519,15 @@ export function createGroupMemoryLearningV1(options) {
             if (signal.aborted)
                 break;
             try {
-                if (await approveAnnounced(group, scene, row, signal))
+                if (await approveAnnounced(group, scene, row, signal)) {
                     approved += 1;
+                    note('saved');
+                }
+                else
+                    note('notSaved');
             }
             catch {
+                note('notSaved');
                 report({ stage: 'approval', outcome: signal.aborted ? 'timeout' : 'failed' });
             }
             finally {
@@ -510,9 +539,13 @@ export function createGroupMemoryLearningV1(options) {
             implicitApprovals += approved;
             // Approved candidates are recallable only once the derived index includes them.
             try {
-                await options.rebuildLexical?.();
+                if (options.rebuildLexical !== undefined) {
+                    await options.rebuildLexical();
+                    note('indexReady');
+                }
             }
             catch {
+                note('indexFailed');
                 // Canonical receipts stay truthful and the next rebuild retries, but the drift is observable.
                 try {
                     options.onDerivedIndexFailure?.('group_candidate.implicit_approval');
@@ -524,16 +557,19 @@ export function createGroupMemoryLearningV1(options) {
     };
     const handleBatch = async (batch, signal) => {
         if (!enabled() || !policyOpen(batch.accountId, batch.groupId, false)) {
+            note('policyChanged');
             report({ stage: 'scope', outcome: 'rejected' });
             return;
         }
         const scene = await resolveScene(batch, signal);
         if (scene === null) {
+            note('identity');
             report({ stage: 'scope', outcome: 'rejected' });
             return;
         }
         if (existing(scene, Date.parse(options.now())).pendingAuto >= limits.pendingAutoCandidatesPerGroup) {
             // Unreviewed candidates cap further model calls instead of piling up.
+            note('limited');
             report({ stage: 'capacity', outcome: 'skipped' });
             return;
         }
@@ -542,17 +578,22 @@ export function createGroupMemoryLearningV1(options) {
             candidates = await extract(batch, signal);
         }
         catch {
+            note(signal.aborted ? 'cancelled' : 'extractionFailed');
             report({ stage: 'extraction', outcome: signal.aborted ? 'timeout' : 'failed' });
             return;
         }
+        note(candidates.length === 0 ? 'noFact' : 'extracted');
         report({ stage: 'extraction', outcome: 'accepted', candidates: candidates.length });
         let stored = 0;
         for (const candidate of candidates) {
             try {
-                if (await submit(batch, scene, candidate, signal) === 'stored')
+                const result = await submit(batch, scene, candidate, signal);
+                if (result === 'stored')
                     stored += 1;
+                note(result === 'stored' ? 'pending' : result === 'skipped' ? 'unchanged' : 'notSaved');
             }
             catch {
+                note('notSaved');
                 report({ stage: 'submission', outcome: signal.aborted ? 'timeout' : 'failed' });
             }
         }
@@ -578,7 +619,9 @@ export function createGroupMemoryLearningV1(options) {
                     else
                         await handleSweep(task.group, controller.signal);
                 }
-                catch { /* one failed task is reported by its handler; the worker continues with the next */ }
+                catch {
+                    note(controller.signal.aborted ? 'cancelled' : 'admissionFailed');
+                }
                 finally {
                     clearTimeout(timer);
                     activeController = null;

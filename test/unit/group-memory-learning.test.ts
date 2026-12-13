@@ -1,3 +1,4 @@
+import { MemoryActivity } from '../../src/runtime/observability/memory-activity.js'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -104,7 +105,9 @@ async function setup (t: TestContext, setupOptions: SetupOptions = {}) {
         currentSegmentCount: 1, replySegmentCount: 0, ocrTexts: [] } }) as any
   }
   const pending = () => Number(db.prepare("SELECT count(*) AS n FROM proposals WHERE state = 'pending'").get()?.n)
-  return { runtime, db, requests, diagnostics, notices, roles, say, window, send, recall, pending, directory,
+  const activity = runtime.memoryActivity!
+  activity.setEnabled(true)
+  return { runtime, activity, db, requests, diagnostics, notices, roles, say, window, send, recall, pending, directory,
     onLookup: (observe: NonNullable<typeof onLookup>) => { onLookup = observe },
     setJoined: (value: number) => { joined = value } }
 }
@@ -309,7 +312,10 @@ test('a group cools down after one extraction and invalid model output stores no
   assert.equal(f.requests.length, 1)
   assert.equal(f.pending(), 0)
   assert.ok(f.diagnostics.some(item => item.stage === 'extraction' && item.outcome === 'failed'))
+  assert.equal(f.activity.count('group', 'extractionFailed'), 1)
+  assert.equal(f.activity.count('group', 'noFact'), 0)
   await f.window()
+  assert.equal(f.activity.count('group', 'limited'), 1)
   assert.equal(f.requests.length, 1)
 })
 
@@ -480,9 +486,11 @@ async function harness (t: TestContext, options: {
   const notices: string[] = []
   const stages: any[] = []
   const derivedFailures: string[] = []
+  const activity = new MemoryActivity()
+  activity.setEnabled(true)
   const bot = { sendApi: async (_method: string, input: any) => ({ user_id: input.user_id, role: 'member', join_time: 1700000000 }) }
   let batch = 0
-  const start = () => createGroupMemoryLearningV1({ botInstanceId: 'groupmate-production', database: canonical.database,
+  const start = () => createGroupMemoryLearningV1({ activity: activity.record, botInstanceId: 'groupmate-production', database: canonical.database,
     policy, lifecycle, bot: () => options.beforeBot ? options.beforeBot().then(() => bot) : bot, enabled: () => true, now,
     implicitApprovalEnabled: options.implicitApproval ?? (() => true),
     ...(options.rebuildLexical === undefined ? {} : { rebuildLexical: options.rebuildLexical }),
@@ -522,7 +530,7 @@ async function harness (t: TestContext, options: {
       json_extract(p.revision_wire, '$.record.consent.state') AS consent,
       json_extract(p.revision_wire, '$.record.consent.approvedByActorRef') AS approver
     FROM heads h JOIN revision_payloads p ON p.memory_id = h.memory_id AND p.revision = h.current_revision`).all()
-  return { get learner () { return learner }, restart, canonical, policy, clock, notices, stages, derivedFailures, say, window, rows, heads }
+  return { activity, get learner () { return learner }, restart, canonical, policy, clock, notices, stages, derivedFailures, say, window, rows, heads }
 }
 
 test('an announced candidate saves itself once the veto window passes', async t => {
@@ -562,6 +570,9 @@ test('an implicit approval whose index rebuild fails still commits and reports t
   assert.equal(f.rows('approved').length, 1)
   assert.equal(f.heads().length, 1)
   assert.deepEqual(f.derivedFailures, ['group_candidate.implicit_approval'])
+  assert.equal(f.activity.count('group', 'saved'), 1)
+  assert.equal(f.activity.count('group', 'indexFailed'), 1)
+  assert.equal(f.activity.count('group', 'indexReady'), 0)
 })
 
 test('rejection inside the window and a closed group both stop implicit approval', async t => {
@@ -1035,3 +1046,28 @@ for (const wait of ['beforeBot', 'beforeExtraction'] as const) {
     }
   })
 }
+
+test('group stages count eligible messages, batches, decisions and derived writes separately', async t => {
+  const f = await setup(t)
+  const count = (event: Parameters<MemoryActivity['count']>[1]) => f.activity.count('group', event)
+  f.say(ADMIN, '身份不明', { self_id: 'invalid' })
+  f.say(ADMIN, '#群记忆 列表')
+  await f.window()
+  assert.deepEqual([count('identity'), count('ineligible'), count('buffered'), count('queued')], [1, 1, 19, 1])
+  assert.deepEqual([count('extracted'), count('pending'), count('saved')], [1, 1, 0])
+  await f.send('#群记忆 通过 1')
+  assert.deepEqual([count('saved'), count('indexReady'), count('indexFailed')], [1, 1, 0])
+  assert.equal(f.activity.count('personal', 'saved'), 0)
+  await f.send('#群记忆 关闭')
+  f.say(ADMIN, '这是关闭后的文本')
+  assert.equal(count('disabled'), 1)
+  const empty = await setup(t, { reply: () => '{"candidates":[]}' })
+  await empty.window()
+  assert.equal(empty.activity.count('group', 'noFact'), 1)
+  assert.equal(empty.activity.count('group', 'extractionFailed'), 0)
+  const denied = await setup(t)
+  await denied.window()
+  await denied.send('#群记忆 拒绝 1')
+  assert.equal(denied.activity.count('group', 'notSaved'), 1)
+  assert.equal(denied.activity.count('group', 'saved'), 0)
+})

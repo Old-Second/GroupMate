@@ -1,3 +1,4 @@
+import { noteMemoryActivity } from './observability/memory-activity.js';
 import { CONVERSATION_ADDRESS_MAX_LENGTH, CONVERSATION_DETAIL_LABELS, CONVERSATION_TONE_LABELS, conversationDetailLabel, conversationToneLabel, hasConversationPreferences, parseConversationDetail, parseConversationTone, validateConversationAddress } from './conversation-preferences.js';
 const COMMAND = '#对话偏好';
 const RULE = Object.freeze({ reg: '^#对话偏好[\\s\\S]*$', fnc: 'conversationPreference' });
@@ -69,11 +70,15 @@ function clearTarget(value) {
     return null;
 }
 export function createConversationPreferenceController(options) {
+    const note = (outcome) => noteMemoryActivity(options.activity, 'preference', outcome);
     const update = async (event, actorId, next, message) => {
         try {
-            await options.store.save(actorId, next(await options.store.load(actorId)));
+            const value = next(await options.store.load(actorId));
+            await options.store.save(actorId, value);
+            note(hasConversationPreferences(value) ? 'saved' : 'cleared');
         }
         catch {
+            note('notSaved');
             await options.reply(event, SAVE_FAILED_MESSAGE);
             return;
         }
@@ -82,6 +87,7 @@ export function createConversationPreferenceController(options) {
     const setAddress = async (event, actorId, value) => {
         const address = validateConversationAddress(value, await options.blockWords(actorId));
         if (!address.ok) {
+            note('ineligible');
             await options.reply(event, ADDRESS_REJECTIONS[address.reason]);
             return;
         }
@@ -92,6 +98,7 @@ export function createConversationPreferenceController(options) {
     const setTone = async (event, actorId, value) => {
         const tone = parseConversationTone(value);
         if (tone === null) {
+            note('ineligible');
             await options.reply(event, `语气可选：${CONVERSATION_TONE_LABELS.join('、')}、默认。`);
             return;
         }
@@ -102,6 +109,7 @@ export function createConversationPreferenceController(options) {
     const setDetail = async (event, actorId, value) => {
         const detail = parseConversationDetail(value);
         if (detail === null) {
+            note('ineligible');
             await options.reply(event, `详略可选：${CONVERSATION_DETAIL_LABELS[0]}、默认、${CONVERSATION_DETAIL_LABELS[1]}。`);
             return;
         }
@@ -116,7 +124,11 @@ export function createConversationPreferenceController(options) {
         async conversationPreference(event) {
             const actorId = scalar(event.sender?.user_id ?? event.user_id);
             const botId = scalar(event.self_id ?? event.bot?.uin);
-            if (actorId === '' || actorId === botId)
+            if (actorId === '') {
+                note('identity');
+                return false;
+            }
+            if (actorId === botId)
                 return false;
             const text = typeof event.msg === 'string' ? event.msg : '';
             if (!text.startsWith(COMMAND))
@@ -141,6 +153,7 @@ export function createConversationPreferenceController(options) {
                 // Clearing stays available with the owner switch off: it only removes data.
                 const target = clearTarget(value);
                 if (target === null) {
+                    note('ineligible');
                     await options.reply(event, `请说明要清除哪一项：${COMMAND} 清除 称呼、语气、详略或全部。`);
                 }
                 else {
@@ -148,6 +161,7 @@ export function createConversationPreferenceController(options) {
                 }
             }
             else if (!enabled) {
+                note('disabled');
                 await options.reply(event, DISABLED_MESSAGE);
             }
             else if (subcommand === '称呼') {

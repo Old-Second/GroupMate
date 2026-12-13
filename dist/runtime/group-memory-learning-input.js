@@ -54,8 +54,9 @@ export function eligibleMessage(event, limits, observedAtMs) {
     const groupId = String(value.group_id ?? '');
     const userId = String(value.sender?.user_id ?? value.user_id ?? '');
     const messageId = String(value.message_id ?? '');
-    if (!QQ_ID.test(accountId) || !QQ_ID.test(groupId) || !QQ_ID.test(userId) ||
-        userId === accountId || !MESSAGE_ID.test(messageId))
+    if (!QQ_ID.test(accountId) || !QQ_ID.test(groupId) || !QQ_ID.test(userId) || !MESSAGE_ID.test(messageId))
+        return 'identity';
+    if (userId === accountId)
         return null;
     const raw = plainText(value);
     if (raw === null)

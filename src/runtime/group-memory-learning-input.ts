@@ -60,7 +60,7 @@ function plainText (event: Record<string, any>): string | null {
 
 /** The cheap synchronous admission keeps quoted, media, command and credential messages out of memory. */
 export function eligibleMessage (event: unknown, limits: { messageCodePoints: number, messageUtf8Bytes: number },
-  observedAtMs: number): (ObservedMessage & { accountId: string, groupId: string, groupName: string | null }) | null {
+  observedAtMs: number): (ObservedMessage & { accountId: string, groupId: string, groupName: string | null }) | 'identity' | null {
   if (event === null || typeof event !== 'object') return null
   const value = event as Record<string, any>
   if (value.isGroup !== true) return null
@@ -68,8 +68,8 @@ export function eligibleMessage (event: unknown, limits: { messageCodePoints: nu
   const groupId = String(value.group_id ?? '')
   const userId = String(value.sender?.user_id ?? value.user_id ?? '')
   const messageId = String(value.message_id ?? '')
-  if (!QQ_ID.test(accountId) || !QQ_ID.test(groupId) || !QQ_ID.test(userId) ||
-    userId === accountId || !MESSAGE_ID.test(messageId)) return null
+  if (!QQ_ID.test(accountId) || !QQ_ID.test(groupId) || !QQ_ID.test(userId) || !MESSAGE_ID.test(messageId)) return 'identity'
+  if (userId === accountId) return null
   const raw = plainText(value)
   if (raw === null) return null
   const text = raw.normalize('NFC').replace(/\r\n?/gu, '\n').trim()

@@ -706,6 +706,7 @@ export async function createProductionPersonalMemoryRuntimeV1 (
       ...(shadow === undefined ? {} : { clearCandidateJobs: shadow.clearNamespace })
     })
     const groupMemory = createGroupMemoryV1({
+      activity: memoryActivity.record,
       botInstanceId: options.botInstanceId, database: canonical.database,
       enabled: () => ['explicit', 'shadow', 'automatic'].includes(options.deploymentMode()),
       policy: groupPolicy, now: nowIso,
@@ -727,6 +728,7 @@ export async function createProductionPersonalMemoryRuntimeV1 (
     // The learner can offer a review window only with a confirmed group receipt.
     groupLearning = options.candidateModel === undefined || options.candidateBot === undefined ? undefined
       : createGroupMemoryLearningV1({ botInstanceId: options.botInstanceId, database: canonical.database,
+        activity: memoryActivity.record,
         policy: groupPolicy, lifecycle, model: options.candidateModel, bot: options.candidateBot, now: nowIso,
         enabled: () => ['shadow', 'automatic'].includes(options.deploymentMode()) &&
           (options.groupLearningEnabled?.() ?? true),

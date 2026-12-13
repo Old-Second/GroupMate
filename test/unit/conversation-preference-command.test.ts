@@ -14,7 +14,9 @@ function harness (input: { enabled?: boolean; blockWords?: readonly string[]; fa
   const store = createRedisConversationPreferenceStore(redis)
   const replies: Array<{ actor: string; text: string }> = []
   let enabled = input.enabled ?? true
+  const stages: string[] = []
   const controller = createConversationPreferenceController({
+    activity: (path, outcome) => { stages.push(path + '/' + outcome) },
     store: input.failSave === true
       ? Object.freeze({ load: store.load, save: async () => { throw new Error('redis down') } })
       : store,
@@ -37,7 +39,7 @@ function harness (input: { enabled?: boolean; blockWords?: readonly string[]; fa
     assert.equal(handled, true)
     return replies.at(-1)?.text ?? ''
   }
-  return { redis, store, replies, send, setEnabled: (value: boolean) => { enabled = value } }
+  return { stages, redis, store, replies, send, setEnabled: (value: boolean) => { enabled = value } }
 }
 
 test('the command rule matches only the preference command', () => {
@@ -135,4 +137,18 @@ test('the command shell is a thin delegate to the production graph', async () =>
   assert.match(source, /rule: getProductionYunzaiAgent\(\)\.conversationPreferenceController\.hostRules\(\)/)
   assert.match(source, /async conversationPreference \(event\) \{\s*return await getProductionYunzaiAgent\(\)\.conversationPreferenceController\.conversationPreference\(event\)\s*\}/)
   assert.doesNotMatch(source, /\bredis\b|\bConfig\b|event\.reply\s*\(/)
+})
+
+test('preference diagnostics expose successful writes and refusals, excluding personal values and reads', async () => {
+  const f = harness()
+  await f.send('10001', '#对话偏好 称呼 小陈')
+  await f.send('10001', '#对话偏好')
+  await f.send('10001', '#对话偏好 详略 无效')
+  f.setEnabled(false)
+  await f.send('10001', '#对话偏好 语气 正式')
+  await f.send('10001', '#对话偏好 清除 全部')
+  assert.deepEqual(f.stages, ['preference/saved', 'preference/ineligible', 'preference/disabled', 'preference/cleared'])
+  const failed = harness({ failSave: true })
+  await failed.send('10002', '#对话偏好 称呼 小陈')
+  assert.deepEqual(failed.stages, ['preference/notSaved'])
 })

@@ -1,3 +1,4 @@
+import { noteMemoryActivity, type MemoryActivitySink, type MemoryOutcome } from './observability/memory-activity.js'
 import {
   CONVERSATION_ADDRESS_MAX_LENGTH,
   CONVERSATION_DETAIL_LABELS,
@@ -24,6 +25,7 @@ export interface ConversationPreferenceEvent {
 }
 
 export interface ConversationPreferenceControllerOptions<TEvent extends ConversationPreferenceEvent> {
+  readonly activity?: MemoryActivitySink
   readonly store: ConversationPreferenceStore
   readonly enabled: () => boolean
   /** Prompt block words for the sender, read at command time. */
@@ -114,6 +116,7 @@ function clearTarget (value: string): ConversationPreferenceField | 'all' | null
 export function createConversationPreferenceController<TEvent extends ConversationPreferenceEvent> (
   options: ConversationPreferenceControllerOptions<TEvent>
 ): ConversationPreferenceController<TEvent> {
+  const note = (outcome: MemoryOutcome): void => noteMemoryActivity(options.activity, 'preference', outcome)
   const update = async (
     event: TEvent,
     actorId: string,
@@ -121,8 +124,11 @@ export function createConversationPreferenceController<TEvent extends Conversati
     message: string
   ): Promise<void> => {
     try {
-      await options.store.save(actorId, next(await options.store.load(actorId)))
+      const value = next(await options.store.load(actorId))
+      await options.store.save(actorId, value)
+      note(hasConversationPreferences(value) ? 'saved' : 'cleared')
     } catch {
+      note('notSaved')
       await options.reply(event, SAVE_FAILED_MESSAGE)
       return
     }
@@ -131,6 +137,7 @@ export function createConversationPreferenceController<TEvent extends Conversati
   const setAddress = async (event: TEvent, actorId: string, value: string): Promise<void> => {
     const address = validateConversationAddress(value, await options.blockWords(actorId))
     if (!address.ok) {
+      note('ineligible')
       await options.reply(event, ADDRESS_REJECTIONS[address.reason])
       return
     }
@@ -141,6 +148,7 @@ export function createConversationPreferenceController<TEvent extends Conversati
   const setTone = async (event: TEvent, actorId: string, value: string): Promise<void> => {
     const tone = parseConversationTone(value)
     if (tone === null) {
+      note('ineligible')
       await options.reply(event, `语气可选：${CONVERSATION_TONE_LABELS.join('、')}、默认。`)
       return
     }
@@ -152,6 +160,7 @@ export function createConversationPreferenceController<TEvent extends Conversati
   const setDetail = async (event: TEvent, actorId: string, value: string): Promise<void> => {
     const detail = parseConversationDetail(value)
     if (detail === null) {
+      note('ineligible')
       await options.reply(event,
         `详略可选：${CONVERSATION_DETAIL_LABELS[0]}、默认、${CONVERSATION_DETAIL_LABELS[1]}。`)
       return
@@ -170,7 +179,8 @@ export function createConversationPreferenceController<TEvent extends Conversati
     async conversationPreference (event: TEvent): Promise<boolean> {
       const actorId = scalar(event.sender?.user_id ?? event.user_id)
       const botId = scalar(event.self_id ?? event.bot?.uin)
-      if (actorId === '' || actorId === botId) return false
+      if (actorId === '') { note('identity'); return false }
+      if (actorId === botId) return false
       const text = typeof event.msg === 'string' ? event.msg : ''
       if (!text.startsWith(COMMAND)) return false
       const { subcommand, value } = parseCommand(text)
@@ -189,12 +199,14 @@ export function createConversationPreferenceController<TEvent extends Conversati
         // Clearing stays available with the owner switch off: it only removes data.
         const target = clearTarget(value)
         if (target === null) {
+          note('ineligible')
           await options.reply(event, `请说明要清除哪一项：${COMMAND} 清除 称呼、语气、详略或全部。`)
         } else {
           await update(event, actorId, current => target === 'all' ? null : without(current, target),
             target === 'all' ? '已清除全部对话偏好。' : `已清除${FIELD_NAMES[target]}。`)
         }
       } else if (!enabled) {
+        note('disabled')
         await options.reply(event, DISABLED_MESSAGE)
       } else if (subcommand === '称呼') {
         await setAddress(event, actorId, value)

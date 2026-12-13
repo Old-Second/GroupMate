@@ -1,3 +1,4 @@
+import { noteMemoryActivity } from './observability/memory-activity.js';
 import { CULTURE_LABELS, CULTURE_TTL_DAYS, cultureKindV1 } from '../agent/contracts/CultureRecord.js';
 import { validateCanonicalMemoryDependencies } from './CanonicalMemoryBoundary.js';
 import { createHash } from 'node:crypto';
@@ -52,6 +53,7 @@ export function groupMemoryTextV1(value) {
 }
 /** Uses existing canonical/FTS ports; no extra database, polling worker or vector service. */
 export function createGroupMemoryV1(options) {
+    const note = (value) => noteMemoryActivity(options.activity, 'group', value);
     const claimReview = createGroupReviewGuard(options.database);
     const participants = createYunzaiSceneParticipantDirectoryV1();
     const issuer = createMemoryAccessCapabilityIssuerV1(() => true);
@@ -151,6 +153,14 @@ export function createGroupMemoryV1(options) {
                 ? material.revision.record.retention.purgeAt : null, material });
         const result = await options.lifecycle.execute({ schemaVersion: 1, command, access: auth.access,
             authority: authority ?? { kind: 'actor', capability: auth.actor } });
+        if (operation === 'proposal.approve' || operation === 'proposal.create' || operation === 'proposal.reject') {
+            if (result.status === 'unchanged')
+                note('unchanged');
+            else if (result.status !== 'stored' || operation === 'proposal.reject')
+                note('notSaved');
+            else
+                note(operation === 'proposal.approve' ? 'saved' : 'pending');
+        }
         if (!['stored', 'unchanged', 'deletion_pending', 'deletion_complete'].includes(result.status)) {
             throw new GroupMemoryError(result.status === 'conflict' ? '群记忆已发生变化，请重新查看后再操作。' : '群记忆操作未完成，请核实权限、容量和有效期。');
         }
@@ -159,8 +169,12 @@ export function createGroupMemoryV1(options) {
         if (operation !== 'proposal.create' && operation !== 'proposal.reject') {
             try {
                 await options.rebuildLexical();
+                if (operation === 'proposal.approve')
+                    note('indexReady');
             }
             catch {
+                if (operation === 'proposal.approve')
+                    note('indexFailed');
                 // The reply must still report the committed canonical write, but the drift is observable.
                 try {
                     options.onDerivedIndexFailure?.(operation);

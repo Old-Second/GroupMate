@@ -798,6 +798,7 @@ export function createProductionYunzaiAgent(options) {
         logger: options.bridge.logger
     }));
     const conversationPreferenceController = createConversationPreferenceController({
+        activity: observability.metrics.memory.record,
         store: createRedisConversationPreferenceStore(options.bridge.redis),
         enabled: () => conversationPreferencesEnabled(options.bridge.config),
         blockWords: async (actorId) => {
