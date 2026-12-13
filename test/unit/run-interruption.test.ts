@@ -877,3 +877,20 @@ test('RunEngine fails closed when authorization or a frozen tool changes after a
     assert.equal(await fixture.store.load('run-approval-1'), null, entry.name)
   }
 })
+
+test('RunEngine ignores a duplicate approval callback after the completed action', async () => {
+  const fixture = approvalHarness()
+  const paused = await fixture.engine.start(fixture.input)
+  assert.equal(paused.kind, 'paused')
+  if (paused.kind !== 'paused') return
+  await displayCurrent(fixture, paused.interruption, 'approval-once', '2026-07-14T00:00:01.000Z')
+  const decision = { runId: paused.runId, approvalId: paused.interruption.approvalId,
+    kind: 'approved' as const, decidedAt: '2026-07-14T00:00:02.000Z', sessionAddress: groupAddress,
+    actor: { userId: 'actor-1', role: 'group_owner' as const } }
+  fixture.setNow(decision.decidedAt)
+  assert.equal((await fixture.engine.decideApproval(decision))?.kind, 'completed')
+  assert.equal(await fixture.engine.decideApproval(decision), null)
+  assert.deepEqual(fixture.toolRuntime.executions, ['call-1'])
+  assert.equal(fixture.adapter.requests.length, 2)
+  assert.equal(await fixture.store.load(paused.runId), null)
+})

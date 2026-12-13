@@ -1,3 +1,4 @@
+import { OpenAICompatibleAdapter } from '../../src/agent/model/openai-compatible-adapter.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { AgentError } from '../../src/agent/contracts/error.js'
@@ -4969,4 +4970,52 @@ test('restart after summary reservation never dispatches another summary or lose
   assert.equal(recovered.adapter.requests.length, 0)
   assert.equal(store.terminalCheckpoint?.usage.turnsWithoutUsage, 1)
   assert.equal(store.terminalCheckpoint?.budgetCounters.modelTurns, 1)
+})
+
+test('RunEngine never publishes a partial stream without a terminal finish reason', async () => {
+  let calls = 0
+  const adapter = new OpenAICompatibleAdapter({
+    endpoint: 'https://fixture.invalid/v1/chat/completions',
+    apiKey: 'test', profile: standardOpenAIProfile,
+    fetch: async () => {
+      calls++
+      return {
+        ok: true, status: 200, statusText: 'OK',
+        headers: { get: name => name.toLowerCase() === 'content-type' ? 'text/event-stream' : null },
+        body: { async * [Symbol.asyncIterator] () {
+          yield Buffer.from('data: {"id":"partial","choices":[{"index":0,"delta":{"content":"尚未完成"}}]}\n\n')
+          yield Buffer.from('data: [DONE]\n\n')
+        } }
+      }
+    }
+  })
+  const fixture = harness([(request, signal) => adapter.complete(request, signal)])
+  const result = await fixture.engine.start({ ...fixture.input, model: { ...fixture.input.model, streaming: true } })
+  assert.equal(result.kind, 'failed')
+  if (result.kind === 'failed') assert.equal(result.error.code, 'provider_protocol_error')
+  assert.equal(calls, 1)
+  assert.equal(fixture.tools.executions, 0)
+  assert.equal(JSON.stringify(result).includes('尚未完成'), false)
+  assert.equal(fixture.events.includes('run.completed'), false)
+  assert.equal(await fixture.store.load(fixture.input.runId), null)
+})
+
+test('RunEngine records unknown delivery once and does not replay a visible action', async () => {
+  const fixture = harness([
+    modelTools([toolCall(0, 'maybe-sent', 'visible')])
+  ])
+  fixture.tools.outcomes.set('maybe-sent', {
+    status: 'indeterminate', effect: 'possible', errorCode: 'tool_outcome_unknown',
+    userMessage: '投递结果未知，请先确认。', retryable: false
+  })
+  const result = await fixture.engine.start(fixture.input)
+  assert.deepEqual(fixture.tools.startedCalls, ['maybe-sent'])
+  assert.equal(terminalSnapshot(result)?.counters.toolIndeterminate, 1)
+  assert.equal(result.kind, 'failed')
+  if (result.kind === 'failed') {
+    assert.equal(result.error.code, 'tool_outcome_unknown')
+    assert.equal(result.error.retryable, false)
+  }
+  assert.equal(fixture.adapter.requests.length, 1)
+  assert.equal(await fixture.store.load(fixture.input.runId), null)
 })

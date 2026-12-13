@@ -1,0 +1,54 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { deriveContextBudget } from '../../src/runtime/context-budget-policy.js'
+import { prepareYunzaiMessageEvidence } from '../../src/runtime/message-input.js'
+import { projectGroupContext, runtimeIdentityItem } from '../../src/runtime/yunzai-context-projection.js'
+import { adaptYunzaiRequest, prepareYunzaiPresentationRequest } from '../../src/runtime/yunzai-request-adapter.js'
+import { projectYunzaiRequest } from '../../src/runtime/yunzai-request-projection.js'
+
+const createdAt = '2026-08-21T07:02:10.000Z'
+
+test('request projection preserves route, deadlines, reservations and caller overrides', async () => {
+  const event = { self_id: 'bot', user_id: 'actor', message_id: 'current', isGroup: true,
+    group_id: 'room', sender: { user_id: 'actor', role: 'member', nickname: '群友', card: '群名片' },
+    message: [{ type: 'text', text: '原文' }] }
+  const messageEvidence = await prepareYunzaiMessageEvidence({ event, currentPrompt: '原文', ocrTexts: [] })
+  const { route } = prepareYunzaiPresentationRequest({ event, evidence: messageEvidence, getBotId: () => 'bot',
+    requestKind: 'ordinary_chat', presentationIntent: { schemaVersion: 1, kind: 'ordinary', forcePicture: false } })
+  const input = projectYunzaiRequest({
+    event, messageEvidence, requestRef: 'a'.repeat(32), requestId: 'test', createdAt
+  }, {
+    model: ' fixture-model ', apiContextWindowTokens: 65_536, apiMaxToken: 512,
+    apiStream: true, apiThinkingMode: 'disabled', contextCompactionKeepPercent: 150,
+    temperature: 10, promptPrefixOverride: 'ignored'
+  }, { presentationRoute: route, sessionTtlSeconds: 90, systemInstructions: ['caller'],
+    thinkingMode: 'enabled', reasoningEffort: 'low' }, { systemAddition: 'tools' })
+  assert.equal(input.presentationRoute, route)
+  assert.equal(input.messageEvidence, messageEvidence)
+  assert.equal(input.deadlineAt, '2026-08-21T07:06:10.000Z')
+  assert.equal(input.sessionTtlSeconds, 90)
+  assert.deepEqual(input.systemInstructions.slice(0, 2), ['caller', 'tools'])
+  assert.deepEqual(input.model, { model: 'fixture-model', streaming: true, maxOutputTokens: 512,
+    reasoning: { enabled: true, effort: 'low' }, temperature: 2 })
+  assert.deepEqual(input.contextBudget, deriveContextBudget({ contextWindowTokens: 65_536, maxOutputTokens: 512 }))
+  assert.equal(input.historyCompaction?.keepPercent, 98)
+  const fact = runtimeIdentityItem(await adaptYunzaiRequest(input), event, messageEvidence)
+  assert.equal(fact.message.provenance.trust, 'untrusted')
+  assert.equal(fact.message.provenance.sensitivity, 'group')
+  assert.match(JSON.stringify(fact.message.parts), /群名片/)
+})
+
+test('group projection excludes current and quoted rows and preserves the original untrusted sender', () => {
+  const items = projectGroupContext([
+    { message_id: 'current', raw_message: '本轮' }, { seq: 'quoted', raw_message: '引用' },
+    { message_id: 'hint', raw_message: '建议的回复 1' },
+    { message_id: 'previous', sender: { card: ' ', nickname: '甲', user_id: 'peer' },
+      message: [{ type: 'text', data: { text: '昨天' } }, { type: 'at', qq: 'guest' }, { type: 'image' }] }
+  ], 8, 'request', createdAt, { currentMessageId: 'current', quotedMessageId: 'quoted' })
+  assert.equal(items.length, 1)
+  const row = items[0]!.message
+  assert.deepEqual(row.parts, [{ type: 'text', text: '【甲】(peer)：昨天@guest[图片]' }])
+  assert.equal(row.provenance.sourceId, 'previous')
+  assert.equal(row.provenance.trust, 'untrusted')
+  assert.equal(row.createdAt, createdAt)
+})
