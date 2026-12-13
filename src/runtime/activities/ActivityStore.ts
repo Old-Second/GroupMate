@@ -77,6 +77,9 @@ function validateActivityData (data: ActivityData): void {
     !data.records.every(validRecord) || new Set(data.records.map(r => r.id)).size !== data.records.length) throw new TypeError('activity store is invalid')
 }
 
+type Transition = Partial<Pick<GroupActivity, 'state' | 'token' | 'leaseUntil' | 'remaining' | 'dueAt' | 'updatedAt'>>
+interface Change<T> { result: T; data?: ActivityData; base?: ActivityData }
+
 /** One bounded key; whole-state CAS prevents lost votes, double claims and cancellation races. */
 export class ActivityStore {
   #cachedRaw: string | null | undefined
@@ -86,8 +89,10 @@ export class ActivityStore {
     if (raw === this.#cachedRaw && this.#cachedData !== null) return this.#cachedData
     return this.#remember(raw, decodeActivityData(raw))
   }
-  #remember (raw: string | null, data: ActivityData): ActivityData {
-    for (const r of data.records) {
+  #remember (raw: string | null, data: ActivityData, base?: ActivityData): ActivityData {
+    for (let index = 0; index < data.records.length; index++) {
+      const r = data.records[index]
+      if (base?.records[index] === r) continue
       Object.freeze(r.options)
       if (r.notifyUserIds !== undefined) Object.freeze(r.notifyUserIds)
       for (const votes of Object.values(r.votes)) Object.freeze(votes)
@@ -103,21 +108,50 @@ export class ActivityStore {
   // The cached projection is immutable and is reused only after GET confirms identical wire bytes.
   async read (): Promise<Readonly<ActivityData>> { return this.#snapshot(await this.client.get(this.key)) }
   async update<T> (mutate: (data: ActivityData) => T, signal?: AbortSignal): Promise<T> {
-    for (let attempt = 0; attempt < 8; attempt++) {
-      signal?.throwIfAborted()
-      const previous = await this.client.get(this.key)
-      this.#snapshot(previous) // Validate bounded wire bytes before creating a mutable CAS draft.
+    return await this.#change<T>((previous) => {
       const data: ActivityData = previous === null ? { schemaVersion: 1, records: [] } : JSON.parse(previous) as ActivityData
       const result = mutate(data)
       validateActivityData(data)
+      return { data, result }
+    }, signal)
+  }
+
+  /** Reuse the validated, frozen siblings for a single dispatch transition. Always retry from a fresh GET. */
+  async transition (id: string, decide: (current: Readonly<GroupActivity>) => Transition | null,
+    signal?: AbortSignal): Promise<Readonly<GroupActivity> | null> {
+    return await this.#change<Readonly<GroupActivity> | null>((_raw, base) => {
+      const index = base.records.findIndex(r => r.id === id)
+      if (index < 0) return { result: null }
+      const current = base.records[index]
+      const patch = decide(current)
+      if (patch === null) return { result: null }
+      const updated = { ...current, ...patch }
+      // The other records are immutable. Keeping the ID also preserves uniqueness.
+      if (updated.id !== id || !validRecord(updated)) throw new TypeError('activity transition is invalid')
+      const records = base.records.slice()
+      records[index] = updated
+      return { data: { ...base, records }, base, result: updated }
+    }, signal)
+  }
+
+  async #change<T> (prepare: (previous: string | null, snapshot: ActivityData) => Change<T>, signal?: AbortSignal): Promise<T> {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      signal?.throwIfAborted()
+      const previous = await this.client.get(this.key)
+      signal?.throwIfAborted()
+      const { data, result, base } = prepare(previous, this.#snapshot(previous))
+      if (data === undefined) return result
       const next = JSON.stringify(data)
       if (Buffer.byteLength(next) > ACTIVITY_LIMITS.bytes) throw new TypeError('activity store exceeds budget')
       signal?.throwIfAborted()
-      if (next === previous) return result
+      if (next === previous) {
+        if (base !== undefined) this.#remember(next, data, base)
+        return result
+      }
       const receipt = await this.client.eval(casScript, { keys: [this.key], arguments: [previous ?? '', next] })
       if (receipt === 1) {
         // Cache only acknowledged CAS bytes; every subsequent read still confirms them with GET.
-        this.#remember(next, data)
+        this.#remember(next, data, base)
         return result
       }
       if (receipt !== 0) throw new Error('activity store write failed')

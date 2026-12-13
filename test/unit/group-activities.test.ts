@@ -485,15 +485,16 @@ test('closing a worker aborts owned dispatch, clears the timer and never starts 
  * both halves of the contract: everything that used to be cancelled still is, and nothing new is.
  */
 
-/** `#run` hands the worker-lifetime signal to the due-selection CAS, the only place it is observable. */
+/** The claim CAS receives the worker's signal before its dispatch gets a separate one. */
 function observeWorkerSignal (f: ReturnType<typeof fixture>): () => AbortSignal {
   const seen: AbortSignal[] = []
-  const update = f.store.update.bind(f.store)
-  Object.defineProperty(f.store, 'update', {
+  const transition = f.store.transition.bind(f.store)
+  Object.defineProperty(f.store, 'transition', {
     configurable: true,
-    value: async (mutate: (data: ActivityData) => unknown, signal?: AbortSignal): Promise<unknown> => {
+    value: async (...args: Parameters<ActivityStore['transition']>) => {
+      const signal = args[2]
       if (signal !== undefined && !seen.includes(signal)) seen.push(signal)
-      return await update(mutate, signal)
+      return await transition(...args)
     }
   })
   return () => seen[0]
@@ -765,4 +766,151 @@ test('128 simultaneous deadlines deliver at most one per tick and never replay 2
     assert.equal(duplicates, 0)
     assert.equal(releases, 128)
   } finally { await w.close() }
+})
+
+test('an ordinary due tick reuses unrelated frozen records and issues only three lifecycle writes', async () => {
+  const f = fixture()
+  const id = await f.created()
+  await f.perform('poll', { ...poll, closesAt: '2026-10-12T10:00:00' }, facts, 'later')
+  const before = await f.store.read()
+  assert.equal(before.records.length, 2)
+  const commits = f.redis.commits
+  let reads = 0
+  f.redis.get = async () => { reads++; return f.redis.raw }
+  f.advance(10000)
+  assert.equal(await worker(f).create().tick(), 1)
+  assert.equal(f.redis.commits - commits, 3)
+  assert.equal(reads, 4)
+  const after = await f.store.read()
+  assert.equal(after.records[0].id, id)
+  assert.equal(after.records[0].state, 'completed')
+  assert.equal(before.records[0].state, 'pending')
+  assert.equal(after.records[1], before.records[1])
+  assert.ok(Object.isFrozen(after.records[1].options))
+  assert.deepEqual(after, decodeActivityData(f.redis.raw))
+})
+
+test('a conflicting claim takes a new snapshot and cannot resurrect a cancellation', async () => {
+  const f = fixture()
+  const id = await f.created()
+  const original = f.redis.eval.bind(f.redis)
+  let conflicts = 0
+  f.redis.eval = async (script, input) => {
+    if (conflicts === 0) {
+      conflicts++
+      const external = new ActivityStore(f.redis)
+      await external.update(data => {
+        assert.equal(data.records[0].id, id)
+        data.records[0].state = 'cancelled'
+        data.records[0].remaining = 0
+      })
+    }
+    return await original(script, input)
+  }
+  f.advance(10000)
+  const w = worker(f)
+  assert.equal(await w.create().tick(), 0)
+  assert.equal(w.messages.length, 0)
+  assert.equal(conflicts, 1)
+  assert.equal((await f.store.read()).records[0].state, 'cancelled')
+})
+
+test('a lifecycle edit never reuses a snapshot after a foreign write and rejects invalid updates', async () => {
+  const f = fixture()
+  const id = await f.created()
+  const cached = await f.store.read()
+  const remote = new ActivityStore(f.redis)
+  await remote.update(data => { data.records[0].content = '稍后回电' })
+  const committed = await f.store.transition(id, current => {
+    assert.equal(current.content, '稍后回电')
+    return { updatedAt: f.now() + 1 }
+  })
+  assert.equal(committed?.content, '稍后回电')
+  assert.ok(Object.isFrozen(committed))
+  assert.notEqual(cached.records[0], committed)
+  const wire = f.redis.raw
+  await assert.rejects(f.store.transition(id, () => ({ remaining: -1 })), /invalid/)
+  await assert.rejects(f.store.transition(id, () => ({ state: 'pending', id: 'f'.repeat(16) })), /invalid/)
+  assert.equal(f.redis.raw, wire)
+  const abort = new AbortController()
+  await assert.rejects(f.store.transition(id, () => { abort.abort(); return { remaining: 0 } }, abort.signal), { name: 'AbortError' })
+  assert.equal(f.redis.raw, wire)
+  f.redis.raw = '{"schemaVersion":1,"records":[null]}'
+  await assert.rejects(f.store.transition(id, () => null), /invalid/)
+})
+
+test('a lifecycle retry merges a concurrent vote on a different record without sharing a stale snapshot', async () => {
+  const f = fixture()
+  await f.created()
+  const pollId = (await f.perform('poll', { ...poll, closesAt: '2026-10-12T10:00:00' }, facts, 'sibling')).id
+  const before = await f.store.read()
+  const original = f.redis.eval.bind(f.redis)
+  let writeVote = true
+  const voter = 'a'.repeat(64)
+  f.redis.eval = async (script, input) => {
+    if (writeVote) {
+      writeVote = false
+      const external = new ActivityStore(f.redis)
+      await external.update(data => {
+        const target = data.records.find(r => r.id === pollId)!
+        target.votes[voter] = [2]
+      })
+    }
+    return await original(script, input)
+  }
+  f.advance(10000)
+  const w = worker(f).create()
+  assert.equal(await w.tick(), 1)
+  const after = await f.store.read()
+  assert.equal(after.records[0].state, 'completed')
+  assert.notEqual(before.records[1], after.records[1])
+  assert.deepEqual(before.records[1].votes, {})
+  assert.deepEqual(after.records[1].votes[voter], [2])
+  assert.ok(Object.isFrozen(after.records[1].votes[voter]))
+  assert.deepEqual(after, decodeActivityData(f.redis.raw))
+  await w.close()
+})
+
+test('a losing claim cannot deliver a reminder rescheduled beyond the due window by another writer', async () => {
+  for (const offset of [-86400001, 60000]) {
+    const f = fixture()
+    await f.created()
+    f.advance(10000)
+    const original = f.redis.eval.bind(f.redis)
+    let changed = false
+    f.redis.eval = async (script, input) => {
+      if (!changed) {
+        changed = true
+        await new ActivityStore(f.redis).update(data => { data.records[0].dueAt = f.now() + offset })
+      }
+      return await original(script, input)
+    }
+    const w = worker(f)
+    const instance = w.create()
+    assert.equal(await instance.tick(), 0)
+    assert.equal(changed, true)
+    assert.equal(await instance.tick(), 0)
+    assert.equal(w.messages.length, 0)
+    assert.equal((await f.store.read()).records[0].state, offset < 0 ? 'expired' : 'pending')
+    await instance.close()
+  }
+})
+
+test('a lifecycle write checks the final UTF-8 wire size and never caches an unacknowledged edit', async () => {
+  const f = fixture()
+  const id = await f.created()
+  const before = await f.store.read()
+  const padded = { ...before, padding: '' }
+  padded.padding = 'x'.repeat(ACTIVITY_LIMITS.bytes - Buffer.byteLength(JSON.stringify(padded)))
+  f.redis.raw = JSON.stringify(padded)
+  const full = await f.store.read()
+  const commits = f.redis.commits
+  await assert.rejects(f.store.transition(id, () => ({ token: 'a'.repeat(32) })), /exceeds budget/)
+  assert.equal(f.redis.commits, commits)
+  assert.equal(await f.store.read(), full)
+  assert.equal((await f.store.read()).records[0].token, '')
+  f.redis.eval = async () => 0
+  await assert.rejects(f.store.transition(id, () => ({ remaining: 0 })), /busy/)
+  assert.equal(await f.store.read(), full)
+  assert.equal(full.records[0].remaining, 1)
 })
