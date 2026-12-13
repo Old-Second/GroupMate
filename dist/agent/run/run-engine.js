@@ -1833,7 +1833,12 @@ export class RunEngine {
                 const startedAt = this.#safeMonotonicNow();
                 let turn;
                 try {
-                    turn = await this.#providerCall(request, signal, timeoutMs);
+                    const dispatch = runtime.onContextDispatch;
+                    turn = await this.#providerCall(request, signal, timeoutMs, dispatch === undefined ? undefined : () => {
+                        const included = current.contextPlan?.included;
+                        dispatch(spanId => included?.some(item => item.spanId === spanId &&
+                            item.representation === 'raw' && item.wireCount > 0) === true, attemptKind === 'retry' || attemptKind === 'recovery');
+                    });
                 }
                 catch (error) {
                     const activeRuntimeMs = boundedMonotonicDurationMs(startedAt, this.#safeMonotonicNow());
@@ -2588,7 +2593,7 @@ export class RunEngine {
                 payload: { completionKind: completion.kind }
             }]);
     }
-    async #providerCall(request, runSignal, timeoutMs) {
+    async #providerCall(request, runSignal, timeoutMs, onDispatch) {
         this.#assertNotAborted(runSignal);
         const controller = new AbortController();
         let timedOut = false;
@@ -2612,10 +2617,13 @@ export class RunEngine {
                         : new RunAbortedError());
                 }, { once: true });
             });
-            return await Promise.race([
-                this.#adapter.complete(request, controller.signal),
-                abortPromise
-            ]);
+            const pending = this.#adapter.complete(request, controller.signal);
+            // Observe the actual handoff only after reservation, cancellation and authority checks.
+            try {
+                onDispatch?.();
+            }
+            catch { /* Diagnostics cannot change provider execution. */ }
+            return await Promise.race([pending, abortPromise]);
         }
         finally {
             clearTimeout(timer);

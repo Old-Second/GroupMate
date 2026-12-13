@@ -10,7 +10,7 @@ const outcomes = Object.freeze({
     notSaved: '未保存', indexReady: '索引成功', indexFailed: '索引失败',
     recallOff: '检索关闭', recallDenied: '检索受限', recallEmpty: '检索为空',
     recallHit: '检索命中', recallFailed: '检索失败', injected: '已注入', omitted: '未注入',
-    modelRetry: '回答重试', answered: '生成文字', unanswered: '未生成文字'
+    modelRetry: '回答重试', answered: '生成文字', unanswered: '未生成文字', deferred: '等待审批'
 });
 const pathKeys = Object.freeze(Object.keys(paths));
 const outcomeKeys = Object.freeze(Object.keys(outcomes));

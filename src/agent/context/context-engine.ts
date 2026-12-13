@@ -209,6 +209,11 @@ function legacyRef (kind: string, value: string): string {
   return `${kind}:${legacyHash(kind, value)}`
 }
 
+/** Stable source span identity, shared with delivery diagnostics without decoding prompt text. */
+export function contextItemSpanId (item: Pick<ContextItem, 'id' | 'atomicGroupId'>): string {
+  return legacyRef('span-group', item.atomicGroupId ?? item.id)
+}
+
 function canonicalLegacyMessages (items: readonly ContextItem[]): readonly ModelMessage[] {
   try {
     return canonicalizeModelMessages(Object.freeze(items.map(item => {
@@ -431,7 +436,7 @@ function ordinaryGroupProjection (
     messages[index] as ModelMessage
   )))
   const span = createContextSpanV1(Object.freeze({
-    spanId: legacyRef('span-group', groupKey),
+    spanId: contextItemSpanId(first),
     namespaceRef,
     kind: 'message' as const,
     source: strictSource,

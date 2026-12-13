@@ -169,6 +169,8 @@ export interface RunContextPlanningRequest {
 }
 
 export interface RunRuntimeBinding {
+  /** Live observers can test source membership. No callback is persisted in a checkpoint. */
+  readonly onContextDispatch?: (includesRaw: (spanId: string) => boolean, retry: boolean) => void
   readonly semanticSummaryAllowed?: () => boolean
   readonly checkBoundary?: RunBoundaryGuard
   readonly contextDependencies?: ContextDependencyProof
@@ -2437,7 +2439,13 @@ export class RunEngine {
         const startedAt = this.#safeMonotonicNow()
         let turn: ModelTurn
         try {
-          turn = await this.#providerCall(request, signal, timeoutMs)
+          const dispatch = runtime.onContextDispatch
+          turn = await this.#providerCall(request, signal, timeoutMs, dispatch === undefined ? undefined : () => {
+            const included = current.contextPlan?.included
+            dispatch(spanId => included?.some(item => item.spanId === spanId &&
+              item.representation === 'raw' && item.wireCount > 0) === true,
+            attemptKind === 'retry' || attemptKind === 'recovery')
+          })
         } catch (error) {
           const activeRuntimeMs = boundedMonotonicDurationMs(
             startedAt,
@@ -3337,7 +3345,8 @@ export class RunEngine {
   async #providerCall (
     request: ModelRequest,
     runSignal: AbortSignal,
-    timeoutMs: number
+    timeoutMs: number,
+    onDispatch?: () => void
   ): Promise<ModelTurn> {
     this.#assertNotAborted(runSignal)
     const controller = new AbortController()
@@ -3362,10 +3371,10 @@ export class RunEngine {
             : new RunAbortedError())
         }, { once: true })
       })
-      return await Promise.race([
-        this.#adapter.complete(request, controller.signal),
-        abortPromise
-      ])
+      const pending = this.#adapter.complete(request, controller.signal)
+      // Observe the actual handoff only after reservation, cancellation and authority checks.
+      try { onDispatch?.() } catch { /* Diagnostics cannot change provider execution. */ }
+      return await Promise.race([pending, abortPromise])
     } finally {
       clearTimeout(timer)
       runSignal.removeEventListener('abort', abort)

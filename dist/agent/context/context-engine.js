@@ -148,6 +148,10 @@ function legacyHash(domain, value) {
 function legacyRef(kind, value) {
     return `${kind}:${legacyHash(kind, value)}`;
 }
+/** Stable source span identity, shared with delivery diagnostics without decoding prompt text. */
+export function contextItemSpanId(item) {
+    return legacyRef('span-group', item.atomicGroupId ?? item.id);
+}
 function canonicalLegacyMessages(items) {
     try {
         return canonicalizeModelMessages(Object.freeze(items.map(item => {
@@ -346,7 +350,7 @@ function ordinaryGroupProjection(items, namespaceRef, semanticOrder, referenceAt
     const messages = Object.freeze(items.map(item => ordinaryModelMessage(item, referenceAtMs)));
     const safeItems = Object.freeze(items.map((item, index) => safeOrdinaryItem(item, first.source, trust, messages[index])));
     const span = createContextSpanV1(Object.freeze({
-        spanId: legacyRef('span-group', groupKey),
+        spanId: contextItemSpanId(first),
         namespaceRef,
         kind: 'message',
         source: strictSource,

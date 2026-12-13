@@ -1196,6 +1196,9 @@ test('production preference diagnostics distinguish a store fault, an empty resu
     for (const code of ['recallHit', 'recallEmpty', 'recallFailed'] as const) {
       assert.equal(activity.count('preference', code), 1, code)
     }
+    assert.equal(activity.count('preference', 'injected'), 1)
+    assert.equal(activity.count('preference', 'answered'), 1)
+    assert.equal(activity.count('preference', 'omitted'), 0)
     assert.equal(activity.count('personal', 'recallOff'), 3)
     assert.equal(activity.count('group', 'recallOff'), 3)
   } finally { await graph.shutdown('unit_test') }

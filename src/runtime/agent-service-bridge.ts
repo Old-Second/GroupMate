@@ -1,3 +1,4 @@
+import { observeMemoryTurn } from './observability/memory-turn.js'
 import { noteMemoryActivity, type MemoryActivity } from './observability/memory-activity.js'
 import { captureSceneDependency, sceneBoundary, combineBoundaries } from './SceneBoundary.js'
 import type { ContextDependencyProof, MemoryDependency } from '../agent/context/ContextDependency.js'
@@ -304,6 +305,7 @@ interface ShutdownTarget {
 }
 
 interface PreparedRuntime {
+  readonly memoryTurn?: ReturnType<typeof observeMemoryTurn>
   readonly run: YunzaiAgentToolRun
   readonly progress?: ProgressDelivery
   readonly runtimeFacts: readonly ContextItem[]
@@ -1452,6 +1454,8 @@ export class YunzaiAgentServiceBridge {
       return shutdownEnvelope(requestId, requestObservationContext)
     }
     let request: YunzaiAgentRequestDraft
+    const memoryTurn = observeMemoryTurn(this.#options.memoryActivity)
+    let reply: 'answered' | 'unanswered' | 'deferred' = 'unanswered'
     try {
       if (messageEvidence === null || typeof messageEvidence !== 'object' ||
         typeof messageEvidence.prompt !== 'string' || messageEvidence.prompt.trim() === '') {
@@ -1519,7 +1523,9 @@ export class YunzaiAgentServiceBridge {
       const preferenceFacts = requestKind === 'ordinary_chat'
         ? await this.#preferenceFacts(request)
         : Object.freeze([])
+      memoryTurn?.expect(preferenceFacts)
       this.#prepared.set(requestId, Object.freeze({
+        memoryTurn,
         run: toolRun,
         runtimeFacts: Object.freeze([
           ...preferenceFacts,
@@ -1553,10 +1559,14 @@ export class YunzaiAgentServiceBridge {
               : { presentationLifecycle: options.presentationLifecycle })
           })
       if (result.kind === 'paused') {
-        return await this.displayApprovalOrCancel(result)
+        const displayed = await this.displayApprovalOrCancel(result)
+        if (displayed.kind === 'paused') reply = 'deferred'
+        return displayed
       }
+      if (result.kind === 'completed' && result.completion.kind === 'reply_text') reply = 'answered'
       return result
     } finally {
+      memoryTurn?.finish(reply)
       this.#prepared.delete(requestId)
     }
   }
@@ -2033,6 +2043,7 @@ export function createYunzaiAgentServiceBridge (
         runtime,
         signal
       )
+      runtime.memoryTurn?.expect(memoryContext)
       const authorityInput = { request, event: runtime.event, messageEvidence: runtime.messageEvidence,
         queryText: runtime.messageEvidence.currentRequestText, freshAuthority: true }
       const authority = memoryRecall?.authority === undefined ? undefined : async (refs: readonly MemoryDependency[], boundarySignal: AbortSignal) =>
@@ -2064,6 +2075,7 @@ export function createYunzaiAgentServiceBridge (
         discardSessionHistory,
         binding: Object.freeze({
           ...runtime.run.binding,
+          ...(runtime.memoryTurn === undefined ? {} : { onContextDispatch: runtime.memoryTurn.onContextDispatch }),
           semanticSummaryAllowed: () => {
             const groups = options.config.semanticSummaryGroups
             const scope = request.sessionAddress.scope

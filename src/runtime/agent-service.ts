@@ -230,7 +230,7 @@ export interface AgentServiceRunRuntime {
   readonly discardSessionHistory?: boolean
   readonly binding: Readonly<Pick<
     RunRuntimeBinding,
-    'snapshot' | 'semanticSummaryAllowed' | 'providerRequestMetadata' | 'contextDependencies' | 'checkBoundary' | 'prepareToolContext' | 'contextFor' |
+    'snapshot' | 'semanticSummaryAllowed' | 'onContextDispatch' | 'providerRequestMetadata' | 'contextDependencies' | 'checkBoundary' | 'prepareToolContext' | 'contextFor' |
     'approvalControlContext'
   >>
   readonly progress?: ProgressDelivery
@@ -1727,6 +1727,7 @@ export class AgentService {
     const binding = Object.freeze<RunRuntimeBinding>({
       snapshot: runtime.binding.snapshot,
       ...(summaryAllowed === undefined ? {} : { semanticSummaryAllowed: summaryAllowed }),
+      ...(runtime.binding.onContextDispatch === undefined ? {} : { onContextDispatch: runtime.binding.onContextDispatch }),
       ...(runtime.binding.providerRequestMetadata === undefined
         ? {}
         : { providerRequestMetadata: runtime.binding.providerRequestMetadata }),

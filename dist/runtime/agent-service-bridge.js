@@ -1,3 +1,4 @@
+import { observeMemoryTurn } from './observability/memory-turn.js';
 import { noteMemoryActivity } from './observability/memory-activity.js';
 import { captureSceneDependency, sceneBoundary, combineBoundaries } from './SceneBoundary.js';
 import { memoryContextBoundary, changedContextError, captureMemoryContextProof, provenMemoryContextBoundary } from './MemoryContextBoundary.js';
@@ -929,6 +930,8 @@ export class YunzaiAgentServiceBridge {
             return shutdownEnvelope(requestId, requestObservationContext);
         }
         let request;
+        const memoryTurn = observeMemoryTurn(this.#options.memoryActivity);
+        let reply = 'unanswered';
         try {
             if (messageEvidence === null || typeof messageEvidence !== 'object' ||
                 typeof messageEvidence.prompt !== 'string' || messageEvidence.prompt.trim() === '') {
@@ -978,7 +981,9 @@ export class YunzaiAgentServiceBridge {
             const preferenceFacts = requestKind === 'ordinary_chat'
                 ? await this.#preferenceFacts(request)
                 : Object.freeze([]);
+            memoryTurn?.expect(preferenceFacts);
             this.#prepared.set(requestId, Object.freeze({
+                memoryTurn,
                 run: toolRun,
                 runtimeFacts: Object.freeze([
                     ...preferenceFacts,
@@ -1013,11 +1018,17 @@ export class YunzaiAgentServiceBridge {
                         : { presentationLifecycle: options.presentationLifecycle })
                 });
             if (result.kind === 'paused') {
-                return await this.displayApprovalOrCancel(result);
+                const displayed = await this.displayApprovalOrCancel(result);
+                if (displayed.kind === 'paused')
+                    reply = 'deferred';
+                return displayed;
             }
+            if (result.kind === 'completed' && result.completion.kind === 'reply_text')
+                reply = 'answered';
             return result;
         }
         finally {
+            memoryTurn?.finish(reply);
             this.#prepared.delete(requestId);
         }
     }
@@ -1447,6 +1458,7 @@ export function createYunzaiAgentServiceBridge(options, dependencies) {
                 });
             }
             const memoryContext = await loadPersonalMemoryContext(memoryRecall, options, request, runtime, signal);
+            runtime.memoryTurn?.expect(memoryContext);
             const authorityInput = { request, event: runtime.event, messageEvidence: runtime.messageEvidence,
                 queryText: runtime.messageEvidence.currentRequestText, freshAuthority: true };
             const authority = memoryRecall?.authority === undefined ? undefined : async (refs, boundarySignal) => await memoryRecall.authority(authorityInput, refs, boundarySignal);
@@ -1484,6 +1496,7 @@ export function createYunzaiAgentServiceBridge(options, dependencies) {
                 discardSessionHistory,
                 binding: Object.freeze({
                     ...runtime.run.binding,
+                    ...(runtime.memoryTurn === undefined ? {} : { onContextDispatch: runtime.memoryTurn.onContextDispatch }),
                     semanticSummaryAllowed: () => {
                         const groups = options.config.semanticSummaryGroups;
                         const scope = request.sessionAddress.scope;

@@ -3355,7 +3355,18 @@ test('RunEngine keeps provider retry, context recovery and correction counters s
   const retry = harness([retryable, modelText('重试成功')], {
     onCommittedTraceCandidate: candidate => { retryCandidates.push(candidate) }
   })
-  const retryResult = await retry.engine.start(retry.input)
+  const dispatches: [number, boolean][] = []
+  const retryResult = await retry.engine.start({
+    ...retry.input,
+    runtime: {
+      ...retry.input.runtime,
+      onContextDispatch: (_includesRaw, isRetry) => {
+        dispatches.push([retry.adapter.requests.length, isRetry])
+        throw new Error('diagnostics unavailable')
+      }
+    }
+  })
+  assert.deepEqual(dispatches, [[1, false], [2, true]])
   assert.equal(outputText(retryResult), '重试成功')
   const retried = terminalSnapshot(retryResult)
   assert.deepEqual({

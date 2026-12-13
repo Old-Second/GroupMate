@@ -1269,6 +1269,7 @@ export class AgentService {
         const binding = Object.freeze({
             snapshot: runtime.binding.snapshot,
             ...(summaryAllowed === undefined ? {} : { semanticSummaryAllowed: summaryAllowed }),
+            ...(runtime.binding.onContextDispatch === undefined ? {} : { onContextDispatch: runtime.binding.onContextDispatch }),
             ...(runtime.binding.providerRequestMetadata === undefined
                 ? {}
                 : { providerRequestMetadata: runtime.binding.providerRequestMetadata }),
