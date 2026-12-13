@@ -256,6 +256,13 @@ export class ToolPolicyEngine {
     if (input.definition.permission === 'current_channel') {
       if (!currentTarget(input.target, input.facts)) return deny('target_invalid')
       if (action === null || !input.intent.actions.includes(action)) return deny('explicit_intent_required')
+      if (action === 'poll_vote' && input.intent.pollVote !== undefined) {
+        const { id, choice } = input.intent.pollVote
+        const choices = input.input.choices
+        if (input.input.id !== id || !Array.isArray(choices) || choices.length !== 1 || choices[0] !== choice) {
+          return deny('explicit_intent_required')
+        }
+      }
       if (input.definition.name === 'sendAvatar' && input.pictureSource !== 'current_request') {
         return deny('explicit_intent_required')
       }

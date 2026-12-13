@@ -26,6 +26,7 @@ export type IntentAction =
 export interface IntentEvidence {
   readonly trustedSources: readonly ['current_request']
   readonly actions: readonly IntentAction[]
+  readonly pollVote?: Readonly<{ id: string; choice: number }>
   readonly mentionUserIds: readonly string[]
   readonly explicitTargetIds: readonly string[]
   readonly replyMessageId: string | null
@@ -43,6 +44,15 @@ const scheduleCancellation = /(?:取消|删除|撤销|停止|关闭).{0,24}(?:�
 const scheduleDiscussion = /(?:解释|介绍|讨论|举例|他说|她说|原话|示例).{0,32}(?:提醒|通知|叫醒|喊醒)|(?:提醒|通知|叫醒|喊醒).{0,48}(?:是什么意思|怎么实现|的原理)/
 const imageDiscussion = /(?:解释|介绍|讨论|举例|他说|她说|原话|示例).{0,32}(?:搜图|找图|发图|贴图|甩图|图片搜索|发送图片)|(?:搜图|找图|发图|贴图|甩图|图片搜索|发送图片).{0,32}(?:是什么意思|怎么实现|的原理)/
 const imageLinksOnly = /(?:只要|只需|仅需|只返回|只给).{0,12}(?:链接|地址)/
+
+// A numbered single vote may include command tags, but never a quotation, an
+// explanation, another person's instruction or an additional choice.
+function numberedVote (text: string): IntentEvidence['pollVote'] {
+  const body = text.trim().replace(/^(?:#[\w-]{1,64}[ \t]+){1,2}/u, '')
+  const match = /^(?:请)?(?:给|为)?投票\s*([a-f0-9]{16})(?:\s*投票)?\s*(?:[，,：:]\s*)?我选(?:\s*第)?\s*(10|[1-9])(?:\s*项)?[。.!！]?$/u.exec(body)
+  if (match?.[1] === undefined || match[2] === undefined) return undefined
+  return Object.freeze({ id: match[1], choice: Number(match[2]) })
+}
 
 const actionRules: readonly [IntentAction, RegExp][] = [
   ['poll_create', /(?:发起|创建|组织|开|来个|设置).{0,12}投票|\b(?:create|start)\s+(?:a\s+)?poll\b/i],
@@ -105,8 +115,9 @@ export function extractIntentEvidence (input: IntentEvidenceInput): IntentEviden
   if (typeof input.text !== 'string' || Buffer.byteLength(input.text, 'utf8') > 32 * 1024 || !Array.isArray(input.mentions)) {
     throw new TypeError('intent evidence input is invalid')
   }
+  const pollVote = numberedVote(input.text)
   const actions = actionRules
-    .filter(([action, pattern]) => pattern.test(input.text) &&
+    .filter(([action, pattern]) => (pattern.test(input.text) || (action === 'poll_vote' && pollVote !== undefined)) &&
       !(action === 'mute' && /解除.{0,6}禁言|取消.{0,6}禁言|解禁|\bunmute\b/i.test(input.text)) &&
       !(action === 'schedule_create' && (scheduleCancellation.test(input.text) || scheduleDiscussion.test(input.text))) &&
       !(action === 'image' && (imageDiscussion.test(input.text) || imageLinksOnly.test(input.text))) &&
@@ -122,6 +133,7 @@ export function extractIntentEvidence (input: IntentEvidenceInput): IntentEviden
   return Object.freeze({
     trustedSources: Object.freeze(['current_request'] as const),
     actions: Object.freeze(actions),
+    ...(pollVote === undefined ? {} : { pollVote }),
     mentionUserIds: Object.freeze(mentionUserIds),
     explicitTargetIds: Object.freeze(explicitTargetIds),
     replyMessageId: input.reply === null ? null : identifier(input.reply.messageId, 'reply message ID'),

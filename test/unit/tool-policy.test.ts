@@ -562,3 +562,42 @@ test('unknown profiles and incomplete targets fail closed with stable reason cod
     target: { kind: 'member', groupId: '9', userId: '8' }, intent: intent('把他踢出群')
   }).kind, 'deny')
 })
+
+
+const pollId = 'a12345678de9fa00'
+const pollTool = tool('groupPoll', { effect: 'side_effect', permission: 'current_channel' })
+function voteDecision (text: string, id = pollId, choices: unknown = [2], profile: ToolPolicyProfile = 'compatible') {
+  return decide({ definition: pollTool, profile, args: { operation: 'vote', id, choices },
+    target: { kind: 'group', groupId: '9' }, intent: intent(text) }).kind
+}
+
+test('a current-group numbered vote accepts an explicit ordinal and still requires strict approval', () => {
+  const text = '请给投票 ' + pollId + ' 投票，我选第 2 项。'
+  for (const value of [text, '#chat1 #lunch-2 ' + text, '投票' + pollId + '，我选第2项', '投票 ' + pollId + ' 我选2']) {
+    assert.equal(voteDecision(value), 'allow')
+    assert.equal(voteDecision(value, pollId, [2], 'strict'), 'approval_required')
+  }
+  assert.equal(voteDecision('投票 ' + pollId + ' 我选第 10 项', pollId, [10]), 'allow')
+})
+
+test('a numbered single vote cannot be redirected to a different poll, option or operation', () => {
+  for (const text of ['请给投票 ' + pollId + ' 投票，我选第 2 项。', '投票 ' + pollId + ' 我选2']) {
+    assert.equal(voteDecision(text, 'f12345678de9fa00'), 'deny')
+    for (const invalid of [[1], [2, 3], ['2'], [], null]) assert.equal(voteDecision(text, pollId, invalid), 'deny')
+    for (const operation of ['create', 'cancel', 'close', 'retract']) {
+      assert.equal(decide({ definition: pollTool, args: { operation, id: pollId },
+        target: { kind: 'group', groupId: '9' }, intent: intent(text) }).kind, 'deny')
+    }
+    assert.equal(decide({ definition: pollTool, args: { operation: 'vote', id: pollId, choices: [2] },
+      target: { kind: 'group', groupId: '10' }, intent: intent(text) }).kind, 'deny')
+  }
+})
+
+test('ordinals without an unambiguous current vote do not authorize a side effect', () => {
+  const text = '投票 ' + pollId + ' 我选第 2 项'
+  for (const value of ['我选第 2 项', '投票 我选第 2 项', '投票 abc 我选第 2 项', '解释一下' + text,
+    '不要' + text, '他说“' + text + '”', text + '可以吗', text + '和第3项', text + '，算了',
+    text.replace(' 2 ', ' 11 '), text.replace(' 2 ', ' 0 '), '取消' + text, '帮他' + text, '示例\n' + text]) {
+    assert.equal(voteDecision(value), 'deny', value)
+  }
+})
