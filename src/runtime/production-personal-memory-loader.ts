@@ -1,3 +1,4 @@
+import type { MemoryActivity } from './observability/memory-activity.js'
 import type { MemoryDependency } from '../agent/context/ContextDependency.js'
 import { types as utilTypes } from 'node:util'
 import type { PersonalMemoryCommandPortV1 } from './personal-memory-command.js'
@@ -19,6 +20,7 @@ export interface ProductionPersonalMemoryOperationsPortV1 {
 }
 
 export interface ProductionPersonalMemoryRuntimeV1 {
+  readonly memoryActivity?: MemoryActivity
   readonly recallSource: ProductionPersonalMemoryRecallSourceV1
   readonly operations: ProductionPersonalMemoryOperationsPortV1
   readonly commands: PersonalMemoryCommandPortV1

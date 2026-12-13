@@ -1,3 +1,4 @@
+import { noteMemoryActivity } from './observability/memory-activity.js';
 import { getChatErrorPresentation } from './chat-error-presentation.js';
 import { endAllConversations, endConversation, joinConversation, listConversations, resolveConversationCommandAddress } from './conversation-manager.js';
 import { ordinaryProfile } from './presentation/presentation-profile.js';
@@ -369,9 +370,13 @@ async function runOrdinaryChat(options, event, policy, prompt, forcePicture) {
         const presentation = await presentFinal(options, prepared, presentationSettings, profile, hooks, envelope);
         deliveredSuccess = envelope.kind === 'completed' && envelope.completion.kind === 'reply_text' &&
             presentation.deliveries.some(delivery => delivery.kind === 'sent');
-        if (options.postReplyCandidate !== undefined &&
-            envelope.kind === 'completed' && envelope.completion.kind === 'reply_text' &&
-            presentation.deliveries.some(delivery => delivery.kind === 'sent')) {
+        if (!deliveredSuccess && envelope.kind === 'completed' && envelope.completion.kind === 'reply_text') {
+            noteMemoryActivity(options.memoryActivity, 'personal', 'undelivered');
+        }
+        else if (deliveredSuccess && options.postReplyCandidate === undefined) {
+            noteMemoryActivity(options.memoryActivity, 'personal', 'disabled');
+        }
+        else if (deliveredSuccess && options.postReplyCandidate !== undefined) {
             const candidateInput = Object.freeze({ event, prepared, envelope, presentation });
             void Promise.resolve()
                 .then(async () => await options.postReplyCandidate.enqueue(candidateInput))

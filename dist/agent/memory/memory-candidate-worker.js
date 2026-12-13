@@ -303,8 +303,16 @@ function retryAt(now, attemptCount) {
     const delay = RETRY_DELAYS_MS[attemptCount] ?? RETRY_DELAYS_MS.at(-1);
     return new Date(Date.parse(now) + delay).toISOString();
 }
-export function createMemoryCandidateWorkerV1(optionsValue) {
+export function createMemoryCandidateWorkerV1(optionsValue, observe) {
     const options = parseOptions(optionsValue);
+    const note = (event) => {
+        try {
+            const pending = observe?.(event);
+            if (utilTypes.isPromise(pending))
+                void pending.catch(() => undefined);
+        }
+        catch { /* Observation never participates in queue or audit decisions. */ }
+    };
     let running = false;
     const recordAudit = async (input) => {
         const provenance = input.candidate === null
@@ -330,10 +338,19 @@ export function createMemoryCandidateWorkerV1(optionsValue) {
     };
     const processJob = async (jobValue, signal) => {
         const job = parseMemoryExtractionJobV1(jobValue);
+        // An attempt can time out before an uncooperative adapter settles. Count its current
+        // stage once and keep any later settlement or audit retry from recounting a write.
+        let failure = 'admissionFailed';
         await withTimeout(async (boundedSignal) => {
+            const done = (event) => {
+                if (!boundedSignal.aborted)
+                    note(event);
+                failure = undefined;
+            };
             const policy = parsePolicyDecision(await options.policy.decide(job, boundedSignal));
             const now = readNow(options.now);
             if (policy.status === 'disabled') {
+                done('policyChanged');
                 await recordAudit({
                     job,
                     candidate: null,
@@ -345,7 +362,9 @@ export function createMemoryCandidateWorkerV1(optionsValue) {
                 });
                 return;
             }
+            failure = 'extractionFailed';
             const extracted = parseMemoryExtractorResultV1(await options.extractor.extract(job, boundedSignal), job);
+            done(extracted.status === 'no_op' ? 'noFact' : 'extracted');
             if (extracted.status === 'no_op') {
                 await recordAudit({
                     job,
@@ -359,8 +378,10 @@ export function createMemoryCandidateWorkerV1(optionsValue) {
                 return;
             }
             for (const candidate of extracted.candidates) {
+                failure = 'notSaved';
                 const valueRejection = memoryCandidateValueRejectionReasonV1(job, candidate);
                 if (valueRejection !== null) {
+                    done('notSaved');
                     await recordAudit({
                         job,
                         candidate,
@@ -375,6 +396,7 @@ export function createMemoryCandidateWorkerV1(optionsValue) {
                 const provenance = deriveMemoryCandidateProvenanceV1(job, candidate);
                 const classification = parseClassification(await options.classifier.classify(Object.freeze({ job, candidate, provenance }), boundedSignal));
                 if (classification.status === 'duplicate') {
+                    done('unchanged');
                     await recordAudit({
                         job,
                         candidate,
@@ -407,6 +429,7 @@ export function createMemoryCandidateWorkerV1(optionsValue) {
                     throw new CandidateRetryErrorV1(result.status === 'capacity' ? 'proposal_capacity' : 'proposal_unavailable');
                 }
                 if (result.status === 'denied') {
+                    done('notSaved');
                     await recordAudit({
                         job,
                         candidate,
@@ -422,6 +445,7 @@ export function createMemoryCandidateWorkerV1(optionsValue) {
                 if (result.outcome !== expectedOutcome) {
                     throw new CandidateRetryErrorV1('sink_contract');
                 }
+                done(result.status === 'unchanged' ? 'unchanged' : result.outcome === 'approved' ? 'saved' : 'pending');
                 await recordAudit({
                     job,
                     candidate,
@@ -434,7 +458,11 @@ export function createMemoryCandidateWorkerV1(optionsValue) {
                     signal: boundedSignal
                 });
             }
-        }, signal);
+        }, signal).catch((error) => {
+            if (failure !== undefined)
+                note(failure);
+            throw error;
+        });
     };
     return Object.freeze({
         async runBatch(signal) {
@@ -443,6 +471,7 @@ export function createMemoryCandidateWorkerV1(optionsValue) {
             if (isAborted(signal))
                 return emptyBatch('aborted');
             if (readRss(options.rssBytes) > MEMORY_CANDIDATE_WORKER_MAX_RSS_BYTES_V1) {
+                note('paused');
                 return emptyBatch('resource_paused');
             }
             running = true;
@@ -498,6 +527,7 @@ export function createMemoryCandidateWorkerV1(optionsValue) {
                             reasonCode
                         });
                         if (retry.status === 'retried') {
+                            note('retried');
                             retried += 1;
                             continue;
                         }
@@ -521,8 +551,10 @@ export function createMemoryCandidateWorkerV1(optionsValue) {
                                 continue;
                             }
                             const dead = await options.queue.deadLetter(mutation);
-                            if (dead.status === 'dead_lettered')
+                            if (dead.status === 'dead_lettered') {
+                                note('exhausted');
                                 deadLettered += 1;
+                            }
                         }
                     }
                 }

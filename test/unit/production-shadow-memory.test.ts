@@ -69,7 +69,9 @@ async function setup (t: TestContext, mode: 'explicit' | 'shadow' | 'automatic' 
   }
   const db = new DatabaseSync(path.join(directory, 'personal-memory.sqlite'), { readOnly: true })
   t.after(() => db.close())
-  return { directory, runtime, send, db, requests, usage, admissions }
+  const activity = runtime.memoryActivity!
+  activity.setEnabled(true)
+  return { directory, runtime, send, db, requests, usage, admissions, activity }
 }
 
 for (const mode of ['shadow', 'automatic'] as const) {
@@ -164,6 +166,10 @@ test('admission failures report only a bounded stage/outcome and leave ordinary 
   await runtime.postReplyCandidate!.enqueue(input('我喜欢红茶'))
   await runtime.waitForCandidateIdle!()
   assert.deepEqual(admissions.at(-1), { stage: 'queue', outcome: 'accepted' })
+  assert.equal(runtime.memoryActivity!.count('personal', 'identity'), 1)
+  assert.equal(runtime.memoryActivity!.count('personal', 'ineligible'), 1)
+  assert.equal(runtime.memoryActivity!.count('personal', 'queued'), 1)
+  assert.equal(runtime.memoryActivity!.count('personal', 'pending'), 1)
 })
 
 test('kernel run refs become namespaced memory provenance; invalid refs never reach the queue', async t => {
@@ -252,6 +258,7 @@ test('explicit and opted-out sessions do not create queues or make candidate req
     await runtime.waitForCandidateIdle!()
     assert.equal(requests.length, 0)
     assert.equal(existsSync(path.join(directory, 'personal-memory-extraction.sqlite')), false)
+    assert.equal(runtime.memoryActivity!.count('personal', 'disabled'), 1)
   }
 })
 
@@ -315,6 +322,10 @@ test('automatic production defaults to participation, approves a sourced distinc
   const proposal = JSON.parse(String(db.prepare('SELECT proposal_wire FROM proposals').get()!.proposal_wire))
   assert.equal(proposal.state, 'approved')
   assert.equal(proposal.consentRequirement, 'owner_policy')
+  for (const code of ['queued', 'extracted', 'saved', 'indexReady'] as const) {
+    assert.equal(runtime.memoryActivity!.count('personal', code), 1)
+  }
+  assert.equal(runtime.memoryActivity!.count('personal', 'pending'), 0)
   assert.match(proposal.consentPolicyRef, /^policy:[a-f0-9]{64}$/)
   assert.equal(proposal.sources[0].messageId, request.prepared.evidence.currentMessageId)
   assert.equal(db.prepare('SELECT count(*) AS n FROM heads').get()?.n, 1)
@@ -555,4 +566,42 @@ test('natural-language third-party quotations are not assigned to the current sp
   await runtime.postReplyCandidate!.enqueue(input('我的朋友说：“我喜欢红茶”。'))
   await runtime.waitForCandidateIdle!()
   assert.equal(db.prepare('SELECT count(*) AS n FROM proposals').get()?.n, 0)
+})
+
+test('personal no-fact results and bounded queue refusals are independent of model failures', async t => {
+  const { runtime, activity } = await setup(t, 'automatic', async () => turn('{"candidates":[]}'))
+  await Promise.all([1, 2, 3].map(() => runtime.postReplyCandidate!.enqueue(input('我喜欢喝薄荷茶'))))
+  await runtime.waitForCandidateIdle!()
+  assert.equal(activity.count('personal', 'queueRejected'), 1)
+  assert.equal(activity.count('personal', 'queued'), 2)
+  assert.equal(activity.count('personal', 'noFact'), 2)
+  assert.equal(activity.count('personal', 'extractionFailed'), 0)
+  assert.equal(activity.count('personal', 'saved'), 0)
+})
+
+test('personal extraction failure records one retry and no false no-fact or index result', async t => {
+  const { runtime, activity } = await setup(t, 'automatic', async () => { throw new Error('unavailable') })
+  await runtime.postReplyCandidate!.enqueue(input('我喜欢喝薄荷茶'))
+  await runtime.waitForCandidateIdle!()
+  assert.equal(activity.count('personal', 'extractionFailed'), 1)
+  assert.equal(activity.count('personal', 'retried'), 1)
+  assert.equal(activity.count('personal', 'indexReady'), 0)
+  assert.equal(activity.count('personal', 'noFact'), 0)
+})
+
+test('a committed personal fact and failed derived index are both reported', async t => {
+  const { directory, runtime, db, activity } = await setup(t, 'automatic')
+  const lexical = new DatabaseSync(path.join(directory, 'personal-memory-lexical.sqlite'))
+  try {
+    lexical.exec(`CREATE TRIGGER refuse_test_insert BEFORE INSERT ON lexical_documents
+      BEGIN SELECT RAISE(ABORT, 'test-only'); END`)
+    await runtime.postReplyCandidate!.enqueue(input('我喜欢喝薄荷茶'))
+    await runtime.waitForCandidateIdle!()
+    assert.equal(db.prepare('SELECT count(*) AS n FROM heads').get()?.n, 1)
+    assert.equal(lexical.prepare('SELECT count(*) AS n FROM lexical_documents').get()?.n, 0)
+    assert.equal(activity.count('personal', 'saved'), 1)
+    assert.equal(activity.count('personal', 'indexFailed'), 1)
+    assert.equal(activity.count('personal', 'indexReady'), 0)
+    assert.equal(activity.count('personal', 'retried'), 0)
+  } finally { lexical.close() }
 })

@@ -187,6 +187,7 @@ function fixture (input: Readonly<{
   settings?: PresentationSettings
   presentationResult?: PresentationResult
   candidateEnqueue?: (input: unknown) => Promise<void>
+  memoryActivity?: YunzaiChatControllerOptions['memoryActivity']
   activeParticipation?: YunzaiChatControllerOptions['activeParticipation']
 }> = {}) {
   const calls: string[] = []
@@ -357,6 +358,7 @@ function fixture (input: Readonly<{
         assert.equal(JSON.stringify(entry).includes('你好呀'), false)
       }
     },
+    ...(input.memoryActivity === undefined ? {} : { memoryActivity: input.memoryActivity }),
     ...(input.candidateEnqueue === undefined
       ? {}
       : {
@@ -612,12 +614,15 @@ test('post-reply candidate extraction rejects unresolved and non-visible present
     })
   ])
   for (const outcome of outcomes) {
+    const stages: string[] = []
     const current = fixture({
+      memoryActivity: (path, stage) => { stages.push(path + '/' + stage) },
       presentationResult: outcome,
       candidateEnqueue: async () => undefined
     })
     await current.controller.chatgpt1(event())
     assert.equal(current.candidateInputs.length, 0, outcome.outcome)
+    assert.deepEqual(stages, ['personal/undelivered'])
   }
 
   const paused = fixture({

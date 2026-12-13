@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { MemoryActivity } from '../../src/runtime/observability/memory-activity.js'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import type { ModelRequest, ModelTurn } from '../../src/agent/model/model-adapter.js'
@@ -968,9 +969,11 @@ test('journal drain cannot replace the original bridge shutdown rejection', asyn
 
 test('production personal memory runtime closes exactly once with the agent graph', async () => {
   let closeCalls = 0
+  const memoryActivity = new MemoryActivity()
   const baseOptions = options(() => undefined)
   const graph = createProductionYunzaiAgent({
     ...baseOptions,
+    memoryActivity,
     personalMemoryRuntime: Object.freeze({
       recallSource: Object.freeze({
         recall: async () => Object.freeze({
@@ -985,6 +988,7 @@ test('production personal memory runtime closes exactly once with the agent grap
     })
   })
 
+  assert.equal(graph.observability.metrics.memory, memoryActivity)
   assert.equal(await graph.shutdown('unit_test'), 0)
   assert.equal(await graph.shutdown('ignored'), 0)
   assert.equal(closeCalls, 1)

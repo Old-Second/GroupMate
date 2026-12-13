@@ -1,3 +1,4 @@
+import type { MemoryActivity } from './observability/memory-activity.js'
 import { participationMode } from '../agent/participation/ParticipationContract.js'
 import { ParticipationShadow } from './participation/ParticipationShadow.js'
 import { ActiveParticipationHost } from './participation/ActiveParticipationHost.js'
@@ -238,6 +239,8 @@ export interface ProductionYunzaiAgentOptions {
   readonly pictureRenderer: GroupMatePictureRenderer
   readonly tts: TtsReplyPort
   readonly modelFactory: () => ProductionModelPort
+  /** Process-level counters, independent of the optional recall capability. */
+  readonly memoryActivity?: MemoryActivity
   readonly personalMemoryRuntime?: Readonly<{
     readonly recallSource: NonNullable<
     YunzaiAgentServiceBridgeDependencies['personalMemoryRecallSource']
@@ -379,6 +382,7 @@ export class ProductionObservabilityRuntime {
     readonly logger?: ProductionYunzaiAgentOptions['bridge']['logger']
     readonly requestObservationMonitor?: RequestObservationPublisher
     readonly initialLevel: ObservabilityLevel
+    readonly memoryActivity?: MemoryActivity
     readonly usageAggregation?: boolean
     readonly now: () => Date
   }) {
@@ -409,6 +413,7 @@ export class ProductionObservabilityRuntime {
       }
     })
     this.metrics = new MetricsRegistry({
+      ...(options.memoryActivity === undefined ? {} : { memory: options.memoryActivity }),
       admission: options.admission,
       runStoreUsage: async () => await options.runStore.observationUsage(),
       traceStoreUsage: async () => await this.traceStore.usage(),
@@ -780,6 +785,7 @@ export function createProductionYunzaiAgent (
   const admission = new RunAdmission({ client: options.bridge.redis })
   const proactiveCoordination = new ProactiveCoordination(() => now().getTime())
   const observability = new ProductionObservabilityRuntime({
+    memoryActivity: options.memoryActivity,
     redis: options.bridge.redis,
     runStore,
     admission,
@@ -984,6 +990,7 @@ export function createProductionYunzaiAgent (
     presenter,
     completionCoordinator,
     diagnostics,
+    memoryActivity: observability.metrics.memory.record,
     ...(options.personalMemoryRuntime?.postReplyCandidate === undefined ? {} : {
       postReplyCandidate: options.personalMemoryRuntime.postReplyCandidate
     }),

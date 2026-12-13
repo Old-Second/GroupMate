@@ -1,3 +1,4 @@
+import { noteMemoryActivity } from './observability/memory-activity.js';
 import { createHash } from 'node:crypto';
 import { isManualMemoryEnrollmentPolicy } from './ManualMemoryEnrollment.js';
 import { chmodSync, existsSync } from 'node:fs';
@@ -53,7 +54,10 @@ export function createProductionShadowMemoryV1(options) {
     // Reject overload before retaining event/host objects or doing member lookups.
     const enqueues = new Set();
     const enabled = () => options.mode() === 'shadow' || options.mode() === 'automatic';
-    const report = (stage, outcome) => {
+    const note = (outcome) => noteMemoryActivity(options.activity, 'personal', outcome);
+    const report = (stage, outcome, state) => {
+        note(state ?? (outcome === 'failed' || outcome === 'timeout' ? 'admissionFailed'
+            : stage === 'participant' || stage === 'scope' ? 'identity' : 'ineligible'));
         try {
             options.onAdmission?.(Object.freeze({ stage, outcome }));
         }
@@ -212,9 +216,13 @@ export function createProductionShadowMemoryV1(options) {
                             // Canonical approval remains authoritative if a rebuildable projection is unavailable,
                             // but an approved memory that never reached the index must not fail silently.
                             try {
-                                await options.onApproved?.();
+                                if (options.onApproved !== undefined) {
+                                    await options.onApproved();
+                                    note('indexReady');
+                                }
                             }
                             catch {
+                                note('indexFailed');
                                 try {
                                     options.onDerivedIndexFailure?.('candidate.approved');
                                 }
@@ -223,7 +231,7 @@ export function createProductionShadowMemoryV1(options) {
                         }
                         return result;
                     } }
-            });
+            }, note);
         }
         catch (error) {
             queue = null;
@@ -244,7 +252,9 @@ export function createProductionShadowMemoryV1(options) {
         active = (async () => {
             for (let batch = 0; batch < 2; batch += 1) {
                 rerun = false;
-                await worker.runBatch(controller.signal);
+                const batchResult = await worker.runBatch(controller.signal);
+                if (batchResult.status === 'unavailable')
+                    note('queueRejected');
                 if (!rerun || closed || controller.signal.aborted || !enabled())
                     break;
             }
@@ -252,10 +262,16 @@ export function createProductionShadowMemoryV1(options) {
             .finally(() => { active = null; activeSignal = null; });
     };
     const enqueue = async (input) => {
-        if (closed || !enabled() || input.envelope.kind !== 'completed' ||
-            input.envelope.completion.kind !== 'reply_text' ||
-            !input.presentation.deliveries.some(delivery => delivery.kind === 'sent'))
+        if (closed || !enabled()) {
+            note('disabled');
             return;
+        }
+        if (input.envelope.kind !== 'completed' ||
+            input.envelope.completion.kind !== 'reply_text' ||
+            !input.presentation.deliveries.some(delivery => delivery.kind === 'sent')) {
+            note('undelivered');
+            return;
+        }
         const evidence = input.prepared.evidence;
         const prompt = evidence.speakerText.normalize('NFC').replace(/\r\n?/g, '\n').trim();
         // Only this speaker's own words are evidence: a quoted message, an image and its OCR
@@ -337,7 +353,7 @@ export function createProductionShadowMemoryV1(options) {
                 enrollment = await options.enrollment.read({ schemaVersion: 1, namespace, access }, controller.signal);
             }
             if (enrollment.status !== 'found') {
-                report(stage, 'rejected');
+                report(stage, 'rejected', enrollment.status === 'not_enrolled' ? 'disabled' : 'admissionFailed');
                 return;
             }
             stage = 'job';
@@ -355,19 +371,22 @@ export function createProductionShadowMemoryV1(options) {
                 enqueuedAt: instant, assistantReply: reply });
             stage = 'authorization';
             if (await abortable(authorize(job, controller.signal), controller.signal) === null) {
-                report(stage, 'rejected');
+                report(stage, 'rejected', enrollment.policy.state !== 'opted_in' ||
+                    enrollment.policy.candidateMode === 'off' ? 'disabled' : 'policyChanged');
                 return;
             }
             stage = 'queue';
             openQueue();
             if (queue !== null && !closed && !controller.signal.aborted) {
                 const result = await queue.enqueue(job, controller.signal);
-                report(stage, result.status === 'stored' || result.status === 'unchanged' ? 'accepted' : 'rejected');
+                report(stage, result.status === 'stored' || result.status === 'unchanged' ? 'accepted' : 'rejected', result.status === 'stored' ? 'queued' : result.status === 'unchanged' ? 'duplicateJob' : 'queueRejected');
                 kick();
             }
+            else
+                note('queueRejected');
         }
         catch {
-            report(stage, controller.signal.aborted ? 'timeout' : 'failed');
+            report(stage, controller.signal.aborted ? 'timeout' : 'failed', stage === 'queue' ? 'queueRejected' : 'admissionFailed');
         }
         finally {
             clearTimeout(timeout);
@@ -375,8 +394,14 @@ export function createProductionShadowMemoryV1(options) {
     };
     const postReplyCandidate = Object.freeze({
         async enqueue(input) {
-            if (closed || !enabled() || enqueues.size >= 2)
+            if (closed || !enabled()) {
+                note('disabled');
                 return;
+            }
+            if (enqueues.size >= 2) {
+                note('queueRejected');
+                return;
+            }
             const pending = enqueue(input).catch(() => undefined);
             enqueues.add(pending);
             try {

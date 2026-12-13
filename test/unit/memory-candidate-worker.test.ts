@@ -60,6 +60,7 @@ function candidate (
 
 function fixture (input: {
   readonly currentJob: MemoryExtractionJobV1
+  readonly observer?: (value: string) => void
   readonly policy?: unknown
   readonly extractor?: (job: MemoryExtractionJobV1, signal?: AbortSignal) => Promise<unknown>
   readonly classify?: () => Promise<unknown>
@@ -113,7 +114,7 @@ function fixture (input: {
         }
       }
     }
-  })
+  }, input.observer)
   return Object.freeze({
     database,
     queue,
@@ -270,7 +271,9 @@ test('transient extractor failure schedules durable retry and does not acknowled
 test('extraction timeout aborts the adapter and schedules a durable retry', async () => {
   const currentJob = job({ tag: 'timeout' })
   let observedAbort = false
+  const progress: string[] = []
   const current = fixture({
+    observer: value => { progress.push(value) },
     currentJob,
     extractor: async (_current, signal) => await new Promise<never>(() => {
       signal?.addEventListener('abort', () => { observedAbort = true }, { once: true })
@@ -285,6 +288,7 @@ test('extraction timeout aborts the adapter and schedules a durable retry', asyn
       status: 'processed', claimed: 1, completed: 0, retried: 1, deadLettered: 0
     })
     assert.equal(observedAbort, true)
+    assert.deepEqual(progress, ['extractionFailed', 'retried'])
     assert.equal(current.database.prepare(`
       SELECT last_reason_code FROM memory_extraction_jobs
     `).get()?.last_reason_code, 'extraction_timeout')
@@ -415,4 +419,21 @@ test('dead-letter deletion waits until its durable audit can be recorded', async
   } finally {
     current.database.close()
   }
+})
+
+test('observer failures do not change durable candidate approval or acknowledgements', async () => {
+  const currentJob = job({ tag: 'observer' })
+  const progress: string[] = []
+  const current = fixture({ currentJob, observer: value => {
+    progress.push(value)
+    throw new Error('diagnostics offline')
+  } })
+  try {
+    await current.queue.enqueue(currentJob)
+    const batch = await current.worker.runBatch()
+    assert.equal(batch.completed, 1)
+    assert.equal(batch.retried, 0)
+    assert.equal(current.submissions.length, 1)
+    assert.deepEqual(progress, ['extracted', 'pending'])
+  } finally { current.database.close() }
 })

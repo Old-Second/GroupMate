@@ -752,7 +752,10 @@ const productionAgent = initializeProductionYunzaiAgent({
   pictureRenderer,
   tts,
   modelFactory: () => modelPort,
-  ...(personalMemoryRuntime === null ? {} : { personalMemoryRuntime })
+  ...(personalMemoryRuntime === null ? {} : {
+    personalMemoryRuntime,
+    memoryActivity: personalMemoryRuntime.memoryActivity
+  })
 })
 
 const startupInventory = await productionAgent.inspectStartupInventory()

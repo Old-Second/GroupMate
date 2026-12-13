@@ -183,6 +183,7 @@ export class ProductionObservabilityRuntime {
             }
         });
         this.metrics = new MetricsRegistry({
+            ...(options.memoryActivity === undefined ? {} : { memory: options.memoryActivity }),
             admission: options.admission,
             runStoreUsage: async () => await options.runStore.observationUsage(),
             traceStoreUsage: async () => await this.traceStore.usage(),
@@ -527,6 +528,7 @@ export function createProductionYunzaiAgent(options) {
     const admission = new RunAdmission({ client: options.bridge.redis });
     const proactiveCoordination = new ProactiveCoordination(() => now().getTime());
     const observability = new ProductionObservabilityRuntime({
+        memoryActivity: options.memoryActivity,
         redis: options.bridge.redis,
         runStore,
         admission,
@@ -695,6 +697,7 @@ export function createProductionYunzaiAgent(options) {
         presenter,
         completionCoordinator,
         diagnostics,
+        memoryActivity: observability.metrics.memory.record,
         ...(options.personalMemoryRuntime?.postReplyCandidate === undefined ? {} : {
             postReplyCandidate: options.personalMemoryRuntime.postReplyCandidate
         }),

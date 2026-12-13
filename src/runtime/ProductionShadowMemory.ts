@@ -1,3 +1,4 @@
+import { noteMemoryActivity, type MemoryActivitySink, type MemoryOutcome } from './observability/memory-activity.js'
 import { createHash } from 'node:crypto'
 import { isManualMemoryEnrollmentPolicy } from './ManualMemoryEnrollment.js'
 import { chmodSync, existsSync } from 'node:fs'
@@ -32,6 +33,7 @@ export interface ShadowMemoryAdmissionDiagnosticV1 {
 }
 
 interface ShadowOptions {
+  readonly activity?: MemoryActivitySink
   readonly database: DatabaseSync
   readonly queueLocation: string
   readonly botInstanceId: string
@@ -78,8 +80,11 @@ export function createProductionShadowMemoryV1 (options: ShadowOptions) {
   const enqueues = new Set<Promise<void>>()
 
   const enabled = (): boolean => options.mode() === 'shadow' || options.mode() === 'automatic'
+  const note = (outcome: MemoryOutcome): void => noteMemoryActivity(options.activity, 'personal', outcome)
   const report = (stage: ShadowMemoryAdmissionDiagnosticV1['stage'],
-    outcome: ShadowMemoryAdmissionDiagnosticV1['outcome']): void => {
+    outcome: ShadowMemoryAdmissionDiagnosticV1['outcome'], state?: MemoryOutcome): void => {
+    note(state ?? (outcome === 'failed' || outcome === 'timeout' ? 'admissionFailed'
+      : stage === 'participant' || stage === 'scope' ? 'identity' : 'ineligible'))
     try { options.onAdmission?.(Object.freeze({ stage, outcome })) } catch {}
   }
   const contextFor = async (job: MemoryExtractionJobV1, signal?: AbortSignal) => {
@@ -223,13 +228,19 @@ export function createProductionShadowMemoryV1 (options: ShadowOptions) {
           if ((result.status === 'stored' || result.status === 'unchanged') && result.outcome === 'approved') {
             // Canonical approval remains authoritative if a rebuildable projection is unavailable,
             // but an approved memory that never reached the index must not fail silently.
-            try { await options.onApproved?.() } catch {
+            try {
+              if (options.onApproved !== undefined) {
+                await options.onApproved()
+                note('indexReady')
+              }
+            } catch {
+              note('indexFailed')
               try { options.onDerivedIndexFailure?.('candidate.approved') } catch {}
             }
           }
           return result
         } }
-      })
+      }, note)
     } catch (error) { queue = null; queueDatabase = null; database.close(); throw error }
   }
   const kick = (): void => {
@@ -240,16 +251,21 @@ export function createProductionShadowMemoryV1 (options: ShadowOptions) {
     active = (async () => {
       for (let batch = 0; batch < 2; batch += 1) {
         rerun = false
-        await worker!.runBatch(controller.signal)
+        const batchResult = await worker!.runBatch(controller.signal)
+        if (batchResult.status === 'unavailable') note('queueRejected')
         if (!rerun || closed || controller.signal.aborted || !enabled()) break
       }
     })().catch(() => undefined)
       .finally(() => { active = null; activeSignal = null })
   }
   const enqueue = async (input: Parameters<PostReplyMemoryCandidatePortV1['enqueue']>[0]): Promise<void> => {
-    if (closed || !enabled() || input.envelope.kind !== 'completed' ||
+    if (closed || !enabled()) { note('disabled'); return }
+    if (input.envelope.kind !== 'completed' ||
       input.envelope.completion.kind !== 'reply_text' ||
-      !input.presentation.deliveries.some(delivery => delivery.kind === 'sent')) return
+      !input.presentation.deliveries.some(delivery => delivery.kind === 'sent')) {
+      note('undelivered')
+      return
+    }
     const evidence = input.prepared.evidence
     const prompt = evidence.speakerText.normalize('NFC').replace(/\r\n?/g, '\n').trim()
     // Only this speaker's own words are evidence: a quoted message, an image and its OCR
@@ -322,7 +338,10 @@ export function createProductionShadowMemoryV1 (options: ShadowOptions) {
           }) }, controller.signal)
         enrollment = await options.enrollment.read({ schemaVersion: 1, namespace, access }, controller.signal)
       }
-      if (enrollment.status !== 'found') { report(stage, 'rejected'); return }
+      if (enrollment.status !== 'found') {
+        report(stage, 'rejected', enrollment.status === 'not_enrolled' ? 'disabled' : 'admissionFailed')
+        return
+      }
       stage = 'job'
       const reply = [...input.envelope.completion.text.normalize('NFC')].slice(0, 500).join('').trim()
       if (!RUN_REF_PATTERN.test(input.envelope.runRef)) { report(stage, 'rejected'); return }
@@ -334,20 +353,28 @@ export function createProductionShadowMemoryV1 (options: ShadowOptions) {
           enrollment.policy.candidateMode === 'policy_approved' ? 'automatic' : 'shadow', priority: 'asserted',
         enqueuedAt: instant, assistantReply: reply })
       stage = 'authorization'
-      if (await abortable(authorize(job, controller.signal), controller.signal) === null) { report(stage, 'rejected'); return }
+      if (await abortable(authorize(job, controller.signal), controller.signal) === null) {
+        report(stage, 'rejected', enrollment.policy.state !== 'opted_in' ||
+          enrollment.policy.candidateMode === 'off' ? 'disabled' : 'policyChanged')
+        return
+      }
       stage = 'queue'
       openQueue()
       if (queue !== null && !closed && !controller.signal.aborted) {
         const result = await queue.enqueue(job, controller.signal)
-        report(stage, result.status === 'stored' || result.status === 'unchanged' ? 'accepted' : 'rejected')
+        report(stage, result.status === 'stored' || result.status === 'unchanged' ? 'accepted' : 'rejected',
+          result.status === 'stored' ? 'queued' : result.status === 'unchanged' ? 'duplicateJob' : 'queueRejected')
         kick()
-      }
-    } catch { report(stage, controller.signal.aborted ? 'timeout' : 'failed') }
+      } else note('queueRejected')
+    } catch {
+      report(stage, controller.signal.aborted ? 'timeout' : 'failed', stage === 'queue' ? 'queueRejected' : 'admissionFailed')
+    }
     finally { clearTimeout(timeout) }
   }
   const postReplyCandidate: PostReplyMemoryCandidatePortV1 = Object.freeze({
     async enqueue (input) {
-      if (closed || !enabled() || enqueues.size >= 2) return
+      if (closed || !enabled()) { note('disabled'); return }
+      if (enqueues.size >= 2) { note('queueRejected'); return }
       const pending = enqueue(input).catch(() => undefined)
       enqueues.add(pending)
       try { await pending } finally { enqueues.delete(pending) }

@@ -29,6 +29,7 @@ test('real entry and command shell preserve the default-off lazy boundary', asyn
   assert.doesNotMatch(entry, /from '\.\/dist\/runtime\/production-personal-memory-runtime\.js'/)
   assert.match(entry, /deploymentMode: \(\) => Config\.personalMemoryMode/)
   assert.match(entry, /if \(personalMemoryRuntime !== null\) \{[\s\S]*configureProductionPersonalMemoryCommandPortV1/)
+  assert.match(entry, /memoryActivity: personalMemoryRuntime\.memoryActivity/)
   assert.match(loader, /if \(mode === null \|\| mode === 'off'\) return null[\s\S]*await import\('\.\/production-personal-memory-runtime\.js'\)/)
   assert.match(app, /from '\.\.\/dist\/runtime\/personal-memory-command\.js'/)
   assert.doesNotMatch(app, /production-personal-memory-(?:loader|runtime)\.js/)

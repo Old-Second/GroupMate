@@ -1,3 +1,4 @@
+import { MemoryActivity } from './observability/memory-activity.js'
 import { canonicalMemoryAuthorityStamp, validateCanonicalMemoryDependencies } from './CanonicalMemoryBoundary.js'
 import { parseContextDependencyProof, type MemoryDependency } from '../agent/context/ContextDependency.js'
 import { randomBytes } from 'node:crypto'
@@ -550,6 +551,7 @@ function createExportDeliveryRuntime (storageDirectory: string) {
 export async function createProductionPersonalMemoryRuntimeV1 (
   options: ProductionPersonalMemoryRuntimeOptionsV1
 ): Promise<ProductionPersonalMemoryRuntimeV1> {
+  const memoryActivity = new MemoryActivity()
   mkdirSync(options.storageDirectory, { recursive: true, mode: 0o700 })
   const canonicalLocation = path.join(options.storageDirectory, CANONICAL_FILE)
   const lexicalLocation = path.join(options.storageDirectory, LEXICAL_FILE)
@@ -669,6 +671,7 @@ export async function createProductionPersonalMemoryRuntimeV1 (
       source
     })
     shadow = options.candidateModel === undefined ? undefined : createProductionShadowMemoryV1({
+      activity: memoryActivity.record,
       database: canonical.database,
       queueLocation: path.join(options.storageDirectory, 'personal-memory-extraction.sqlite'),
       botInstanceId: options.botInstanceId, mode: options.deploymentMode,
@@ -736,6 +739,7 @@ export async function createProductionPersonalMemoryRuntimeV1 (
     let closed = false
     retention.start()
     return Object.freeze({
+      memoryActivity,
       recallSource: Object.freeze({
         authority: async (input: unknown, refs: readonly MemoryDependency[], signal: AbortSignal) => {
           try {
@@ -822,6 +826,7 @@ export async function createProductionPersonalMemoryRuntimeV1 (
       close: async () => {
         if (closed) return
         closed = true
+        memoryActivity.setEnabled(false)
         await retention?.close()
         await groupLearning?.close()
         await shadow?.close()

@@ -1,3 +1,4 @@
+import { MemoryActivity } from './observability/memory-activity.js';
 import { canonicalMemoryAuthorityStamp, validateCanonicalMemoryDependencies } from './CanonicalMemoryBoundary.js';
 import { parseContextDependencyProof } from '../agent/context/ContextDependency.js';
 import { randomBytes } from 'node:crypto';
@@ -435,6 +436,7 @@ function createExportDeliveryRuntime(storageDirectory) {
     });
 }
 export async function createProductionPersonalMemoryRuntimeV1(options) {
+    const memoryActivity = new MemoryActivity();
     mkdirSync(options.storageDirectory, { recursive: true, mode: 0o700 });
     const canonicalLocation = path.join(options.storageDirectory, CANONICAL_FILE);
     const lexicalLocation = path.join(options.storageDirectory, LEXICAL_FILE);
@@ -543,6 +545,7 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
             source
         });
         shadow = options.candidateModel === undefined ? undefined : createProductionShadowMemoryV1({
+            activity: memoryActivity.record,
             database: canonical.database,
             queueLocation: path.join(options.storageDirectory, 'personal-memory-extraction.sqlite'),
             botInstanceId: options.botInstanceId, mode: options.deploymentMode,
@@ -610,6 +613,7 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
         let closed = false;
         retention.start();
         return Object.freeze({
+            memoryActivity,
             recallSource: Object.freeze({
                 authority: async (input, refs, signal) => {
                     try {
@@ -710,6 +714,7 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                 if (closed)
                     return;
                 closed = true;
+                memoryActivity.setEnabled(false);
                 await retention?.close();
                 await groupLearning?.close();
                 await shadow?.close();
