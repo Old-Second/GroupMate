@@ -4,7 +4,11 @@ import { Buffer } from 'node:buffer'
 import { performance } from 'node:perf_hooks'
 import type { AgentMessage } from '../contracts/content.js'
 import { completionFromTerminalOutput } from '../contracts/completion.js'
-import { hasInternalReplyBlock } from './FinalReplyPolicy.js'
+import {
+  estimateProtocolMessageTokens,
+  planModelTurnTransition,
+  type ModelTurnTransitionPlan
+} from './model-turn-transition.js'
 import {
   AgentError,
   serializeAgentError,
@@ -12,8 +16,7 @@ import {
 } from '../contracts/error.js'
 import {
   parseProviderAttemptEventPayload,
-  type AgentEvent,
-  type AgentEventType
+  type AgentEvent
 } from '../contracts/event.js'
 import type { SessionAddress } from '../contracts/identity.js'
 import { contextArtifactRefsRetainedOrCleared } from '../context/context-artifact-ref-transition.js'
@@ -34,7 +37,7 @@ import type {
   ModelUsage,
   ProviderRequestMetadata
 } from '../model/model-adapter.js'
-import { ModelProviderError, modelProtocolError } from '../model/model-adapter.js'
+import { ModelProviderError } from '../model/model-adapter.js'
 import { parseJsonValue, type JsonObject, type JsonValue } from '../model/json-value.js'
 import type { OpenAICompatibleProfile } from '../model/openai-compatible-profile.js'
 import {
@@ -110,7 +113,7 @@ import {
   type RunObservationCountersV1
 } from './run-observation.js'
 import { createRequestRef, createRunRef } from './run-reference.js'
-import { createRunEvent } from './run-events.js'
+import { createRunEvent, type EventDraft } from './run-events.js'
 import { isTerminalRunStatus, type RunStatus } from './run-state.js'
 import {
   RunReferenceConflictError,
@@ -135,7 +138,6 @@ import {
   cancelToolExecutionLedger,
   countScheduledToolAttempts,
   completeToolExecutionLedger,
-  createToolExecutionLedger,
   failRecoveredToolExecutionLedger,
   failToolExecutionLedger,
   resetToolExecutionLedgerForRecovery,
@@ -274,11 +276,6 @@ export interface RunEngineOptions {
   readonly contentJournal?: RunContentJournal
 }
 
-interface EventDraft {
-  readonly type: AgentEventType
-  readonly payload?: AgentEvent['payload']
-}
-
 interface ModelAttemptState {
   readonly checkpoint: RunCheckpoint
   readonly counters: RunBudgetCounters
@@ -304,23 +301,6 @@ interface ModelAttemptResult extends ModelAttemptState {
   readonly occurredAt: string
   readonly budgetError: AgentError | null
 }
-
-interface ModelTurnCommitPlan {
-  readonly kind: 'commit'
-  readonly status: RunStatus
-  readonly changes: RunCheckpointChanges
-  readonly drafts: readonly EventDraft[]
-}
-
-interface ModelTurnFailurePlan {
-  readonly kind: 'fail'
-  readonly error: AgentError
-  readonly changes: RunCheckpointChanges
-  readonly drafts: readonly EventDraft[]
-  readonly detailOverride?: Readonly<Record<string, string | number | boolean | null>>
-}
-
-type ModelTurnTransitionPlan = ModelTurnCommitPlan | ModelTurnFailurePlan
 
 interface TerminalModelAttemptResult {
   readonly terminal: true
@@ -801,10 +781,6 @@ function isAbortError (error: unknown): boolean {
   return error instanceof RunAbortedError ||
     (error instanceof DOMException && error.name === 'AbortError') ||
     (error instanceof Error && error.name === 'AbortError')
-}
-
-function estimatedTokensFor (value: unknown): number {
-  return Math.max(1, Math.ceil(Buffer.byteLength(JSON.stringify(value), 'utf8') / 4))
 }
 
 function terminalResult (
@@ -2836,116 +2812,13 @@ export class RunEngine {
         }
       )
       common = Object.freeze({ ...common, reasoningSegments })
-      const finishReason = turn.finishReason
-      const toolCalls = turn.toolCalls
-      const refusal = turn.refusal
-      const text = turn.text
-      const rawProviderState = turn.providerState
-      const completedEvent: EventDraft = {
-        type: 'model.completed',
-        payload: {
-          kind: correction ? 'correction' : 'normal',
-          finishReason,
-          toolCallCount: toolCalls.length
-        }
-      }
-      if (refusal !== undefined && refusal.length > 0) {
-        return Object.freeze({
-          kind: 'fail',
-          error: modelProtocolError('provider_refusal'),
-          changes: common,
-          drafts: Object.freeze([attemptedEvent, completedEvent]),
-          detailOverride: Object.freeze({ reason: 'provider_refusal' })
-        })
-      }
-
-      if (toolCalls.length > 0) {
-        if (correction || finishReason !== 'tool_calls') {
-          return Object.freeze({
-            kind: 'fail',
-            error: modelProtocolError(
-              correction ? 'correction_contains_tool_calls' : 'tool_calls_finish_reason_missing'
-            ),
-            changes: common,
-            drafts: Object.freeze([attemptedEvent, completedEvent])
-          })
-        }
-        const priorCallIds = new Set(checkpoint.toolLedgers.flatMap(ledger => (
-          ledger.calls.map(call => call.callId)
-        )))
-        if (toolCalls.some(call => priorCallIds.has(call.callId))) {
-          return Object.freeze({
-            kind: 'fail',
-            error: modelProtocolError('invalid_tool_call_identity'),
-            changes: common,
-            drafts: Object.freeze([attemptedEvent, completedEvent])
-          })
-        }
-        let ledger: ToolExecutionLedger
-        try {
-          ledger = createToolExecutionLedger(checkpoint.step, toolCalls)
-        } catch {
-          return Object.freeze({
-            kind: 'fail',
-            error: modelProtocolError('invalid_tool_call_identity'),
-            changes: common,
-            drafts: Object.freeze([attemptedEvent, completedEvent])
-          })
-        }
-        const providerState = rawProviderState === undefined
-          ? undefined
-          : parseProviderTurnState(rawProviderState)
-        if (providerState !== undefined &&
-          (providerState.profileId !== checkpoint.profileId ||
-            providerState.profileVersion !== checkpoint.profileVersion)) {
-          throw new TypeError('assistant provider state profile is invalid')
-        }
-        const assistant: ModelMessage = Object.freeze({
-          role: 'assistant',
-          content: text.length === 0 ? null : text,
-          toolCalls: Object.freeze(ledger.calls.map(call => Object.freeze({
-            callId: call.callId,
-            name: call.toolName,
-            argumentsText: call.argumentsText,
-            arguments: call.arguments
-          }))),
-          ...(providerState === undefined ? {} : { providerState })
-        })
-        const generationPlanner = checkpoint.contextRuntimeMode === 'generation_planner'
-        const messages = generationPlanner
-          ? attempted.messages
-          : Object.freeze([...attempted.messages, assistant])
-        const estimatedInputTokens = generationPlanner
-          ? attempted.estimatedInputTokens
-          : attempted.estimatedInputTokens + estimatedTokensFor(assistant)
-        return Object.freeze({
-          kind: 'commit',
-          status: 'evaluating_tools',
-          changes: Object.freeze({
-            ...common,
-            messages,
-            estimatedInputTokens,
-            ...(generationPlanner
-              ? { pendingContextMessages: Object.freeze([assistant]) }
-              : {}),
-            toolLedgers: Object.freeze([...checkpoint.toolLedgers, ledger]),
-            preparedBatch: null,
-            interruption: null
-          }),
-          drafts: Object.freeze([
-            attemptedEvent,
-            completedEvent,
-            {
-              type: 'tool.batch_planned' as const,
-              payload: { step: checkpoint.step, callCount: ledger.calls.length }
-            }
-          ])
-        })
-      }
-
-      const normalizedText = text.normalize('NFC').trim()
-      if (finishReason === 'stop' && normalizedText.length > 0 && !hasInternalReplyBlock(normalizedText)) {
-        const output = this.#assistantMessage(checkpoint, normalizedText)
+      const decision = planModelTurnTransition(
+        checkpoint, attempted, turn, correction, common, attemptedEvent
+      )
+      if (decision.kind === 'fail' || decision.kind === 'commit') return decision
+      const { completedEvent } = decision
+      if (decision.kind === 'reply') {
+        const output = this.#assistantMessage(checkpoint, decision.text)
         const completion = completionFromTerminalOutput({
           requestKind: checkpoint.requestKind,
           output,
@@ -2957,7 +2830,7 @@ export class RunEngine {
           changes: Object.freeze({
             ...common,
             output,
-            ...(rawProviderState === undefined ? {} : { terminalProviderState: parseProviderTurnState(rawProviderState) }),
+            ...(decision.providerState === undefined ? {} : { terminalProviderState: parseProviderTurnState(decision.providerState) }),
             completion
           }),
           drafts: Object.freeze([
@@ -2971,25 +2844,6 @@ export class RunEngine {
         })
       }
 
-      if (correction) {
-        return Object.freeze({
-          kind: 'fail',
-          error: modelProtocolError('invalid_correction_response'),
-          changes: common,
-          drafts: Object.freeze([attemptedEvent, completedEvent])
-        })
-      }
-      if (checkpoint.contextRuntimeMode === 'generation_planner') {
-        return Object.freeze({
-          kind: 'commit',
-          status: 'calling_model',
-          changes: Object.freeze({
-            ...common,
-            forceCorrection: true
-          }),
-          drafts: Object.freeze([attemptedEvent, completedEvent])
-        })
-      }
       try {
         const budget = this.#runBudget(checkpoint)
         let correctionCounters = budget.recordCorrection(counters)
@@ -3211,7 +3065,7 @@ export class RunEngine {
     const estimatedInputTokens = generationPlanner
       ? checkpoint.estimatedInputTokens
       : checkpoint.estimatedInputTokens +
-        toolMessages.reduce((total, message) => total + estimatedTokensFor(message), 0)
+        toolMessages.reduce((total, message) => total + estimateProtocolMessageTokens(message), 0)
     const pendingContextMessages = generationPlanner
       ? Object.freeze([...checkpoint.pendingContextMessages, ...toolMessages])
       : checkpoint.pendingContextMessages

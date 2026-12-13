@@ -1,12 +1,12 @@
 import { Buffer } from 'node:buffer';
 import { performance } from 'node:perf_hooks';
 import { completionFromTerminalOutput } from '../contracts/completion.js';
-import { hasInternalReplyBlock } from './FinalReplyPolicy.js';
+import { estimateProtocolMessageTokens, planModelTurnTransition } from './model-turn-transition.js';
 import { AgentError, serializeAgentError } from '../contracts/error.js';
 import { parseProviderAttemptEventPayload } from '../contracts/event.js';
 import { contextArtifactRefsRetainedOrCleared } from '../context/context-artifact-ref-transition.js';
 import { contextWireHash } from '../context/context-plan.js';
-import { ModelProviderError, modelProtocolError } from '../model/model-adapter.js';
+import { ModelProviderError } from '../model/model-adapter.js';
 import { parseJsonValue } from '../model/json-value.js';
 import { resolveModelCapabilitySnapshot } from '../model/model-capability.js';
 import { canonicalSessionKey } from '../session/conversation-scope.js';
@@ -33,7 +33,7 @@ import { SEMANTIC_SUMMARY_LIMITS } from '../context/SemanticSummaryPort.js';
 import { estimateModelMessagesTokens } from '../context/context-token-estimator.js';
 import { calculateModelCost } from '../model/model-cost.js';
 import { buildPresentationTrace } from './presentation-trace-builder.js';
-import { applyToolPreflight, cancelToolExecutionLedger, countScheduledToolAttempts, completeToolExecutionLedger, createToolExecutionLedger, failRecoveredToolExecutionLedger, failToolExecutionLedger, resetToolExecutionLedgerForRecovery, resolveToolApproval, toolLedgerHasIndeterminate, toolLedgerHasUnresolvedNonRead, toolLedgerHasVisibleOutput, toolLedgerModelMessages, toolLedgerRequiresToolDisabledFinalResponse } from './tool-ledger.js';
+import { applyToolPreflight, cancelToolExecutionLedger, countScheduledToolAttempts, completeToolExecutionLedger, failRecoveredToolExecutionLedger, failToolExecutionLedger, resetToolExecutionLedgerForRecovery, resolveToolApproval, toolLedgerHasIndeterminate, toolLedgerHasUnresolvedNonRead, toolLedgerHasVisibleOutput, toolLedgerModelMessages, toolLedgerRequiresToolDisabledFinalResponse } from './tool-ledger.js';
 class ModelAttemptFailure extends Error {
     agentError;
     checkpoint;
@@ -402,9 +402,6 @@ function isAbortError(error) {
     return error instanceof RunAbortedError ||
         (error instanceof DOMException && error.name === 'AbortError') ||
         (error instanceof Error && error.name === 'AbortError');
-}
-function estimatedTokensFor(value) {
-    return Math.max(1, Math.ceil(Buffer.byteLength(JSON.stringify(value), 'utf8') / 4));
 }
 function terminalResult(checkpoint, terminal) {
     if (checkpoint.status === 'completed') {
@@ -2147,111 +2144,12 @@ export class RunEngine {
                 reasoning: turn.reasoning
             });
             common = Object.freeze({ ...common, reasoningSegments });
-            const finishReason = turn.finishReason;
-            const toolCalls = turn.toolCalls;
-            const refusal = turn.refusal;
-            const text = turn.text;
-            const rawProviderState = turn.providerState;
-            const completedEvent = {
-                type: 'model.completed',
-                payload: {
-                    kind: correction ? 'correction' : 'normal',
-                    finishReason,
-                    toolCallCount: toolCalls.length
-                }
-            };
-            if (refusal !== undefined && refusal.length > 0) {
-                return Object.freeze({
-                    kind: 'fail',
-                    error: modelProtocolError('provider_refusal'),
-                    changes: common,
-                    drafts: Object.freeze([attemptedEvent, completedEvent]),
-                    detailOverride: Object.freeze({ reason: 'provider_refusal' })
-                });
-            }
-            if (toolCalls.length > 0) {
-                if (correction || finishReason !== 'tool_calls') {
-                    return Object.freeze({
-                        kind: 'fail',
-                        error: modelProtocolError(correction ? 'correction_contains_tool_calls' : 'tool_calls_finish_reason_missing'),
-                        changes: common,
-                        drafts: Object.freeze([attemptedEvent, completedEvent])
-                    });
-                }
-                const priorCallIds = new Set(checkpoint.toolLedgers.flatMap(ledger => (ledger.calls.map(call => call.callId))));
-                if (toolCalls.some(call => priorCallIds.has(call.callId))) {
-                    return Object.freeze({
-                        kind: 'fail',
-                        error: modelProtocolError('invalid_tool_call_identity'),
-                        changes: common,
-                        drafts: Object.freeze([attemptedEvent, completedEvent])
-                    });
-                }
-                let ledger;
-                try {
-                    ledger = createToolExecutionLedger(checkpoint.step, toolCalls);
-                }
-                catch {
-                    return Object.freeze({
-                        kind: 'fail',
-                        error: modelProtocolError('invalid_tool_call_identity'),
-                        changes: common,
-                        drafts: Object.freeze([attemptedEvent, completedEvent])
-                    });
-                }
-                const providerState = rawProviderState === undefined
-                    ? undefined
-                    : parseProviderTurnState(rawProviderState);
-                if (providerState !== undefined &&
-                    (providerState.profileId !== checkpoint.profileId ||
-                        providerState.profileVersion !== checkpoint.profileVersion)) {
-                    throw new TypeError('assistant provider state profile is invalid');
-                }
-                const assistant = Object.freeze({
-                    role: 'assistant',
-                    content: text.length === 0 ? null : text,
-                    toolCalls: Object.freeze(ledger.calls.map(call => Object.freeze({
-                        callId: call.callId,
-                        name: call.toolName,
-                        argumentsText: call.argumentsText,
-                        arguments: call.arguments
-                    }))),
-                    ...(providerState === undefined ? {} : { providerState })
-                });
-                const generationPlanner = checkpoint.contextRuntimeMode === 'generation_planner';
-                const messages = generationPlanner
-                    ? attempted.messages
-                    : Object.freeze([...attempted.messages, assistant]);
-                const estimatedInputTokens = generationPlanner
-                    ? attempted.estimatedInputTokens
-                    : attempted.estimatedInputTokens + estimatedTokensFor(assistant);
-                return Object.freeze({
-                    kind: 'commit',
-                    status: 'evaluating_tools',
-                    changes: Object.freeze({
-                        ...common,
-                        messages,
-                        estimatedInputTokens,
-                        ...(generationPlanner
-                            ? { pendingContextMessages: Object.freeze([assistant]) }
-                            : {}),
-                        toolLedgers: Object.freeze([...checkpoint.toolLedgers, ledger]),
-                        preparedBatch: null,
-                        interruption: null
-                    }),
-                    drafts: Object.freeze([
-                        attemptedEvent,
-                        completedEvent,
-                        {
-                            type: 'tool.batch_planned',
-                            payload: { step: checkpoint.step, callCount: ledger.calls.length }
-                        }
-                    ])
-                });
-            }
-            const normalizedText = text.normalize('NFC').trim();
-            if (finishReason === 'stop' && normalizedText.length > 0 && !hasInternalReplyBlock(normalizedText)) {
-                const output = this.#assistantMessage(checkpoint, normalizedText);
+            const decision = planModelTurnTransition(checkpoint, attempted, turn, correction, common, attemptedEvent);
+            if (decision.kind === 'fail' || decision.kind === 'commit')
+                return decision;
+            const { completedEvent } = decision;
+            if (decision.kind === 'reply') {
+                const output = this.#assistantMessage(checkpoint, decision.text);
                 const completion = completionFromTerminalOutput({
                     requestKind: checkpoint.requestKind,
                     output,
@@ -2263,7 +2161,7 @@ export class RunEngine {
                     changes: Object.freeze({
                         ...common,
                         output,
-                        ...(rawProviderState === undefined ? {} : { terminalProviderState: parseProviderTurnState(rawProviderState) }),
+                        ...(decision.providerState === undefined ? {} : { terminalProviderState: parseProviderTurnState(decision.providerState) }),
                         completion
                     }),
                     drafts: Object.freeze([
@@ -2274,25 +2172,6 @@ export class RunEngine {
                             payload: { completionKind: completion.kind }
                         }
                     ])
-                });
-            }
-            if (correction) {
-                return Object.freeze({
-                    kind: 'fail',
-                    error: modelProtocolError('invalid_correction_response'),
-                    changes: common,
-                    drafts: Object.freeze([attemptedEvent, completedEvent])
-                });
-            }
-            if (checkpoint.contextRuntimeMode === 'generation_planner') {
-                return Object.freeze({
-                    kind: 'commit',
-                    status: 'calling_model',
-                    changes: Object.freeze({
-                        ...common,
-                        forceCorrection: true
-                    }),
-                    drafts: Object.freeze([attemptedEvent, completedEvent])
                 });
             }
             try {
@@ -2472,7 +2351,7 @@ export class RunEngine {
         const estimatedInputTokens = generationPlanner
             ? checkpoint.estimatedInputTokens
             : checkpoint.estimatedInputTokens +
-                toolMessages.reduce((total, message) => total + estimatedTokensFor(message), 0);
+                toolMessages.reduce((total, message) => total + estimateProtocolMessageTokens(message), 0);
         const pendingContextMessages = generationPlanner
             ? Object.freeze([...checkpoint.pendingContextMessages, ...toolMessages])
             : checkpoint.pendingContextMessages;

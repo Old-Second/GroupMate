@@ -4,6 +4,11 @@ import {
   type AgentEventType
 } from '../contracts/event.js'
 
+export interface EventDraft {
+  readonly type: AgentEventType
+  readonly payload?: AgentEvent['payload']
+}
+
 export interface CreateRunEventInput {
   readonly eventId: string
   readonly runId: string

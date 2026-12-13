@@ -3117,6 +3117,12 @@ test('RunEngine returns one ordered terminal result for unknown, failed and deni
   const result = await fixture.engine.start(fixture.input)
 
   assert.equal(outputText(result), '已说明结果')
+  const batch = fixture.observedEvents.filter(event => event.type === 'tool.batch_planned')
+  assert.equal(batch.length, 1)
+  assert.deepEqual(batch[0]?.payload, { step: 0, callCount: 3 })
+  assert.deepEqual(fixture.events.slice(4, 8), [
+    'model.attempted', 'model.completed', 'tool.batch_planned', 'tool.requested'
+  ])
   const toolMessages = fixture.adapter.requests[1]?.messages.filter(message => message.role === 'tool') ?? []
   assert.deepEqual(toolMessages.map(message => message.role === 'tool' && message.toolCallId), [
     'call-unknown', 'call-failed', 'call-denied'
