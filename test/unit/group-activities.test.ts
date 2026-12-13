@@ -703,3 +703,66 @@ test('the production dispatch budget expires at exactly 45 seconds and never abo
   assert.equal((await f.store.read()).records[0].state, 'completed')
   await w.close()
 })
+
+test('cron fields and expressions never fall back to one-time execution or perform a write', async () => {
+  const f = fixture()
+  let cases = 0
+  for (const expression of ['* * * * *', '0 30 7 * * ?', '@hourly', '*/2 5-8 * * 1,3']) {
+    for (const field of ['cron', 'cronExpression', 'crontab', 'schedule']) {
+      await assert.rejects(f.perform('reminder', { ...reminder, [field]: expression }), /cron/i)
+      await assert.rejects(f.perform('poll', { ...poll, [field]: expression }), /cron/i)
+      cases += 2
+    }
+    await assert.rejects(f.perform('reminder', { ...reminder, delaySeconds: 0, at: expression }))
+    await assert.rejects(f.perform('poll', { ...poll, closesAt: expression }))
+  }
+  assert.equal(cases, 32)
+  assert.equal(f.redis.commits, 0)
+  // Punctuation and literal cron strings in reminder text are not scheduling instructions.
+  const text = '讲解 */5 * * * * 和 #工具 命令'
+  await f.created({ ...reminder, text })
+  f.advance(10_000)
+  const scheduled = worker(f)
+  assert.equal(await scheduled.create().tick(), 1)
+  assert.equal(scheduled.messages.length, 1)
+  assert.ok(scheduled.messages[0].includes(text))
+})
+
+test('128 simultaneous deadlines deliver at most one per tick and never replay 20 unknown receipts', async () => {
+  const f = fixture()
+  await f.created()
+  const template = (await f.store.read()).records[0]
+  const records = Array.from({ length: ACTIVITY_LIMITS.records }, (_, i) => ({
+    ...template, id: i.toString(16).padStart(16, '0'), requestKey: i.toString(16).padStart(64, '0'),
+    groupId: String(9000 + Math.floor(i / 8)), content: '#工具 ' + i
+  }))
+  f.redis.raw = JSON.stringify({ schemaVersion: 1, records })
+  assert.ok(Buffer.byteLength(f.redis.raw) <= ACTIVITY_LIMITS.bytes)
+  f.advance(10_000)
+  const issued = new Set<string>()
+  let duplicates = 0, releases = 0
+  const open = () => new ActivityWorker({ store: f.store, now: f.now, acquire: async record => ({
+    authorize: async () => 'allowed', deliver: async text => {
+      if (issued.has(record.id) || !text.includes(record.content)) duplicates++
+      issued.add(record.id)
+      return issued.size <= 20 ? 'outcome_unknown' : 'sent'
+    }, release: async () => { releases++ }
+  }) })
+  let w = open()
+  try {
+    for (let tick = 0; tick < 128; tick++) {
+      if (tick === 20) { await w.close(); w = open() }
+      await w.tick()
+      assert.equal(issued.size, tick + 1)
+      assert.equal(releases, tick + 1)
+      f.advance(5_000)
+    }
+    f.advance(ACTIVITY_LIMITS.leaseMs + 1)
+    assert.equal(await w.tick(), 0)
+    const result = (await f.store.read()).records
+    assert.equal(result.filter(r => r.state === 'indeterminate').length, 20)
+    assert.equal(result.filter(r => r.state === 'completed').length, 108)
+    assert.equal(duplicates, 0)
+    assert.equal(releases, 128)
+  } finally { await w.close() }
+})

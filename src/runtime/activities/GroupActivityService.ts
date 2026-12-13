@@ -71,6 +71,9 @@ export class GroupActivityService {
     const moderator = facts.actor.isBotMaster || ['admin', 'owner'].includes(facts.actorGroupRole)
     const now = this.now()
     const operation = input.operation
+    if (operation === 'create' && Object.keys(input).some(key => /^(?:cron(?:[_-]?(?:expression|expr|tab))?|schedule)$/i.test(key))) {
+      throw new TypeError('不支持 cron 表达式。请指定具体时间或有次数上限的固定间隔。')
+    }
     const notifyUserIds = kind === 'reminder' && operation === 'create'
       ? await notificationRecipients(input.notifyTargets, facts, recipientLookup, now, signal) : []
     const scoped = (r: GroupActivity): boolean => r.kind === kind && r.botId === facts.botId && r.groupId === groupId
