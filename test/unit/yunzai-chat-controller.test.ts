@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { legacyProviderCommandPattern } from '../../src/runtime/provider-mode-policy.js'
 import { ActiveParticipationHost } from '../../src/runtime/participation/ActiveParticipationHost.js'
 import type { PresentationRouteV1 } from '../../src/agent/contracts/interaction.js'
 import type { ChatReplyEnvelope } from '../../src/runtime/agent-service.js'
@@ -747,4 +748,33 @@ test('duplicate ordinary host selection stays silent while unavailable qualifica
   const unavailable = fixture({ activeParticipation: () => undefined })
   await unavailable.controller.chatgpt1(event())
   assert.equal(unavailable.agentInputs.length, 1)
+})
+
+
+test('prefix routing delivers the complete body once for g, p, t and a control and keeps chat1 priority', async () => {
+  for (const [msg, prompt, method] of [
+    ['#chatplease help', 'please help', 'chatgpt'],
+    ['#chatgood morning', 'good morning', 'chatgpt'],
+    ['#chattest', 'test', 'chatgpt'],
+    ['#chatabc', 'abc', 'chatgpt'],
+    ['#chat1 你好', '你好', 'chatgpt1']
+  ] as const) {
+    const current = fixture()
+    const first = current.controller.hostRules().find(rule => new RegExp(rule.reg).test(msg))
+    assert.equal(legacyProviderCommandPattern.test(msg), false)
+    assert.equal(first?.fnc, method)
+    await current.controller[method](event({ msg, message: [{ type: 'text', text: msg }], atme: false }))
+    assert.equal(current.agentInputs.length, 1)
+    assert.equal(current.presentationInputs.length, 1)
+    assert.deepEqual(current.requestInputs.map(value => (value as { prompt: string }).prompt), [prompt])
+  }
+})
+
+test('legacy model aliases are intercepted before the prefix catch-all and chatgpt help stays outside it', () => {
+  const rules = fixture().controller.hostRules()
+  const route = (msg: string) => legacyProviderCommandPattern.test(msg)
+    ? 'unsupported' : rules.find(rule => new RegExp(rule.reg).test(msg))?.fnc
+  assert.equal(route('#chatglm 是什么'), 'unsupported')
+  assert.equal(route('#图片chatglm 是什么'), 'unsupported')
+  assert.equal(route('#chatgpt帮助'), undefined)
 })
