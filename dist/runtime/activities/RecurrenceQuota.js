@@ -1,0 +1,226 @@
+import { ACTIVE_PARTICIPATION_LIMITS } from '../../agent/participation/ActiveParticipationPolicy.js';
+// Existing V1 readers retain the cron and global counters when a release is rolled back.
+export const RECURRENCE_QUOTA_KEY = 'GROUPMATE:GREETING:QUOTA:v1';
+export const RECURRENCE_QUOTA_LIMITS = Object.freeze({
+    scopes: 64,
+    defaultDailyPerGroup: 2,
+    maxDailyPerGroup: 8,
+    defaultHourlyGlobal: ACTIVE_PARTICIPATION_LIMITS.globalPerHour,
+    maxHourlyGlobal: ACTIVE_PARTICIPATION_LIMITS.globalPerHour,
+    leaseMs: 300_000,
+    cooldownMs: ACTIVE_PARTICIPATION_LIMITS.cooldownMs,
+    dayMs: 86_400_000,
+    hourMs: 3_600_000,
+    bytes: 16 * 1_024,
+    retentionSeconds: 2 * 86_400
+});
+const IDENTIFIER = /^[0-9]{1,20}$/;
+const SCOPE_KEY = /^[0-9]{1,20}:[0-9]{1,20}$/;
+const casScript = `-- GROUPMATE_GREETING_QUOTA_CAS_V1
+local current = redis.call('GET', KEYS[1]) or ''
+if current ~= ARGV[1] then return 0 end
+if string.len(ARGV[2]) > ${RECURRENCE_QUOTA_LIMITS.bytes} then return -1 end
+redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+return 1`;
+// Redis can queue work across reconnects. A timeout never retries a write or treats it as a permit.
+async function boundedRedis(operation) {
+    let timer;
+    try {
+        return await Promise.race([operation, new Promise((_resolve, reject) => {
+                timer = setTimeout(() => reject(new Error('quota unavailable')), 1_500);
+            })]);
+    }
+    finally {
+        clearTimeout(timer);
+    }
+}
+function boundedLimit(value, fallback, maximum) {
+    return Number.isSafeInteger(value) && value >= 0
+        ? Math.min(value, maximum)
+        : fallback;
+}
+function decodeDocument(raw, time) {
+    if (raw === null)
+        return { schemaVersion: 1, scopes: [], global: [] };
+    if (typeof raw !== 'string' || Buffer.byteLength(raw) > RECURRENCE_QUOTA_LIMITS.bytes)
+        return null;
+    let value;
+    try {
+        value = JSON.parse(raw);
+    }
+    catch {
+        return null;
+    }
+    const limits = RECURRENCE_QUOTA_LIMITS;
+    const stamps = (list, maximum, window) => Array.isArray(list) && list.length <= maximum && list.every(at => Number.isSafeInteger(at) && at >= 0)
+        ? list.filter(at => time - at < window)
+        : null;
+    if (value === null || value.schemaVersion !== 1 || !Array.isArray(value.scopes) ||
+        value.scopes.length > limits.scopes)
+        return null;
+    const global = stamps(value.global, limits.maxHourlyGlobal, limits.hourMs);
+    if (global === null)
+        return null;
+    const scopes = [];
+    const keys = new Set();
+    const unmatched = [...global];
+    for (const scope of value.scopes) {
+        if (typeof scope?.key !== 'string' || !SCOPE_KEY.test(scope.key) || keys.has(scope.key))
+            return null;
+        keys.add(scope.key);
+        const sentAt = stamps(scope.sentAt, limits.maxDailyPerGroup, limits.dayMs);
+        const passiveAt = stamps(scope.passiveAt === undefined ? [] : scope.passiveAt, ACTIVE_PARTICIPATION_LIMITS.groupPerHour, limits.hourMs);
+        const hold = scope.holdUntil;
+        if (sentAt === null || passiveAt === null ||
+            (hold !== undefined && (!Number.isSafeInteger(hold) || hold < 0)))
+            return null;
+        // Each live local charge needs a matching global timestamp, including equal timestamps in different groups.
+        for (const at of [...sentAt, ...passiveAt]) {
+            if (time - at >= limits.hourMs)
+                continue;
+            const index = unmatched.indexOf(at);
+            if (index < 0)
+                return null;
+            unmatched.splice(index, 1);
+        }
+        if (sentAt.length === 0 && passiveAt.length === 0 && (hold ?? 0) <= time)
+            continue;
+        scopes.push({ key: scope.key, sentAt, ...(passiveAt.length ? { passiveAt } : {}),
+            ...(hold !== undefined && hold > time ? { holdUntil: hold } : {}) });
+    }
+    // Older versions can preserve extra global timestamps while dropping optional fields. Do not refund them.
+    return { schemaVersion: 1, scopes, global };
+}
+export class RecurrenceQuota {
+    #client;
+    #now;
+    #dailyPerGroup;
+    #hourlyGlobal;
+    #lastNow = 0;
+    #expectDataUntil = 0;
+    constructor(options) {
+        this.#client = options.client;
+        this.#now = options.now;
+        this.#dailyPerGroup = options.dailyPerGroup ?? (() => undefined);
+        this.#hourlyGlobal = options.hourlyGlobal ?? (() => undefined);
+    }
+    #time() {
+        const time = this.#now();
+        if (!Number.isSafeInteger(time) || time < 0 || time > Number.MAX_SAFE_INTEGER - RECURRENCE_QUOTA_LIMITS.dayMs) {
+            throw new TypeError('invalid quota clock');
+        }
+        this.#lastNow = Math.max(this.#lastNow, time);
+        return this.#lastNow;
+    }
+    async #load() {
+        const raw = await boundedRedis(this.#client.get(RECURRENCE_QUOTA_KEY));
+        const time = this.#time();
+        if (raw === null && time < this.#expectDataUntil)
+            return null;
+        const document = decodeDocument(raw, time);
+        if (document === null)
+            return null;
+        for (const entry of document.scopes) {
+            for (const at of entry.sentAt)
+                this.#expectDataUntil = Math.max(this.#expectDataUntil, at + RECURRENCE_QUOTA_LIMITS.dayMs);
+        }
+        for (const at of document.global)
+            this.#expectDataUntil = Math.max(this.#expectDataUntil, at + RECURRENCE_QUOTA_LIMITS.hourMs);
+        return { raw, document, time };
+    }
+    async #save(raw, document) {
+        const next = JSON.stringify(document);
+        if (Buffer.byteLength(next) > RECURRENCE_QUOTA_LIMITS.bytes)
+            return 'store_unavailable';
+        const result = await boundedRedis(this.#client.eval(casScript, { keys: [RECURRENCE_QUOTA_KEY],
+            arguments: [raw ?? '', next, String(RECURRENCE_QUOTA_LIMITS.retentionSeconds)] }));
+        if (result === 1 || result === '1')
+            return 'saved';
+        return result === 0 || result === '0' ? 'conflict' : 'store_unavailable';
+    }
+    /** A failed or unknown CAS never confers permission. A late write can only consume an unused slot. */
+    async reserve(botId, groupId, source) {
+        const limits = RECURRENCE_QUOTA_LIMITS;
+        const dailyLimit = boundedLimit(this.#dailyPerGroup(), limits.defaultDailyPerGroup, limits.maxDailyPerGroup);
+        const hourlyLimit = boundedLimit(this.#hourlyGlobal(), limits.defaultHourlyGlobal, limits.maxHourlyGlobal);
+        let dailyUsed = 0, hourlyUsed = 0;
+        const reject = (reason) => Object.freeze({
+            decision: Object.freeze({ kind: 'rejected', reason, dailyUsed, dailyLimit, hourlyUsed, hourlyLimit }),
+            current: () => false, release: async () => { }
+        });
+        if (typeof botId !== 'string' || typeof groupId !== 'string' ||
+            !IDENTIFIER.test(botId) || !IDENTIFIER.test(groupId) || (source !== 'cron' && source !== 'bym')) {
+            return reject('identity');
+        }
+        const key = `${botId}:${groupId}`;
+        try {
+            const state = await this.#load();
+            if (state === null)
+                return reject('store_unavailable');
+            const { raw, document, time } = state;
+            let scope = document.scopes.find(entry => entry.key === key);
+            dailyUsed = scope?.sentAt.length ?? 0;
+            hourlyUsed = document.global.length;
+            if (source === 'cron' && dailyUsed >= dailyLimit)
+                return reject('daily_group');
+            if (hourlyUsed >= hourlyLimit)
+                return reject('hourly_global');
+            if (source === 'bym' && (scope?.passiveAt?.length ?? 0) >= ACTIVE_PARTICIPATION_LIMITS.groupPerHour) {
+                return reject('hourly_group');
+            }
+            if (scope === undefined) {
+                if (document.scopes.length >= limits.scopes)
+                    return reject('scope_pressure');
+                scope = { key, sentAt: [] };
+                document.scopes.push(scope);
+            }
+            if ((scope.holdUntil ?? 0) > time ||
+                scope.sentAt.some(at => time - at < limits.cooldownMs) ||
+                scope.passiveAt?.some(at => time - at < limits.cooldownMs))
+                return reject('cooldown');
+            if (source === 'cron')
+                scope.sentAt.push(time);
+            else
+                (scope.passiveAt ??= []).push(time);
+            document.global.push(time);
+            const expires = time + limits.leaseMs;
+            const holdUntil = expires + limits.cooldownMs;
+            scope.holdUntil = holdUntil;
+            const result = await this.#save(raw, document);
+            if (result !== 'saved')
+                return reject(result);
+            this.#expectDataUntil = Math.max(this.#expectDataUntil, time + (source === 'cron' ? limits.dayMs : limits.hourMs));
+            let released = false;
+            return Object.freeze({
+                decision: Object.freeze({ kind: 'allowed',
+                    dailyUsed: scope.sentAt.length, dailyLimit, hourlyUsed: hourlyUsed + 1, hourlyLimit }),
+                current: () => {
+                    try {
+                        return !released && this.#time() < expires;
+                    }
+                    catch {
+                        return false;
+                    }
+                },
+                release: async () => {
+                    if (released)
+                        return;
+                    released = true;
+                    try {
+                        const latest = await this.#load();
+                        const own = latest?.document.scopes.find(entry => entry.key === key);
+                        if (!latest || !own || own.holdUntil !== holdUntil || latest.time >= expires)
+                            return;
+                        // Never refund a call. Conflict or process loss leaves the longer crash hold intact.
+                        own.holdUntil = latest.time + limits.cooldownMs;
+                        await this.#save(latest.raw, latest.document);
+                    }
+                    catch { /* Keep the durable crash hold until its normal expiry. */ }
+                }
+            });
+        }
+        catch {
+            return reject('store_unavailable');
+        }
+    }
+}

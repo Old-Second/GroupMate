@@ -8,7 +8,7 @@ import {
 } from './content-journal-outbound-projector.js'
 import { projectParticipationObservation, type ProjectedJournalEvent } from './content-journal-projection.js'
 import type { ParticipationObservation } from '../participation/ParticipationShadow.js'
-import type { GreetingQuotaDecision } from '../activities/GreetingQuota.js'
+import type { RecurrenceQuotaDecision } from '../activities/RecurrenceQuota.js'
 import {
   projectRequestJournalEvent,
   projectRunJournalEvent
@@ -23,7 +23,7 @@ export type { GroupMateOutboundJournalEvent } from './content-journal-outbound-p
 export interface GroupMateGreetingQuotaJournalEvent {
   readonly botId: string
   readonly groupId: string
-  readonly decision: GreetingQuotaDecision
+  readonly decision: RecurrenceQuotaDecision
 }
 
 export interface GroupMateContentJournal {

@@ -9,7 +9,7 @@ import { ActivityStore } from './activities/ActivityStore.js';
 import { GroupActivityService } from './activities/GroupActivityService.js';
 import { ActivityWorker } from './activities/ActivityWorker.js';
 import { createActivityDispatch } from './activities/YunzaiActivityDispatch.js';
-import { GreetingQuota } from './activities/GreetingQuota.js';
+import { RecurrenceQuota } from './activities/RecurrenceQuota.js';
 import { RedisRunStore } from '../agent/run/redis-run-store.js';
 import { bindYunzaiShutdownSignals, createYunzaiAgentServiceBridge } from './agent-service-bridge.js';
 import { prepareYunzaiMessageEvidence } from './message-input.js';
@@ -575,7 +575,7 @@ export function createProductionYunzaiAgent(options) {
     });
     const approvalControlPresenter = createApprovalControlPresenter({ outboundFactory });
     const activityStore = new ActivityStore(options.bridge.redis);
-    const greetingQuota = new GreetingQuota({ client: options.bridge.redis, now: () => now().getTime(),
+    const recurrenceQuota = new RecurrenceQuota({ client: options.bridge.redis, now: () => now().getTime(),
         dailyPerGroup: () => options.bridge.config.greetingDailyPerGroup,
         hourlyGlobal: () => options.bridge.config.proactiveHourlyGlobal });
     const groupActivities = new GroupActivityService(activityStore, () => now().getTime());
@@ -834,20 +834,35 @@ export function createProductionYunzaiAgent(options) {
                     return null;
                 }
                 // Charge the quota last: a lease is revocable, a spent daily slot is not.
-                const quota = await greetingQuota.charge(botId, String(groupId));
-                contentJournal?.recordGreetingQuota?.({ botId, groupId: String(groupId), decision: quota });
-                if (quota.kind !== 'allowed') {
+                if (!ticket.current()) {
                     await ticket.finish(false);
                     await lease.release();
                     return null;
                 }
-                return Object.freeze({ current: ticket.current,
-                    finish: async (sent) => { try {
+                const reservation = await recurrenceQuota.reserve(botId, String(groupId), 'cron');
+                try {
+                    contentJournal?.recordGreetingQuota?.({ botId, groupId: String(groupId), decision: reservation.decision });
+                }
+                catch { /* Journal failure does not invalidate a durable permit. */ }
+                const current = () => ticket.current() && reservation.current();
+                const finish = async (sent) => {
+                    try {
                         await ticket.finish(sent);
                     }
                     finally {
-                        await lease.release();
-                    } } });
+                        try {
+                            await lease.release();
+                        }
+                        finally {
+                            await reservation.release();
+                        }
+                    }
+                };
+                if (!current()) {
+                    await finish(false);
+                    return null;
+                }
+                return Object.freeze({ current, finish });
             }
             catch (error) {
                 await ticket.finish(false);
