@@ -1208,3 +1208,51 @@ test('production preference diagnostics distinguish a store fault, an empty resu
     assert.equal(blocked.graph.observability.metrics.memory.count('preference', 'recallOff'), 1)
   } finally { await blocked.graph.shutdown('unit_test') }
 })
+
+for (const [field, key, first, updated] of [
+  ['称呼', 'address', '小陈', '小周'],
+  ['详略', 'detail', '简短', '详细']
+] as const) {
+  test(`the dedicated preference segment follows ${field} changes across independent sessions`, async () => {
+    const storageKey = 'GROUPMATE:PREFERENCE:v1:actor-a'
+    // Only the saved preference crosses probes. No prior messages or synthetic answers are shared.
+    let saved: string | null = null
+    const probe = async (enabled: boolean, command?: string, expected?: string, actor = 'actor-a') => {
+      const { graph, redis, ordinary, requests } = preferenceGraph({ conversationPreferencesEnabled: enabled })
+      try {
+        if (saved) await redis.set(storageKey, saved)
+        if (command) {
+          assert.equal(await graph.conversationPreferenceController.conversationPreference({
+            msg: '#对话偏好 ' + command, user_id: 'actor-a', self_id: 'bot'
+          }), true)
+        }
+        saved = await redis.get(storageKey)
+        const result = await ordinary(actor, 'test-current', '请说说你的看法')
+        assert.equal(result.kind, 'completed')
+        assert.equal(requests.length, 1)
+        const content = preferenceText(requests[0])
+        if (expected === undefined) assert.equal(content, undefined)
+        else {
+          assert.ok(content)
+          const record = JSON.parse(content.slice(content.indexOf('{')))
+          assert.equal(record.type, 'conversation_preference')
+          assert.equal(record[key], expected)
+          if (expected === updated) assert.equal(content.includes(first), false)
+        }
+        assert.equal(graph.observability.metrics.memory.count('preference', 'injected'), expected ? 1 : 0)
+      } finally { await graph.shutdown('unit_test') }
+    }
+    await probe(true)
+    await probe(true, field + ' ' + first, first)
+    await probe(true, undefined, undefined, 'actor-b')
+    await probe(true, field + ' ' + updated, updated)
+    const before = saved
+    assert.ok(before)
+    await probe(false)
+    assert.equal(saved, before)
+    await probe(true, undefined, updated)
+    await probe(false, '清除 ' + field)
+    assert.equal(saved, null)
+    await probe(true)
+  })
+}

@@ -1,3 +1,4 @@
+import { memoryChat } from '../helpers/memory-chat.js'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -54,7 +55,7 @@ async function fixture (t: { after: (fn: () => unknown) => void }) {
       event: e, queryText: '与检索排名无关的边界校验', messageEvidence: { schemaVersion: 1, prompt: '新问题', imageUrls: [],
         currentMessageId: e.message_id, quotedMessageId: null, hasReply: false } }, refs, new AbortController().signal)
   }
-  return { runtime, db, send, recall, authority, setRole: (value: string) => { role = value },
+  return { runtime, db, send, recall, authority, event, setRole: (value: string) => { role = value },
     setJoined: (value: number) => { joined = value }, refreshCount: () => refreshed,
     stopLookup: () => { lookupAvailable = false }, directory }
 }
@@ -398,4 +399,122 @@ test('stored rules and culture apply the current privacy policy independently of
     '本群禁止讨论宗教。党员需登记', '本群禁止讨论政治，入群需提供护照', '本群禁止登记家庭地址']) {
     assert.equal(groupRecordAllowed({ ...culture, text }, true), false, text)
   }
+})
+
+for (const scenario of [
+  { feature: '群记忆', prompt: '本群周报要在哪天提交？',
+    create: '#群记忆 记住 规则 本群要求周报每周二提交', initial: '本群要求周报每周二提交',
+    updated: '本群要求周报每周五提交' },
+  { feature: '群文化', prompt: '本群的星球梗指什么？',
+    create: '#群文化 提议 梗说明 本群使用星球梗表示周二打卡', initial: '本群梗说明：本群使用星球梗表示周二打卡',
+    updated: '本群梗说明：本群使用星球梗表示周五打卡' }
+] as const) {
+  test(`adapter memory segments follow ${scenario.feature} lifecycle, group isolation and rejoin`, async t => {
+    const f = await fixture(t)
+    const command = '#' + scenario.feature
+    const check = async (expected?: string, groupId = '40004', userId = '30003', fail = false) => {
+      const rows = await memoryChat(f.runtime, f.event(groupId, userId), scenario.prompt, fail)
+      assert.deepEqual(rows.map(row => row.text), expected === undefined ? [] : [expected])
+      if (expected === undefined) return
+      assert.equal(rows[0]!.type, 'group_memory_record')
+      if (scenario.feature === '群文化') {
+        assert.equal(rows[0]!.culture?.descriptionOnly, true)
+        assert.equal(rows[0]!.culture?.consensusVerified, false)
+      }
+    }
+    const activity = f.runtime.memoryActivity!
+    activity.setEnabled(true)
+    await check()
+    const saved = await f.send(scenario.create)
+    if (scenario.feature === '群文化') {
+      assert.match(saved, /已提交/)
+      await check()
+      assert.match(await f.send(command + ' 通过 1', '40004', '30003'), /已保存/)
+    } else assert.match(saved, /已保存/)
+    assert.equal(f.db.prepare('SELECT count(*) AS n FROM heads').get()?.n, 1)
+    await check(scenario.initial)
+    assert.equal(activity.count('group', 'injected'), 1)
+    assert.equal(activity.count('group', 'answered'), 1)
+    await check(undefined, '50005')
+    f.setJoined(1700001234)
+    await check()
+    f.setJoined(1700000000)
+    const handle = /@[0-9a-f]{8}/u.exec(await f.send(command + ' 列表'))![0]
+    assert.match(await f.send(command + ' 更正 ' + handle + ' ' + scenario.updated), /已更正/)
+    await check(scenario.updated)
+    await check(scenario.updated, '40004', '30003', true)
+    assert.equal(activity.count('group', 'unanswered'), 1)
+    assert.match(await f.send(command + ' 关闭'), /关闭/)
+    await check()
+    assert.match(await f.send(command + ' 开启'), /开启/)
+    await check(scenario.updated)
+    assert.match(await f.send(command + ' 遗忘 ' + handle), /已遗忘/)
+    assert.equal(f.db.prepare('SELECT count(*) AS n FROM heads').get()?.n, 0)
+    await check()
+    assert.equal(activity.count('group', 'injected'), 4)
+  })
+}
+
+test('an individual fact follows its author only, including correction, opt-out and erasure', async t => {
+  const f = await fixture(t)
+  const owner = '20002'
+  const activity = f.runtime.memoryActivity!
+  activity.setEnabled(true)
+  const check = async (actor: string, expected?: string) => {
+    const rows = await memoryChat(f.runtime, f.event('40004', actor), '我喜欢什么咖啡？')
+    assert.deepEqual(rows.map(row => row.text), expected ? [expected] : [])
+    if (expected) assert.equal(rows[0]!.type, 'personal_memory_record')
+  }
+  await check(owner)
+  assert.match(await f.send('#长期记忆 开启'), /已开启/)
+  assert.match(await f.send('#长期记忆 记住 我喜欢低因无糖咖啡'), /已记住/)
+  await check(owner, '我喜欢低因无糖咖啡')
+  await check('30003')
+  const handle = /@[0-9a-f]{8}/u.exec(await f.send('#长期记忆 列表'))![0]
+  assert.match(await f.send('#长期记忆 更正 ' + handle + ' 我喜欢低因低糖咖啡'), /已更正/)
+  await check(owner, '我喜欢低因低糖咖啡')
+  await f.send('#长期记忆 关闭')
+  await check(owner)
+  await f.send('#长期记忆 开启')
+  await check(owner, '我喜欢低因低糖咖啡')
+  assert.match(await f.send('#长期记忆 遗忘 ' + handle), /已遗忘/)
+  await check(owner)
+  assert.equal(activity.count('personal', 'injected'), 3)
+  assert.equal(activity.count('personal', 'answered'), 3)
+  assert.equal(activity.count('group', 'injected'), 0)
+})
+
+test('the combined recall budget distinguishes a personal hit from an actual injection across reopens', async t => {
+  const f = await fixture(t)
+  const prompt = '咖啡'
+  await f.send('#长期记忆 开启')
+  assert.match(await f.send('#长期记忆 记住 我喜欢低因无糖咖啡'), /已记住/)
+  assert.match(await f.send('#群记忆 记住 规则 本群要求咖啡杯放回原位'), /已保存/)
+  await f.runtime.close()
+  const first = await createProductionPersonalMemoryRuntimeV1({
+    ...runtimeOptions(f.directory), recallMaxItems: () => 1
+  })
+  try {
+    const counts = first.memoryActivity!
+    counts.setEnabled(true)
+    const rows = await memoryChat(first, f.event(), prompt)
+    assert.deepEqual(rows.map(row => row.text), ['本群要求咖啡杯放回原位'])
+    assert.equal(counts.count('group', 'injected'), 1)
+    assert.equal(counts.count('personal', 'recallHit'), 1)
+    assert.equal(counts.count('personal', 'omitted'), 1)
+    assert.equal(counts.count('personal', 'injected'), 0)
+    await first.commands.handle({ event: f.event(), text: '#群记忆 关闭', replyText: async message => {
+      assert.match(message, /已关闭/)
+    }, sendPrivateFile: async () => undefined })
+  } finally { await first.close() }
+  const reopened = await createProductionPersonalMemoryRuntimeV1(runtimeOptions(f.directory))
+  try {
+    reopened.memoryActivity!.setEnabled(true)
+    const rows = await memoryChat(reopened, f.event(), prompt)
+    assert.deepEqual(rows.map(row => row.text), ['我喜欢低因无糖咖啡'])
+    assert.equal(reopened.memoryActivity!.count('group', 'recallOff'), 1)
+    assert.equal(reopened.memoryActivity!.count('group', 'injected'), 0)
+    assert.equal(reopened.memoryActivity!.count('personal', 'injected'), 1)
+    assert.equal(f.db.prepare('SELECT count(*) AS n FROM heads').get()?.n, 2)
+  } finally { await reopened.close() }
 })
