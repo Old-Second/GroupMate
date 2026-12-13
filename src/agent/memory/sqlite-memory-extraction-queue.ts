@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { types as utilTypes } from 'node:util'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import { sqliteLowByteFailure } from './sqlite-memory-failure.js'
 import {
   decodeMemoryExtractionJobV1,
   encodeMemoryExtractionJobV1,
@@ -465,17 +466,12 @@ function queueUsage (database: DatabaseSync): QueueUsageV1 {
   return usage
 }
 
-function sqlitePrimaryCode (error: unknown): number | null {
-  if (error === null || typeof error !== 'object' || utilTypes.isProxy(error)) return null
-  const descriptor = Object.getOwnPropertyDescriptor(error, 'errcode')
-  if (descriptor === undefined || !Object.hasOwn(descriptor, 'value') ||
-    typeof descriptor.value !== 'number' || !Number.isSafeInteger(descriptor.value)) return null
-  return descriptor.value & 0xff
-}
-
 function unavailable (error: unknown): { readonly status: 'unavailable'; readonly retryable: boolean } {
-  const code = sqlitePrimaryCode(error)
-  return Object.freeze({ status: 'unavailable' as const, retryable: code === 5 || code === 6 || code === 10 })
+  const failure = sqliteLowByteFailure(error)
+  return Object.freeze({
+    status: 'unavailable' as const,
+    retryable: failure.status === 'unavailable' && failure.retryable
+  })
 }
 
 function transact<T> (database: DatabaseSync, operation: () => T): T {

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { types as utilTypes } from 'node:util';
+import { sqliteFailure } from './sqlite-memory-failure.js';
 import { decodeCanonicalMemoryRevisionV1 } from './memory-canonical-wire.js';
 import { createMemoryHeadSourcePortV1 } from './memory-head-reader.js';
 import { inspectMemoryRecord, invalidMemoryValue, memoryNamespaceRefV1, memoryNamespaceWireV1, parseMemoryNamespaceV1 } from './memory-namespace.js';
@@ -69,43 +70,6 @@ function parseOptions(value) {
     return Object.freeze({
         database: input.database,
         now: input.now
-    });
-}
-function sqliteErrorNumber(error) {
-    if (error === null || typeof error !== 'object' || utilTypes.isProxy(error))
-        return null;
-    const descriptor = Object.getOwnPropertyDescriptor(error, 'errcode');
-    return descriptor !== undefined && Object.hasOwn(descriptor, 'value') &&
-        typeof descriptor.value === 'number' && Number.isSafeInteger(descriptor.value)
-        ? descriptor.value
-        : null;
-}
-function sqliteFailure(error) {
-    const errcode = sqliteErrorNumber(error);
-    const primary = errcode !== null && errcode >= 0 && errcode <= 0x7fffffff
-        ? errcode & 0xff
-        : null;
-    if (primary === 5 || primary === 6) {
-        return Object.freeze({
-            status: 'unavailable',
-            category: 'busy',
-            retryable: true
-        });
-    }
-    if (primary === 10) {
-        return Object.freeze({
-            status: 'unavailable',
-            category: 'io',
-            retryable: true
-        });
-    }
-    if (primary === 11 || primary === 26) {
-        return Object.freeze({ status: 'corrupt', category: 'canonical_data' });
-    }
-    return Object.freeze({
-        status: 'unavailable',
-        category: 'storage',
-        retryable: false
     });
 }
 function readNamespace(database, request) {

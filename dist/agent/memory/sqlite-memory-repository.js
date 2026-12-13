@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { types as utilTypes } from 'node:util';
+import { classifySqliteResultCode, sqliteFailure } from './sqlite-memory-failure.js';
 import { createMemoryTombstoneV1, createMemoryOutboxEventV1, parseMemoryTombstoneV1 } from './memory-domain.js';
 import { decodeMemoryOutboxEventV1, decodeMemoryProposalV1, decodeMemoryRevisionV1, decodeMemoryTombstoneV1, encodeMemoryOutboxEventV1, encodeMemoryProposalV1, encodeMemoryRecordV1, encodeMemoryRevisionV1, encodeMemoryTombstoneV1 } from './memory-codec.js';
 import { inspectMemoryRecord, invalidMemoryValue, memoryNamespaceRefV1, memoryNamespaceWireV1, parseMemoryNamespaceRefV1, parseMemoryNamespaceV1 } from './memory-namespace.js';
@@ -1302,48 +1303,11 @@ function recordCorrect(database, request, nowMs) {
     storeGlobalUsage(database, projected.global, nowMs);
     return storedResult(request, namespace.generation, next.record);
 }
-function sqliteErrorNumber(error) {
-    if (error === null || typeof error !== 'object' || utilTypes.isProxy(error))
-        return null;
-    const descriptor = Object.getOwnPropertyDescriptor(error, 'errcode');
-    return descriptor !== undefined && Object.hasOwn(descriptor, 'value') &&
-        typeof descriptor.value === 'number' && Number.isSafeInteger(descriptor.value)
-        ? descriptor.value
-        : null;
-}
 export function classifySqliteMemoryErrcodeV1(errcode) {
-    const primaryCode = errcode !== null && Number.isSafeInteger(errcode) && errcode >= 0 &&
-        errcode <= 0x7fffffff
-        ? errcode & 0xff
-        : null;
-    if (primaryCode === 5 || primaryCode === 6) {
-        return Object.freeze({
-            status: 'unavailable',
-            category: 'busy',
-            retryable: true
-        });
-    }
-    if (primaryCode === 10) {
-        return Object.freeze({
-            status: 'unavailable',
-            category: 'io',
-            retryable: true
-        });
-    }
-    if (primaryCode === 11 || primaryCode === 26) {
-        return Object.freeze({
-            status: 'corrupt',
-            category: 'canonical_data'
-        });
-    }
-    return Object.freeze({
-        status: 'unavailable',
-        category: 'storage',
-        retryable: false
-    });
+    return classifySqliteResultCode(errcode);
 }
 function unavailableForSqliteError(error) {
-    return classifySqliteMemoryErrcodeV1(sqliteErrorNumber(error));
+    return sqliteFailure(error);
 }
 function runImmediateTransaction(database, operation) {
     let transactionStarted = false;

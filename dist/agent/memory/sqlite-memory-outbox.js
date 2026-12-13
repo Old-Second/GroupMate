@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { types as utilTypes } from 'node:util';
+import { sqliteFailure } from './sqlite-memory-failure.js';
 import { decodeMemoryOutboxEventV1 } from './memory-codec.js';
 import { createMemoryOutboxPortV1 } from './memory-outbox.js';
 import { inspectMemoryRecord, invalidMemoryValue } from './memory-namespace.js';
@@ -132,43 +133,6 @@ function deleteUsageWhenEmpty(database, namespaceRef, generation, usage) {
   `).run(namespaceRef, generation);
     if (deleted.changes !== 1)
         throw new CanonicalMemoryOutboxDataErrorV1();
-}
-function sqliteErrorNumber(error) {
-    if (error === null || typeof error !== 'object' || utilTypes.isProxy(error))
-        return null;
-    const descriptor = Object.getOwnPropertyDescriptor(error, 'errcode');
-    return descriptor !== undefined && Object.hasOwn(descriptor, 'value') &&
-        typeof descriptor.value === 'number' && Number.isSafeInteger(descriptor.value)
-        ? descriptor.value
-        : null;
-}
-function sqliteFailure(error) {
-    const errcode = sqliteErrorNumber(error);
-    const primary = errcode !== null && errcode >= 0 && errcode <= 0x7fffffff
-        ? errcode & 0xff
-        : null;
-    if (primary === 5 || primary === 6) {
-        return Object.freeze({
-            status: 'unavailable',
-            category: 'busy',
-            retryable: true
-        });
-    }
-    if (primary === 10) {
-        return Object.freeze({
-            status: 'unavailable',
-            category: 'io',
-            retryable: true
-        });
-    }
-    if (primary === 11 || primary === 26) {
-        return Object.freeze({ status: 'corrupt', category: 'canonical_data' });
-    }
-    return Object.freeze({
-        status: 'unavailable',
-        category: 'storage',
-        retryable: false
-    });
 }
 function runImmediate(database, operation) {
     let transactionStarted = false;

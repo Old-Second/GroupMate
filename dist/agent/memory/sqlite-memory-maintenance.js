@@ -1,4 +1,5 @@
 import { types as utilTypes } from 'node:util';
+import { sqliteLowByteFailure } from './sqlite-memory-failure.js';
 import { memoryAccessCapabilityAllowsV1 } from './memory-access-gate.js';
 import { MEMORY_MAINTENANCE_OPERATIONS_V1, memoryMaintenanceCapabilityAllowsRequestV1 } from './memory-lifecycle-authority.js';
 import { buildMemoryProposalDecisionV2, projectMemoryProposalLifecycleV2, projectMemoryRecordLifecycleV2 } from './memory-lifecycle-builder.js';
@@ -1728,15 +1729,6 @@ function executeLocked(database, envelope, freshNow) {
     synchronizeUsage(database, wire.namespaceRef, Date.parse(freshNow));
     return manifest;
 }
-function sqliteErrcode(error) {
-    if (error === null || typeof error !== 'object' || utilTypes.isProxy(error))
-        return null;
-    const descriptor = Object.getOwnPropertyDescriptor(error, 'errcode');
-    return descriptor !== undefined && Object.hasOwn(descriptor, 'value') &&
-        typeof descriptor.value === 'number' && Number.isSafeInteger(descriptor.value)
-        ? descriptor.value
-        : null;
-}
 function storageFailure(error) {
     if (error instanceof MaintenanceCapacityErrorV1) {
         return Object.freeze({ status: 'capacity', category: 'maintenance_capacity' });
@@ -1746,23 +1738,7 @@ function storageFailure(error) {
         error instanceof TypeError) {
         return Object.freeze({ status: 'corrupt', category: 'canonical_data' });
     }
-    const errcode = sqliteErrcode(error);
-    const primary = errcode === null ? null : errcode & 0xff;
-    if (primary === 5 || primary === 6)
-        return Object.freeze({
-            status: 'unavailable', category: 'busy', retryable: true
-        });
-    if (primary === 10)
-        return Object.freeze({
-            status: 'unavailable', category: 'io', retryable: true
-        });
-    if (primary === 11 || primary === 26)
-        return Object.freeze({
-            status: 'corrupt', category: 'canonical_data'
-        });
-    return Object.freeze({
-        status: 'unavailable', category: 'storage', retryable: false
-    });
+    return sqliteLowByteFailure(error);
 }
 async function executeDeletionCheckpoint(database, now, envelope, signal) {
     const wire = decodeMemoryMaintenanceCommandWireV1(envelope.command.wire);

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { types as utilTypes } from 'node:util';
+import { sqliteLowByteFailure } from './sqlite-memory-failure.js';
 import { memoryAccessCapabilityAllowsV1 } from './memory-access-gate.js';
 import { memoryLifecycleActorCapabilityAllowsV1, memoryLifecycleActorCapabilityRoleV1 } from './memory-lifecycle-authority.js';
 import { projectMemoryProposalLifecycleV2, projectMemoryRecordLifecycleV2 } from './memory-lifecycle-builder.js';
@@ -1238,36 +1239,11 @@ function executeLocked(database, envelope, snapshotAt) {
     }
     throw new CanonicalControlDataErrorV1();
 }
-function sqliteErrcode(error) {
-    if (error === null || typeof error !== 'object' || utilTypes.isProxy(error))
-        return null;
-    const descriptor = Object.getOwnPropertyDescriptor(error, 'errcode');
-    return descriptor !== undefined && Object.hasOwn(descriptor, 'value') &&
-        typeof descriptor.value === 'number' && Number.isSafeInteger(descriptor.value)
-        ? descriptor.value
-        : null;
-}
 function storageFailure(error) {
     if (error instanceof CanonicalControlDataErrorV1 || error instanceof SyntaxError) {
         return Object.freeze({ status: 'corrupt', category: 'canonical_data' });
     }
-    const errcode = sqliteErrcode(error);
-    const primary = errcode === null ? null : errcode & 0xff;
-    if (primary === 5 || primary === 6)
-        return Object.freeze({
-            status: 'unavailable', category: 'busy', retryable: true
-        });
-    if (primary === 10)
-        return Object.freeze({
-            status: 'unavailable', category: 'io', retryable: true
-        });
-    if (primary === 11 || primary === 26)
-        return Object.freeze({
-            status: 'corrupt', category: 'canonical_data'
-        });
-    return Object.freeze({
-        status: 'unavailable', category: 'storage', retryable: false
-    });
+    return sqliteLowByteFailure(error);
 }
 export function createSqliteMemoryControlRepositoryV1(options) {
     if (options === null || typeof options !== 'object' || utilTypes.isProxy(options) ||

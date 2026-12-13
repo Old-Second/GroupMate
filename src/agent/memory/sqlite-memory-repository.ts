@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { types as utilTypes } from 'node:util'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import { classifySqliteResultCode, sqliteFailure } from './sqlite-memory-failure.js'
 import {
   createMemoryTombstoneV1,
   createMemoryOutboxEventV1,
@@ -2046,51 +2047,14 @@ function recordCorrect (
   return storedResult(request, namespace.generation, next.record)
 }
 
-function sqliteErrorNumber (error: unknown): number | null {
-  if (error === null || typeof error !== 'object' || utilTypes.isProxy(error)) return null
-  const descriptor = Object.getOwnPropertyDescriptor(error, 'errcode')
-  return descriptor !== undefined && Object.hasOwn(descriptor, 'value') &&
-    typeof descriptor.value === 'number' && Number.isSafeInteger(descriptor.value)
-    ? descriptor.value
-    : null
-}
-
 export function classifySqliteMemoryErrcodeV1 (
   errcode: number | null
 ): MemoryRepositoryResultV1 {
-  const primaryCode = errcode !== null && Number.isSafeInteger(errcode) && errcode >= 0 &&
-    errcode <= 0x7fffffff
-    ? errcode & 0xff
-    : null
-  if (primaryCode === 5 || primaryCode === 6) {
-    return Object.freeze({
-      status: 'unavailable' as const,
-      category: 'busy' as const,
-      retryable: true
-    })
-  }
-  if (primaryCode === 10) {
-    return Object.freeze({
-      status: 'unavailable' as const,
-      category: 'io' as const,
-      retryable: true
-    })
-  }
-  if (primaryCode === 11 || primaryCode === 26) {
-    return Object.freeze({
-      status: 'corrupt' as const,
-      category: 'canonical_data' as const
-    })
-  }
-  return Object.freeze({
-    status: 'unavailable' as const,
-    category: 'storage' as const,
-    retryable: false
-  })
+  return classifySqliteResultCode(errcode)
 }
 
 function unavailableForSqliteError (error: unknown): MemoryRepositoryResultV1 {
-  return classifySqliteMemoryErrcodeV1(sqliteErrorNumber(error))
+  return sqliteFailure(error)
 }
 
 function runImmediateTransaction (

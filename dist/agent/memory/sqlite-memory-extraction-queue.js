@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { types as utilTypes } from 'node:util';
+import { sqliteLowByteFailure } from './sqlite-memory-failure.js';
 import { decodeMemoryExtractionJobV1, encodeMemoryExtractionJobV1, memoryCredentialRejectionReasonV1, parseMemoryExtractionJobV1 } from './memory-candidate-pipeline.js';
 import { parseMemoryLifecycleInstantV1 } from './memory-lifecycle-domain.js';
 import { inspectMemoryRecord, invalidMemoryValue } from './memory-namespace.js';
@@ -328,18 +329,12 @@ function queueUsage(database) {
     }
     return usage;
 }
-function sqlitePrimaryCode(error) {
-    if (error === null || typeof error !== 'object' || utilTypes.isProxy(error))
-        return null;
-    const descriptor = Object.getOwnPropertyDescriptor(error, 'errcode');
-    if (descriptor === undefined || !Object.hasOwn(descriptor, 'value') ||
-        typeof descriptor.value !== 'number' || !Number.isSafeInteger(descriptor.value))
-        return null;
-    return descriptor.value & 0xff;
-}
 function unavailable(error) {
-    const code = sqlitePrimaryCode(error);
-    return Object.freeze({ status: 'unavailable', retryable: code === 5 || code === 6 || code === 10 });
+    const failure = sqliteLowByteFailure(error);
+    return Object.freeze({
+        status: 'unavailable',
+        retryable: failure.status === 'unavailable' && failure.retryable
+    });
 }
 function transact(database, operation) {
     database.exec('BEGIN IMMEDIATE');

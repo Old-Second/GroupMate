@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { types as utilTypes } from 'node:util'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import { sqliteFailure } from './sqlite-memory-failure.js'
 import { decodeMemoryOutboxEventV1 } from './memory-codec.js'
 import type { MemoryOutboxEventV1 } from './memory-domain.js'
 import {
@@ -208,44 +209,6 @@ function deleteUsageWhenEmpty (
     DELETE FROM usage WHERE namespace_ref = ? AND namespace_generation = ?
   `).run(namespaceRef, generation)
   if (deleted.changes !== 1) throw new CanonicalMemoryOutboxDataErrorV1()
-}
-
-function sqliteErrorNumber (error: unknown): number | null {
-  if (error === null || typeof error !== 'object' || utilTypes.isProxy(error)) return null
-  const descriptor = Object.getOwnPropertyDescriptor(error, 'errcode')
-  return descriptor !== undefined && Object.hasOwn(descriptor, 'value') &&
-    typeof descriptor.value === 'number' && Number.isSafeInteger(descriptor.value)
-    ? descriptor.value
-    : null
-}
-
-function sqliteFailure (error: unknown): MemoryOutboxResultV1 {
-  const errcode = sqliteErrorNumber(error)
-  const primary = errcode !== null && errcode >= 0 && errcode <= 0x7fffffff
-    ? errcode & 0xff
-    : null
-  if (primary === 5 || primary === 6) {
-    return Object.freeze({
-      status: 'unavailable' as const,
-      category: 'busy' as const,
-      retryable: true
-    })
-  }
-  if (primary === 10) {
-    return Object.freeze({
-      status: 'unavailable' as const,
-      category: 'io' as const,
-      retryable: true
-    })
-  }
-  if (primary === 11 || primary === 26) {
-    return Object.freeze({ status: 'corrupt' as const, category: 'canonical_data' as const })
-  }
-  return Object.freeze({
-    status: 'unavailable' as const,
-    category: 'storage' as const,
-    retryable: false
-  })
 }
 
 function runImmediate (

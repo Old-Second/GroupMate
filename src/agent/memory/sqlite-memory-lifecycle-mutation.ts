@@ -2,6 +2,7 @@ import { culturePendingCapacityV1, cultureRecordCapacityV1, cultureSubtypeAvaila
 import { createHash } from 'node:crypto'
 import { types as utilTypes } from 'node:util'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import { sqliteLowByteFailure } from './sqlite-memory-failure.js'
 import { memoryAccessCapabilityAllowsV1 } from './memory-access-gate.js'
 import {
   memoryLifecycleActorCapabilityRoleV1,
@@ -2891,15 +2892,6 @@ function executeMutation (
   throw new CanonicalLifecycleMutationDataErrorV1()
 }
 
-function sqliteErrcode (error: unknown): number | null {
-  if (error === null || typeof error !== 'object' || utilTypes.isProxy(error)) return null
-  const descriptor = Object.getOwnPropertyDescriptor(error, 'errcode')
-  return descriptor !== undefined && Object.hasOwn(descriptor, 'value') &&
-    typeof descriptor.value === 'number' && Number.isSafeInteger(descriptor.value)
-    ? descriptor.value
-    : null
-}
-
 function failureResult (
   error: unknown,
   operation: MutationOperationV1,
@@ -2912,20 +2904,7 @@ function failureResult (
     error instanceof TypeError) {
     return resultFor(operation, commandHash, { status: 'corrupt', category: 'canonical_data' })
   }
-  const errcode = sqliteErrcode(error)
-  const primary = errcode === null ? null : errcode & 0xff
-  if (primary === 5 || primary === 6) return resultFor(operation, commandHash, {
-    status: 'unavailable', category: 'busy', retryable: true
-  })
-  if (primary === 10) return resultFor(operation, commandHash, {
-    status: 'unavailable', category: 'io', retryable: true
-  })
-  if (primary === 11 || primary === 26) return resultFor(operation, commandHash, {
-    status: 'corrupt', category: 'canonical_data'
-  })
-  return resultFor(operation, commandHash, {
-    status: 'unavailable', category: 'storage', retryable: false
-  })
+  return resultFor(operation, commandHash, sqliteLowByteFailure(error))
 }
 
 export function createSqliteMemoryLifecycleMutationAdapterV1 (

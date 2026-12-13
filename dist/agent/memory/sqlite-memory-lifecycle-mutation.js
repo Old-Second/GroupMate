@@ -1,6 +1,7 @@
 import { culturePendingCapacityV1, cultureRecordCapacityV1, cultureSubtypeAvailableV1 } from './SqliteCultureLimits.js';
 import { createHash } from 'node:crypto';
 import { types as utilTypes } from 'node:util';
+import { sqliteLowByteFailure } from './sqlite-memory-failure.js';
 import { memoryAccessCapabilityAllowsV1 } from './memory-access-gate.js';
 import { memoryLifecycleActorCapabilityRoleV1, memoryMaintenanceCapabilityAllowsRequestV1, memoryPolicyCapabilityAllowsBindingV1, memoryPolicyCapabilityAllowsV1 } from './memory-lifecycle-authority.js';
 import { assertMemoryRevisionChangeBundleV1, buildMemoryCorrectionProposalApprovalBundleV1, buildMemoryProposalApprovalBundleV1, buildMemoryProposalDecisionV2, projectMemoryProposalLifecycleV2, projectMemoryRecordLifecycleV2 } from './memory-lifecycle-builder.js';
@@ -1846,15 +1847,6 @@ function executeMutation(database, envelope, freshNow) {
     }
     throw new CanonicalLifecycleMutationDataErrorV1();
 }
-function sqliteErrcode(error) {
-    if (error === null || typeof error !== 'object' || utilTypes.isProxy(error))
-        return null;
-    const descriptor = Object.getOwnPropertyDescriptor(error, 'errcode');
-    return descriptor !== undefined && Object.hasOwn(descriptor, 'value') &&
-        typeof descriptor.value === 'number' && Number.isSafeInteger(descriptor.value)
-        ? descriptor.value
-        : null;
-}
 function failureResult(error, operation, commandHash) {
     if (error instanceof LifecycleMutationCapacityErrorV1) {
         return resultFor(operation, commandHash, { status: 'capacity', category: error.category });
@@ -1863,23 +1855,7 @@ function failureResult(error, operation, commandHash) {
         error instanceof TypeError) {
         return resultFor(operation, commandHash, { status: 'corrupt', category: 'canonical_data' });
     }
-    const errcode = sqliteErrcode(error);
-    const primary = errcode === null ? null : errcode & 0xff;
-    if (primary === 5 || primary === 6)
-        return resultFor(operation, commandHash, {
-            status: 'unavailable', category: 'busy', retryable: true
-        });
-    if (primary === 10)
-        return resultFor(operation, commandHash, {
-            status: 'unavailable', category: 'io', retryable: true
-        });
-    if (primary === 11 || primary === 26)
-        return resultFor(operation, commandHash, {
-            status: 'corrupt', category: 'canonical_data'
-        });
-    return resultFor(operation, commandHash, {
-        status: 'unavailable', category: 'storage', retryable: false
-    });
+    return resultFor(operation, commandHash, sqliteLowByteFailure(error));
 }
 export function createSqliteMemoryLifecycleMutationAdapterV1(options) {
     if (options === null || typeof options !== 'object' || utilTypes.isProxy(options) ||

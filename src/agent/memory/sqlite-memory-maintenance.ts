@@ -1,5 +1,6 @@
 import { types as utilTypes } from 'node:util'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import { sqliteLowByteFailure } from './sqlite-memory-failure.js'
 import { memoryAccessCapabilityAllowsV1 } from './memory-access-gate.js'
 import {
   MEMORY_MAINTENANCE_OPERATIONS_V1,
@@ -2318,15 +2319,6 @@ function executeLocked (
   return manifest
 }
 
-function sqliteErrcode (error: unknown): number | null {
-  if (error === null || typeof error !== 'object' || utilTypes.isProxy(error)) return null
-  const descriptor = Object.getOwnPropertyDescriptor(error, 'errcode')
-  return descriptor !== undefined && Object.hasOwn(descriptor, 'value') &&
-    typeof descriptor.value === 'number' && Number.isSafeInteger(descriptor.value)
-    ? descriptor.value
-    : null
-}
-
 function storageFailure (error: unknown): unknown {
   if (error instanceof MaintenanceCapacityErrorV1) {
     return Object.freeze({ status: 'capacity' as const, category: 'maintenance_capacity' as const })
@@ -2336,20 +2328,7 @@ function storageFailure (error: unknown): unknown {
     error instanceof TypeError) {
     return Object.freeze({ status: 'corrupt' as const, category: 'canonical_data' as const })
   }
-  const errcode = sqliteErrcode(error)
-  const primary = errcode === null ? null : errcode & 0xff
-  if (primary === 5 || primary === 6) return Object.freeze({
-    status: 'unavailable' as const, category: 'busy' as const, retryable: true
-  })
-  if (primary === 10) return Object.freeze({
-    status: 'unavailable' as const, category: 'io' as const, retryable: true
-  })
-  if (primary === 11 || primary === 26) return Object.freeze({
-    status: 'corrupt' as const, category: 'canonical_data' as const
-  })
-  return Object.freeze({
-    status: 'unavailable' as const, category: 'storage' as const, retryable: false
-  })
+  return sqliteLowByteFailure(error)
 }
 
 async function executeDeletionCheckpoint (

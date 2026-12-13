@@ -1,6 +1,7 @@
 import { cultureRecordCapacityV1 } from './SqliteCultureLimits.js';
 import { createHash } from 'node:crypto';
 import { types as utilTypes } from 'node:util';
+import { sqliteLowByteFailure } from './sqlite-memory-failure.js';
 import { memoryAccessCapabilityAllowsV1 } from './memory-access-gate.js';
 import { memoryLifecycleActorCapabilityAllowsV1, memoryLifecycleActorCapabilityRoleV1 } from './memory-lifecycle-authority.js';
 import { decodeMemoryLifecycleCommandWireV1, memoryLifecycleCommandHashV1, parseMemoryLifecycleCommandV1 } from './memory-lifecycle-command.js';
@@ -689,38 +690,13 @@ function executeCreateAndApprove(database, envelope, freshNow) {
   `).run(Date.parse(freshNow), wire.namespaceRef, wire.expectedNamespaceGeneration).changes);
     return result;
 }
-function sqliteErrcode(error) {
-    if (error === null || typeof error !== 'object' || utilTypes.isProxy(error))
-        return null;
-    const descriptor = Object.getOwnPropertyDescriptor(error, 'errcode');
-    return descriptor !== undefined && Object.hasOwn(descriptor, 'value') &&
-        typeof descriptor.value === 'number' && Number.isSafeInteger(descriptor.value)
-        ? descriptor.value
-        : null;
-}
 function failureResult(error, commandHash) {
     if (error instanceof CanonicalLifecycleProposalDataErrorV1 || error instanceof SyntaxError) {
         return resultFor('proposal.createAndApprove', commandHash, {
             status: 'corrupt', category: 'canonical_data'
         });
     }
-    const errcode = sqliteErrcode(error);
-    const primary = errcode === null ? null : errcode & 0xff;
-    if (primary === 5 || primary === 6)
-        return resultFor('proposal.createAndApprove', commandHash, {
-            status: 'unavailable', category: 'busy', retryable: true
-        });
-    if (primary === 10)
-        return resultFor('proposal.createAndApprove', commandHash, {
-            status: 'unavailable', category: 'io', retryable: true
-        });
-    if (primary === 11 || primary === 26)
-        return resultFor('proposal.createAndApprove', commandHash, {
-            status: 'corrupt', category: 'canonical_data'
-        });
-    return resultFor('proposal.createAndApprove', commandHash, {
-        status: 'unavailable', category: 'storage', retryable: false
-    });
+    return resultFor('proposal.createAndApprove', commandHash, sqliteLowByteFailure(error));
 }
 export function createSqliteMemoryLifecycleProposalAdapterV1(options) {
     if (options === null || typeof options !== 'object' || utilTypes.isProxy(options) ||

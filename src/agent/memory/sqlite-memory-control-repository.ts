@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { types as utilTypes } from 'node:util'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import { sqliteLowByteFailure } from './sqlite-memory-failure.js'
 import {
   memoryAccessCapabilityAllowsV1
 } from './memory-access-gate.js'
@@ -1457,33 +1458,11 @@ function executeLocked (
   throw new CanonicalControlDataErrorV1()
 }
 
-function sqliteErrcode (error: unknown): number | null {
-  if (error === null || typeof error !== 'object' || utilTypes.isProxy(error)) return null
-  const descriptor = Object.getOwnPropertyDescriptor(error, 'errcode')
-  return descriptor !== undefined && Object.hasOwn(descriptor, 'value') &&
-    typeof descriptor.value === 'number' && Number.isSafeInteger(descriptor.value)
-    ? descriptor.value
-    : null
-}
-
 function storageFailure (error: unknown) {
   if (error instanceof CanonicalControlDataErrorV1 || error instanceof SyntaxError) {
     return Object.freeze({ status: 'corrupt' as const, category: 'canonical_data' as const })
   }
-  const errcode = sqliteErrcode(error)
-  const primary = errcode === null ? null : errcode & 0xff
-  if (primary === 5 || primary === 6) return Object.freeze({
-    status: 'unavailable' as const, category: 'busy' as const, retryable: true
-  })
-  if (primary === 10) return Object.freeze({
-    status: 'unavailable' as const, category: 'io' as const, retryable: true
-  })
-  if (primary === 11 || primary === 26) return Object.freeze({
-    status: 'corrupt' as const, category: 'canonical_data' as const
-  })
-  return Object.freeze({
-    status: 'unavailable' as const, category: 'storage' as const, retryable: false
-  })
+  return sqliteLowByteFailure(error)
 }
 
 export function createSqliteMemoryControlRepositoryV1 (
