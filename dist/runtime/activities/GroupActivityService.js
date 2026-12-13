@@ -82,6 +82,28 @@ export class GroupActivityService {
         const notifyUserIds = kind === 'reminder' && operation === 'create'
             ? await notificationRecipients(input.notifyTargets, facts, recipientLookup, now, signal) : [];
         const scoped = (r) => r.kind === kind && r.botId === facts.botId && r.groupId === groupId;
+        const accessible = (r) => scoped(r) && (kind === 'poll' || moderator || r.ownerId === facts.actor.userId);
+        const findAccessible = (records) => {
+            const record = records.find(r => r.id === input.id && accessible(r));
+            if (record === undefined)
+                throw new TypeError('当前群没有可访问的该任务或投票。');
+            return record;
+        };
+        if (operation === 'list' || operation === 'status') {
+            signal.throwIfAborted();
+            // Pruning replaces the array on this local view. A query must never initialize
+            // the shared key or perform retention writes on behalf of another activity.
+            const view = { ...await this.store.read() };
+            signal.throwIfAborted();
+            pruneActivities(view, now);
+            if (operation === 'status')
+                return activitySummary(findAccessible(view.records), now);
+            const offset = integer(input.offset ?? 0, 0, ACTIVITY_LIMITS.records);
+            const records = view.records.filter(accessible)
+                .sort((a, b) => Number(activeActivity(b)) - Number(activeActivity(a)) || b.createdAt - a.createdAt);
+            return { activities: records.slice(offset, offset + 4).map(r => activitySummary(r, now)), total: records.length,
+                nextOffset: offset + 4 < records.length ? offset + 4 : null };
+        }
         const creationInput = kind === 'reminder'
             ? [input.text, input.at, input.timeZone, input.delaySeconds, input.intervalSeconds, input.occurrences,
                 ...(notifyUserIds.length > 0 ? [notifyUserIds] : [])]
@@ -90,13 +112,6 @@ export class GroupActivityService {
         const id = randomBytes(8).toString('hex');
         return await this.store.update(data => {
             pruneActivities(data, now);
-            if (operation === 'list') {
-                const offset = integer(input.offset ?? 0, 0, ACTIVITY_LIMITS.records);
-                const records = data.records.filter(r => scoped(r) && (kind === 'poll' || moderator || r.ownerId === facts.actor.userId))
-                    .sort((a, b) => Number(activeActivity(b)) - Number(activeActivity(a)) || b.createdAt - a.createdAt);
-                return { activities: records.slice(offset, offset + 4).map(r => activitySummary(r, now)), total: records.length,
-                    nextOffset: offset + 4 < records.length ? offset + 4 : null };
-            }
             if (operation === 'create') {
                 const existing = data.records.find(r => r.requestKey === requestKey);
                 if (existing !== undefined)
@@ -145,11 +160,7 @@ export class GroupActivityService {
                 data.records.push(r);
                 return activitySummary(r, now);
             }
-            const r = data.records.find(r => scoped(r) && r.id === input.id);
-            if (r === undefined || (kind === 'reminder' && !moderator && r.ownerId !== facts.actor.userId))
-                throw new TypeError('当前群没有可访问的该任务或投票。');
-            if (operation === 'status')
-                return activitySummary(r, now);
+            const r = findAccessible(data.records);
             if (operation === 'cancel' || operation === 'close') {
                 if (!moderator && r.ownerId !== facts.actor.userId)
                     throw new TypeError('仅发起人或当前管理员可以取消或结算。');

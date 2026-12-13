@@ -270,6 +270,7 @@ test('older terminal snapshots do not show pending countdowns or future occurren
     assert.equal(summary.secondsLeft, 0)
     const list = await f.perform('reminder', { operation: 'list' })
     assert.equal(list.activities[0].remaining, 0)
+    assert.equal(list.activities[0].secondsLeft, 0)
   }
 })
 test('a settled poll leaves no future occurrences in its durable record or in either projection', async () => {
@@ -285,7 +286,9 @@ test('a settled poll leaves no future occurrences in its durable record or in ei
   const summary = await f.perform('poll', { ...poll, id, operation: 'status' })
   assert.equal(summary.remaining, 0)
   assert.equal(summary.secondsLeft, 0)
-  assert.equal((await f.perform('poll', { ...poll, operation: 'list' })).activities[0].remaining, 0)
+  const list = await f.perform('poll', { ...poll, operation: 'list' })
+  assert.equal(list.activities[0].remaining, 0)
+  assert.equal(list.activities[0].secondsLeft, 0)
 })
 test('leaving an active state zeroes the pending count while a recoverable one keeps it', async () => {
   const unknown = fixture()
@@ -413,8 +416,13 @@ test('resource bounds reject overlong or excessive tasks and clean only expired 
   const first = (await f.store.read()).records[0]
   await f.perform('reminder', { operation: 'cancel', id: first.id })
   f.advance(ACTIVITY_LIMITS.retentionMs)
-  await f.perform('reminder', { operation: 'list' })
+  assert.equal((await f.perform('reminder', { operation: 'list' })).total, ACTIVITY_LIMITS.perActor - 1)
+  assert.equal((await f.store.read()).records.some(r => r.id === first.id), true)
+  const w = worker(f)
+  assert.equal(await w.create().tick(), 0)
+  assert.equal(w.messages.length, 0)
   assert.equal((await f.store.read()).records.some(r => r.id === first.id), false)
+  assert.equal((await f.store.read()).records.length, ACTIVITY_LIMITS.perActor - 1)
 })
 test('storage confirmation loss is visible as unknown to the caller and the created id can be found', async () => {
   const f = fixture()
@@ -562,4 +570,55 @@ test('a successful dispatch releases its registration and is never cancelled aft
   assert.equal(delivered.some(signal => signal.aborted), false)
   await w.close()
   assert.equal(delivered.some(signal => signal.aborted), false)
+})
+
+
+test('listing empty activities does not initialize the store', async () => {
+  const f = fixture()
+  for (const kind of ['poll', 'reminder'] as const) {
+    const list = await f.perform(kind, { operation: 'list' })
+    assert.deepEqual(list, { activities: [], total: 0, nextOffset: null })
+  }
+  assert.equal(f.redis.commits, 0)
+  assert.equal(f.redis.raw, null)
+})
+
+test('list and status omit expired terminal records without persisting retention changes', async () => {
+  for (const op of ['list', 'status']) {
+    const f = fixture()
+    const stale = (await f.perform('poll', poll)).id
+    await f.perform('poll', { operation: 'cancel', id: stale })
+    const current = await f.created()
+    const { commits, raw } = f.redis
+    f.advance(ACTIVITY_LIMITS.retentionMs - 1)
+    assert.equal((await f.perform('poll', { operation: 'list' })).total, 1)
+    f.advance(1)
+    const result = await f.perform('reminder', { operation: op, id: current })
+    assert.equal((op === 'list' ? result.activities[0] : result).id, current)
+    assert.equal((await f.perform('poll', { operation: 'list' })).total, 0)
+    await assert.rejects(f.perform('poll', { operation: 'status', id: stale }), /没有可访问/)
+    assert.equal(f.redis.commits, commits)
+    assert.equal(f.redis.raw, raw)
+    // The next authorized mutation still enforces physical retention.
+    await f.perform('reminder', { operation: 'cancel', id: current })
+    assert.deepEqual((await f.store.read()).records.map(r => r.id), [current])
+  }
+})
+
+test('read-only activity queries respect cancellation before and during the store read', async () => {
+  for (const before of [true, false]) {
+    const f = fixture()
+    const id = await f.created()
+    const controller = new AbortController()
+    let gets = 0
+    f.redis.get = async () => {
+      gets++
+      controller.abort()
+      return f.redis.raw
+    }
+    if (before) controller.abort()
+    await assert.rejects(f.service.perform('reminder', { operation: 'status', id }, facts, 'query', controller.signal),
+      { name: 'AbortError' })
+    assert.equal(gets, before ? 0 : 1)
+  }
 })
