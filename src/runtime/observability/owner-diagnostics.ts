@@ -1,3 +1,4 @@
+import { memoryActivityLines, type MemoryActivity } from './memory-activity.js'
 import { RUN_REF_PATTERN } from '../../agent/run/run-reference.js'
 import type { PresentationModelCostV1 } from '../../agent/contracts/presentation-trace.js'
 import type { ObservabilityLevel } from './trace-policy.js'
@@ -50,6 +51,7 @@ export interface ObservationPipelineSnapshotV1 {
 }
 
 interface OwnerMetricsPort {
+  readonly memory?: MemoryActivity
   snapshot(): Promise<MetricsSnapshotV1>
 }
 
@@ -369,6 +371,7 @@ export class OwnerDiagnostics {
       'GroupMate 指标',
       `可观测性：${levelLabel(level)}`,
       windowLine(snapshot.startedAt, snapshot.windowResetCount),
+      ...memoryActivityLines(this.#metrics.memory),
       '计数：',
       ...(shown.length === 0
         ? ['无']

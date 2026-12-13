@@ -1,3 +1,4 @@
+import { MemoryActivity } from './memory-activity.js'
 import {
   AGENT_ERROR_CODES,
   type AgentErrorCode
@@ -629,6 +630,7 @@ class ObservationLru {
 
 export class MetricsRegistry implements ObservationSubscriber {
   readonly name = 'metrics' as const
+  readonly memory: MemoryActivity
   readonly #admission: AdmissionGaugeSource
   readonly #runStoreUsage: () => Promise<RunStoreObservationUsageV1>
   readonly #traceStoreUsage: () => Promise<ObservationStoreUsageSourceV1>
@@ -652,12 +654,15 @@ export class MetricsRegistry implements ObservationSubscriber {
     readonly traceStoreUsage: () => Promise<ObservationStoreUsageSourceV1>
     readonly now?: () => Date
     readonly rss?: () => number
+    readonly memory?: MemoryActivity
   }) {
     if (options.admission === null || typeof options.admission !== 'object' ||
       typeof options.runStoreUsage !== 'function' ||
       typeof options.traceStoreUsage !== 'function') {
       throw new TypeError('metrics registry sources are invalid')
     }
+    this.memory = options.memory ?? new MemoryActivity()
+    this.memory.setEnabled(true)
     this.#admission = options.admission
     this.#runStoreUsage = options.runStoreUsage
     this.#traceStoreUsage = options.traceStoreUsage
@@ -767,6 +772,7 @@ export class MetricsRegistry implements ObservationSubscriber {
       throw new TypeError('metrics observation level is invalid')
     }
     if (level === 'off' && this.#currentLevel !== 'off') this.#clearFacts()
+    this.memory.setEnabled(level !== 'off')
     this.#currentLevel = level
   }
 

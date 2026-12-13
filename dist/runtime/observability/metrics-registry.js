@@ -1,3 +1,4 @@
+import { MemoryActivity } from './memory-activity.js';
 import { AGENT_ERROR_CODES } from '../../agent/contracts/error.js';
 import { DURATION_BUCKET_BOUNDS_MS, parseRunTerminalSnapshot, parseRunTraceMetricSummary } from '../../agent/run/run-observation.js';
 import { parseObservationEvent } from './observation-event.js';
@@ -393,6 +394,7 @@ class ObservationLru {
 }
 export class MetricsRegistry {
     name = 'metrics';
+    memory;
     #admission;
     #runStoreUsage;
     #traceStoreUsage;
@@ -415,6 +417,8 @@ export class MetricsRegistry {
             typeof options.traceStoreUsage !== 'function') {
             throw new TypeError('metrics registry sources are invalid');
         }
+        this.memory = options.memory ?? new MemoryActivity();
+        this.memory.setEnabled(true);
         this.#admission = options.admission;
         this.#runStoreUsage = options.runStoreUsage;
         this.#traceStoreUsage = options.traceStoreUsage;
@@ -509,6 +513,7 @@ export class MetricsRegistry {
         }
         if (level === 'off' && this.#currentLevel !== 'off')
             this.#clearFacts();
+        this.memory.setEnabled(level !== 'off');
         this.#currentLevel = level;
     }
     async snapshot() {

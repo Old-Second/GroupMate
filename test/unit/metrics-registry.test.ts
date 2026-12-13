@@ -1,3 +1,4 @@
+import { MemoryActivity, noteMemoryActivity } from '../../src/runtime/observability/memory-activity.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
@@ -909,4 +910,46 @@ test('metrics parser exact-validates type, label order, domains and buckets', ()
   for (const value of invalid) {
     assert.throws(() => parseMetricsSnapshot(value), TypeError)
   }
+})
+
+test('memory counters are finite and independent of the v1 metrics wire and trace samples', async () => {
+  const memory = new MemoryActivity()
+  const registry = new MetricsRegistry({
+    memory,
+    admission: { activeCount: 0, queuedCount: 0 },
+    runStoreUsage: async () => ({ schemaVersion: 1, tombstoneRecords: 0, tombstoneBytes: 0 }),
+    traceStoreUsage: async () => ({ records: 0, bytes: 0 }),
+    now: () => new Date(STARTED_AT),
+    rss: () => 3
+  })
+  const before = await registry.snapshot()
+  memory.record('personal', 'noFact')
+  memory.record('group', 'saved')
+  memory.record('group', 'indexFailed')
+  memory.record('preference', 'saved')
+  let coerced = false
+  const unexpected = { toString: () => { coerced = true; return 'saved' } } as never
+  memory.record('personal', unexpected)
+  memory.record(unexpected, 'saved')
+  for (let i = 0; i < 1_000; i++) memory.record('personal', String(i) as never)
+  assert.equal(coerced, false)
+  assert.equal(memory.count('personal', 'saved'), 0)
+  assert.equal(memory.count('group', 'saved'), 1)
+  assert.equal(memory.count('group', 'indexFailed'), 1)
+  assert.equal(memory.count('preference', 'saved'), 1)
+  assert.deepEqual(await registry.snapshot(), before)
+  registry.setCurrentLevel('diagnostic')
+  assert.equal(memory.count('personal', 'noFact'), 1)
+  registry.setCurrentLevel('off')
+  memory.record('personal', 'noFact')
+  registry.setCurrentLevel('basic')
+  assert.equal(memory.count('personal', 'noFact'), 0)
+  assert.equal(memory.count('group', 'indexFailed'), 0)
+  assert.equal(memory.count('preference', 'saved'), 0)
+})
+
+test('a throwing or asynchronously rejected memory observer cannot fail a caller', async () => {
+  noteMemoryActivity(() => { throw new Error('ignored') }, 'personal', 'queued')
+  noteMemoryActivity(async () => { throw new Error('ignored') }, 'group', 'saved')
+  await new Promise(resolve => setImmediate(resolve))
 })

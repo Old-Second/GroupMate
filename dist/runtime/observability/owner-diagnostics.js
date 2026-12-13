@@ -1,3 +1,4 @@
+import { memoryActivityLines } from './memory-activity.js';
 import { RUN_REF_PATTERN } from '../../agent/run/run-reference.js';
 import { replayTrace } from './trace-replay.js';
 const STATUS_MAXIMUM_CODE_POINTS = 2_000;
@@ -226,6 +227,7 @@ export class OwnerDiagnostics {
             'GroupMate 指标',
             `可观测性：${levelLabel(level)}`,
             windowLine(snapshot.startedAt, snapshot.windowResetCount),
+            ...memoryActivityLines(this.#metrics.memory),
             '计数：',
             ...(shown.length === 0
                 ? ['无']

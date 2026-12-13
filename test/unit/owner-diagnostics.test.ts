@@ -1,3 +1,4 @@
+import { MemoryActivity } from '../../src/runtime/observability/memory-activity.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { DURATION_BUCKET_BOUNDS_MS } from '../../src/agent/run/run-observation.js'
@@ -171,6 +172,7 @@ function harness (input: {
   readonly recent?: readonly TraceSummaryV1[]
   readonly usage?: UsageAggregateSnapshotV1 | 'absent'
   readonly pipeline?: ObservationPipelineSnapshotV1
+  readonly memory?: MemoryActivity
 } = {}): DiagnosticsHarness {
   const reads = { metrics: 0, load: 0, recent: 0, usage: 0 }
   const logs: Readonly<Record<string, unknown>>[] = []
@@ -181,6 +183,7 @@ function harness (input: {
     logs,
     diagnostics: new OwnerDiagnostics({
       metrics: Object.freeze({
+        ...(input.memory ? { memory: input.memory } : {}),
         snapshot: async () => {
           reads.metrics += 1
           return metrics
@@ -391,4 +394,28 @@ test('diagnostic logs contain only fixed operation and outcome fields', async ()
     { event: 'groupmate.owner_diagnostics', operation: 'inspect', outcome: 'not_retained' }
   ])
   assert.equal(JSON.stringify(state.logs).includes(runRef), false)
+})
+
+test('only the authorized metrics report exposes aggregate memory stages and never attaches them to logs', async () => {
+  const memory = new MemoryActivity()
+  memory.setEnabled(true)
+  memory.record('personal', 'noFact')
+  memory.record('group', 'indexFailed')
+  memory.record('preference', 'omitted')
+  const state = harness({ memory })
+  const denied = await state.diagnostics.metricsReport({ authorized: false })
+  assert.equal(denied.kind, 'forbidden')
+  assert.equal(state.reads.metrics, 0)
+  assert.doesNotMatch(denied.text, /记忆|无持久事实|索引失败|未注入/)
+  const allowed = await state.diagnostics.metricsReport({ authorized: true })
+  assert.match(allowed.text, /个人记忆.*无持久事实 1/)
+  assert.match(allowed.text, /群候选.*索引失败 1/)
+  assert.match(allowed.text, /对话偏好.*未注入 1/)
+  assert.doesNotMatch(JSON.stringify(state.logs), /记忆|无持久事实|索引失败|未注入/)
+  const blocked = await harness({ memory, level: 'off' }).diagnostics.metricsReport({ authorized: true })
+  assert.doesNotMatch(blocked.text, /记忆|无持久事实|索引失败|未注入/)
+  memory.count = () => { throw new Error('private diagnostic') }
+  const degraded = await state.diagnostics.metricsReport({ authorized: true })
+  assert.equal(degraded.kind, 'metrics')
+  assert.doesNotMatch(degraded.text, /private diagnostic|记忆分阶段/)
 })
