@@ -123,7 +123,7 @@ export function createGroupMemoryV1 (options: GroupMemoryOptions) {
     const accountId = String(event.self_id ?? event.bot?.uin ?? '')
     const now = options.now()
     const snapshot = await awaitMemoryOperation(signal, () => participants.resolve({ event, accountId, observedAt: now,
-      refreshCurrentRole, freshAuthority,
+      refreshCurrentRole, freshAuthority, currentOnly: true,
       messageEvidence: { schemaVersion: 1, prompt: text, currentRequestText: text, speakerText: text, imageUrls: [], currentMessageId: messageId,
         quotedMessageId: null, hasReply: false, replyResolved: true,
         currentSegmentCount: 1, replySegmentCount: 0, ocrTexts: [] } }, signal))

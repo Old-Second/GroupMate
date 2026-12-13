@@ -91,9 +91,9 @@ async function setup (t: TestContext, setupOptions: SetupOptions = {}) {
     for (let i = lines.length; i < 20; i += 1) say(MEMBERS[i % MEMBERS.length]!, `普通闲聊第${i}句`)
     await runtime.waitForGroupLearningIdle!()
   }
-  const send = async (text: string, userId = ADMIN, messageId?: string) => {
+  const send = async (text: string, userId = ADMIN, messageId?: string, extras: Record<string, unknown> = {}) => {
     const replies: string[] = []
-    await runtime.commands.handle({ event: event(userId, text, messageId ? { message_id: messageId } : {}), text,
+    await runtime.commands.handle({ event: event(userId, text, { ...extras, ...(messageId ? { message_id: messageId } : {}) }), text,
       replyText: async value => { replies.push(value) }, sendPrivateFile: async () => undefined })
     return replies.join('\n')
   }
@@ -1076,4 +1076,15 @@ test('group stages count eligible messages, batches, decisions and derived write
   await denied.send('#群记忆 拒绝 1')
   assert.equal(denied.activity.count('group', 'notSaved'), 1)
   assert.equal(denied.activity.count('group', 'saved'), 0)
+})
+
+
+test('group authorization needs the bot and actor only, even when a command contains mentions', async t => {
+  const f = await setup(t)
+  const calls: string[] = []
+  f.onLookup(id => calls.push(id))
+  await f.send('#群记忆 列表', ADMIN, undefined, { message: [
+    { type: 'text', text: '#群记忆 列表' }, { type: 'at', data: { qq: MEMBERS[0] } }
+  ] })
+  assert.deepEqual(calls, [BOT, ADMIN])
 })

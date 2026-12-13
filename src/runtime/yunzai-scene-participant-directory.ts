@@ -22,6 +22,8 @@ export interface YunzaiSceneParticipantDirectoryInputV1 {
   readonly strictTargetUserIds?: readonly string[]
   /** Group governance must refresh the current role, never trust an event's cached role. */
   readonly refreshCurrentRole?: boolean
+  /** Group memory authorizes the actor in a group lifecycle, without personal subjects. */
+  readonly currentOnly?: boolean
   readonly freshAuthority?: boolean
 }
 
@@ -273,6 +275,25 @@ function identityInput (member: YunzaiRecord, userId: string, evidence: 'current
   })
 }
 
+type ReferenceReason = PersonalMemoryParticipantSnapshotV1['references'][number]['reason']
+
+function referenceCandidates (
+  input: YunzaiSceneParticipantDirectoryInputV1, accountId: string, currentUserId: string
+): ReadonlyMap<string, ReferenceReason> {
+  const candidates = new Map<string, ReferenceReason>()
+  if (input.currentOnly === true) return candidates
+  const add = (value: unknown, reason: ReferenceReason): void => {
+    const id = qqId(value)
+    if (id !== null && id !== currentUserId && !candidates.has(id)) candidates.set(id, reason)
+  }
+  add(input.messageEvidence.quotedMessage?.sender.userId, 'quoted_actor')
+  for (const id of mentionedUserIds(input.event, accountId)) add(id, 'mentioned_actor')
+  for (const id of input.strictTargetUserIds?.slice(0, MEMORY_RETRIEVAL_RESOURCE_LIMITS_V2.subjects) ?? []) {
+    add(id, 'explicit_target')
+  }
+  return candidates
+}
+
 export function createYunzaiSceneParticipantDirectoryV1 (): PersonalMemoryParticipantDirectoryV1<
 YunzaiSceneParticipantDirectoryInputV1
 > {
@@ -315,11 +336,17 @@ YunzaiSceneParticipantDirectoryInputV1
 
       const groupId = qqId(event.group_id)
       if (groupId === null) return null
-      // These two independent uncached checks share the existing participant deadline.
-      const [authoritativeBot, authoritativeCurrent] = input.freshAuthority === true
-        ? await Promise.all([currentGroupMember(event.bot, groupId, accountId, signal),
-          currentGroupMember(event.bot, groupId, currentUserId, signal)])
-        : [null, null]
+      const candidates = referenceCandidates(input, accountId, currentUserId)
+      const limit = MEMORY_RETRIEVAL_RESOURCE_LIMITS_V2.subjects - 1
+      // Share the existing deadline across independent uncached checks. Only resolve extra
+      // references when a missing member leaves an open slot. Never reuse a prior wave.
+      const first = input.freshAuthority === true
+        ? new Set([accountId, currentUserId, ...[...candidates.keys()].slice(0, limit)]) : new Set<string>()
+      const fresh = new Map(await Promise.all([...first].map(async id =>
+        [id, await currentGroupMember(event.bot, groupId, id, signal)] as const)))
+      throwIfAborted(signal)
+      const authoritativeBot = fresh.get(accountId) ?? null
+      const authoritativeCurrent = fresh.get(currentUserId) ?? null
       const botMember = input.freshAuthority
         ? authoritativeBot === null ? null : { user_id: authoritativeBot.userId, role: authoritativeBot.role, join_time: authoritativeBot.joinedAt }
         : await refreshBotMember(event, groupId, accountId, signal)
@@ -347,42 +374,16 @@ YunzaiSceneParticipantDirectoryInputV1
         })
       }))
 
-      const candidates: Array<Readonly<{
-        userId: string
-        reason: 'quoted_actor' | 'mentioned_actor' | 'explicit_target'
-      }>> = []
-      const quotedId = qqId(input.messageEvidence.quotedMessage?.sender.userId)
-      if (quotedId !== null && quotedId !== currentUserId) {
-        candidates.push(Object.freeze({ userId: quotedId, reason: 'quoted_actor' as const }))
-      }
-      for (const userId of mentionedUserIds(event, accountId)) {
-        if (userId !== currentUserId) {
-          candidates.push(Object.freeze({ userId, reason: 'mentioned_actor' as const }))
-        }
-      }
-      let strictTargetCount = 0
-      for (const value of input.strictTargetUserIds ?? []) {
-        if (strictTargetCount >= MEMORY_RETRIEVAL_RESOURCE_LIMITS_V2.subjects) break
-        strictTargetCount += 1
-        const userId = qqId(value)
-        if (userId !== null && userId !== currentUserId) {
-          candidates.push(Object.freeze({ userId, reason: 'explicit_target' as const }))
-        }
-      }
-
       const references: PersonalMemoryParticipantSnapshotV1['references'][number][] = []
-      const seen = new Set<string>()
-      for (const candidate of candidates) {
-        if (seen.has(candidate.userId)) continue
-        if (references.length >= MEMORY_RETRIEVAL_RESOURCE_LIMITS_V2.subjects - 1) break
-        seen.add(candidate.userId)
+      for (const [userId, reason] of candidates) {
+        if (references.length >= limit) break
         const member = input.freshAuthority === true
-          ? await currentGroupMember(event.bot, groupId, candidate.userId, signal).then(value => value === null ? null : { user_id: value.userId, role: value.role })
-          : await refreshMember(event, groupId, candidate.userId, signal)
+          ? fresh.has(userId) ? fresh.get(userId) ?? null : await currentGroupMember(event.bot, groupId, userId, signal)
+          : await refreshMember(event, groupId, userId, signal)
         throwIfAborted(signal)
         if (member === null) continue
         const participant = createSceneParticipantV1(Object.freeze({
-          identity: identityInput(member, candidate.userId, 'member_refresh'),
+          identity: identityInput(member, userId, 'member_refresh'),
           scene,
           membership: Object.freeze({
             state: 'verified_present' as const,
@@ -390,7 +391,7 @@ YunzaiSceneParticipantDirectoryInputV1
             observedAt: input.observedAt
           })
         }))
-        references.push(Object.freeze({ reason: candidate.reason, participant }))
+        references.push(Object.freeze({ reason, participant }))
       }
       return Object.freeze({ scene, current, references: Object.freeze(references) })
     }

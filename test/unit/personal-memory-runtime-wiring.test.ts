@@ -661,7 +661,7 @@ test('Yunzai directory falls back to an uncached bot lookup when the cache lacks
   assert.equal(snapshot.scene.groupLifecycleId, LIFECYCLE_ID)
 })
 
-test('fresh actor and bot checks share the 600ms participant window without serializing independent RPCs', async () => {
+test('fresh actor, bot and mention share the 600ms participant window without serializing independent RPCs', async () => {
   let active = 0
   let maximumActive = 0
   const calls: string[] = []
@@ -687,7 +687,7 @@ test('fresh actor and bot checks share the 600ms participant window without seri
   }, AbortSignal.timeout(600))
   assert.ok(snapshot)
   assert.deepEqual(calls, [ACCOUNT_ID, CURRENT_USER_ID, '70003'])
-  assert.equal(maximumActive, 2)
+  assert.equal(maximumActive, 3)
   assert.equal(snapshot.current.identity.groupRole, 'member')
   assert.deepEqual(snapshot.references.map(ref => ref.participant.identity.userId), ['70003'])
 })
@@ -806,4 +806,51 @@ test('Yunzai directory fails closed on an ambiguous group discriminator', async 
   }, new AbortController().signal)
   assert.equal(snapshot, null)
   assert.equal(calls, 0)
+})
+
+
+test('fresh references share one bounded wave, deduplicate by priority and fill only unavailable slots', async () => {
+  const calls: string[] = []
+  const fresh: unknown[] = []
+  const wave: Array<() => void> = []
+  const directory = createYunzaiSceneParticipantDirectoryV1()
+  const pending = directory.resolve({
+    event: { isGroup: true, group_id: GROUP_ID, user_id: CURRENT_USER_ID,
+      message: ['70002', '70003', '70004', '70005', '70006'].map(qq => ({ type: 'at', data: { qq } })),
+      bot: { sendApi: async (_name: string, params: Record<string, unknown>) => {
+        const userId = String(params.user_id)
+        calls.push(userId)
+        fresh.push(params.no_cache)
+        if (calls.length <= 5) await new Promise<void>(resolve => { wave.push(resolve) })
+        return userId === '70003' ? null : { user_id: userId, group_id: GROUP_ID, role: 'member', join_time: 123456 }
+      } } },
+    accountId: ACCOUNT_ID, observedAt: NOW, freshAuthority: true, messageEvidence: evidence(),
+    strictTargetUserIds: ['70002', '70004', '70007']
+  }, new AbortController().signal)
+  const first = calls.slice()
+  for (const resume of wave.reverse()) resume()
+  assert.deepEqual(first, [ACCOUNT_ID, CURRENT_USER_ID, '70002', '70003', '70004'])
+  const snapshot = await pending
+  assert.deepEqual(calls, [...first, '70005'])
+  assert.deepEqual(fresh, calls.map(() => true))
+  assert.deepEqual(snapshot?.references.map(ref => [ref.reason, ref.participant.identity.userId]), [
+    ['quoted_actor', '70002'], ['mentioned_actor', '70004'], ['mentioned_actor', '70005']
+  ])
+})
+
+test('aborting a fresh participant wave never returns cached members or schedules fallback lookups', async () => {
+  const controller = new AbortController()
+  const calls: string[] = []
+  const pending = createYunzaiSceneParticipantDirectoryV1().resolve({
+    event: { isGroup: true, group_id: GROUP_ID, user_id: CURRENT_USER_ID,
+      message: ['70003', '70004', '70005'].map(qq => ({ type: 'at', data: { qq } })),
+      bot: { sendApi: async (_name: string, params: Record<string, unknown>) => {
+        calls.push(String(params.user_id))
+        return await new Promise<never>(() => {})
+      } } },
+    accountId: ACCOUNT_ID, observedAt: NOW, freshAuthority: true, messageEvidence: evidence()
+  }, controller.signal)
+  controller.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.deepEqual(calls, [ACCOUNT_ID, CURRENT_USER_ID, '70002', '70003', '70004'])
 })
