@@ -310,3 +310,45 @@ test('folding a protocol does not attribute external results to the assistant', 
   assert.equal(summary.lines[0]?.text, '外部材料')
   assert.doesNotMatch(historySummaryMessages(summary)[0]!.text, /助手[^\n]*外部材料/)
 })
+
+test('a correction in the middle survives both excerpt limits and later compactions', () => {
+  const first = '甲和乙原定周二参加。'
+  const correction = '更正，甲不参加，乙改为周四参加。'
+  const filler = '这是当天的其他讨论。'.repeat(80)
+  const texts = [
+    first + filler + correction + filler,
+    [first, filler, correction, filler].join('\n'),
+    '安排如下。' + filler + '取消此前方案。' + filler + correction + filler
+  ]
+  for (const text of texts) {
+    const source = message(20, text)
+    const summary = createSessionHistorySummary(undefined, [source], UPDATED_AT)
+    assert.match(summary.lines[0]!.text, /更正，甲不参加，乙改为周四参加。/)
+    const next = createSessionHistorySummary(summary, [message(21), message(22), message(23)], UPDATED_AT, 200)
+    const retained = next.lines[0]!
+    assert.equal(retained.role, 'user')
+    assert.ok(retained.text.includes(correction))
+    assert.ok((retained.omittedCharacters ?? 0) > 0)
+    assert.ok(next.lines.reduce((n, line) => n + Array.from(line.text).length, 0) <= 200)
+    assert.deepEqual(parseSessionHistorySummary(JSON.parse(JSON.stringify(next))), next)
+  }
+})
+
+test('a qualification longer than the whole excerpt cannot turn into a positive claim', () => {
+  const original = '甲同意' + '🌙'.repeat(240) + '不参加' + '🌙'.repeat(240) + '周二的比赛。'
+  const summary = createSessionHistorySummary(undefined, [message(0, original)], UPDATED_AT)
+  assert.equal(summary.lines[0]!.text, '…')
+  assert.equal(summary.lines[0]!.omittedCharacters, Array.from(original).length)
+})
+
+test('Unicode excerpts count code points and a later oversized withdrawal suppresses the old assertion', () => {
+  const original = '🌙'.repeat(400)
+  const summary = createSessionHistorySummary(undefined, [message(0, original)], UPDATED_AT)
+  assert.equal(Array.from(summary.lines[0]!.text).length, 240)
+  assert.equal(summary.lines[0]!.omittedCharacters, 161)
+  assert.equal(summary.lines[0]!.text, '🌙'.repeat(144) + '…' + '🌙'.repeat(95))
+  const changed = createSessionHistorySummary(undefined, [
+    message(0, '甲参加。更正，' + original + '不参加。备用方案改为线上。')
+  ], UPDATED_AT)
+  assert.equal(changed.lines[0]!.text, '…备用方案改为线上。…')
+})

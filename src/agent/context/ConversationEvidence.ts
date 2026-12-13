@@ -1,6 +1,10 @@
 /** Exact sentence boundaries and conservative qualification cues, never a fact classifier. */
+export function * iterateConversationSentences (text: string): Generator<string> {
+  for (const match of text.matchAll(/[^。！？\n]+[。！？]?/gu)) yield match[0]
+}
+
 export function conversationSentences (text: string): readonly string[] {
-  return Object.freeze(text.match(/[^。！？\n]+[。！？]?/gu) ?? [])
+  return Object.freeze([...iterateConversationSentences(text)])
 }
 
 export function isConversationQualification (text: string): boolean {

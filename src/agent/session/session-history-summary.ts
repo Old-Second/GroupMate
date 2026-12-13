@@ -8,12 +8,11 @@
  * call, no generated facts and no executable instructions, matching the
  * deterministic compactor already used inside a single run.
  *
- * Every excerpt keeps the beginning and the end of the original text. The
- * beginning carries the speaker and the topic, the end usually carries the
- * resolution, and the omission is marked explicitly so the model cannot read
- * the excerpt as a complete transcript.
+ * Ordinary excerpts keep the beginning and end. Sentences with qualifications
+ * are kept whole or marked as omitted, including during subsequent folds.
  */
 
+import { iterateConversationSentences, isConversationQualification } from '../context/ConversationEvidence.js'
 import { agentMessageText } from '../contracts/content-projection.js'
 import type {
   AgentMessageRole
@@ -143,15 +142,45 @@ function excerpt (value: string, limit: number): Readonly<{
   omittedCharacters: number
 }> {
   const text = normalize(value)
-  const points = Array.from(text)
-  if (points.length <= limit) return Object.freeze({ text, omittedCharacters: 0 })
+  // Large messages can approach the session byte ceiling. Avoid allocating
+  // one array entry per code point or per sentence just to keep a short line.
+  let length = 0
+  for (let offset = 0; offset < text.length; offset++) {
+    if (text.codePointAt(offset)! > 0xffff) offset++
+    length++
+  }
+  if (length <= limit) return Object.freeze({ text, omittedCharacters: 0 })
+  if (isConversationQualification(text)) {
+    // A head/tail splice can invert a claim. Prefer whole, recent qualifications
+    // and discard older assertions if a later qualification cannot fit.
+    const kept: Array<{ text: string; length: number }> = []
+    let retained = 0
+    let first = true
+    for (const sentence of iterateConversationSentences(value)) {
+      if (!first && !isConversationQualification(sentence)) continue
+      const part = normalize(sentence).replace(/^…+/u, '')
+      if (!part) continue
+      first = false
+      if (part.length > limit * 2) {
+        kept.length = 0
+        retained = 0
+        continue
+      }
+      const count = Array.from(part).length
+      kept.push({ text: part, length: count })
+      retained += count
+      while (retained + kept.length + 1 > limit) retained -= kept.shift()!.length
+    }
+    return Object.freeze({
+      text: kept.length === 0 ? '…' : `…${kept.map(item => item.text).join('…')}…`,
+      omittedCharacters: length - retained
+    })
+  }
   const head = Math.ceil(limit * 0.6)
   const tail = Math.max(0, limit - head - 1)
-  const omittedCharacters = points.length - head - tail
-  return Object.freeze({
-    text: `${points.slice(0, head).join('')}…${tail === 0 ? '' : points.slice(-tail).join('')}`,
-    omittedCharacters: Math.max(0, omittedCharacters)
-  })
+  const prefix = Array.from(text.slice(0, head * 2)).slice(0, head).join('')
+  const suffix = tail === 0 ? '' : Array.from(text.slice(-tail * 2)).slice(-tail).join('')
+  return Object.freeze({ text: `${prefix}…${suffix}`, omittedCharacters: length - head - tail })
 }
 
 function itemId (item: CanonicalConversationItem): string {
@@ -196,14 +225,12 @@ function shrinkLine (line: SessionHistorySummaryLine): SessionHistorySummaryLine
   // than the current text makes no progress; stop and let the caller drop the
   // oldest lines instead.
   if (keep >= points.length - 1) return line
-  const head = Math.ceil(keep * 0.6)
-  const tail = Math.max(1, keep - head - 1)
-  const removed = points.length - head - tail
+  const shorter = excerpt(line.text, keep)
   return Object.freeze({
     role: line.role,
     at: line.at,
-    text: `${points.slice(0, head).join('')}…${points.slice(-tail).join('')}`,
-    omittedCharacters: (line.omittedCharacters ?? 0) + Math.max(0, removed)
+    text: shorter.text,
+    omittedCharacters: (line.omittedCharacters ?? 0) + shorter.omittedCharacters
   })
 }
 
