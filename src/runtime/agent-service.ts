@@ -218,6 +218,8 @@ export interface ActivePresentationContext {
 }
 
 export interface AgentServiceRequestOptions extends RunControlOptions {
+  /** Host-only callback. It is never part of a prompt, checkpoint, retry or resumed run. */
+  readonly reserveProactive?: () => Promise<boolean>
   readonly participation?: ParticipationRun
   readonly requestObservationContext?: RequestObservationContextV1
   readonly presentationLifecycle?: RunPresentationLifecycle
@@ -1309,7 +1311,8 @@ export class AgentService {
       requestKind: draft.requestKind,
       startedAtMonotonicMs
     })
-    if ((options.participation !== undefined && (!isParticipationRun(options.participation) ||
+    if ((options.reserveProactive !== undefined && (!ephemeral || options.participation?.admission === 'queue')) ||
+      (options.participation !== undefined && (!isParticipationRun(options.participation) ||
         (!ephemeral && options.participation.admission !== 'queue'))) ||
       draft.requestKind !== (ephemeral ? 'proactive_chat' : 'ordinary_chat') ||
       (options.requestObservationContext !== undefined &&
@@ -1354,13 +1357,20 @@ export class AgentService {
     }
     try {
       try {
-        if (options.participation?.admission === 'immediate') {
+        if (options.reserveProactive !== undefined || options.participation?.admission === 'immediate') {
           lease = await this.#admission.tryAcquire?.(request.sessionAddress, linked.signal) ?? undefined
           if (lease === undefined) throw new RunAdmissionRejectionError('queue_full')
         } else {
           lease = await this.#admission.acquire(request.sessionAddress, linked.signal)
         }
-        options.participation?.admit()
+        if (options.reserveProactive !== undefined) {
+          linked.signal.throwIfAborted()
+          if (await options.reserveProactive() !== true) throw new AgentError({
+            code: 'run_budget_exceeded', stage: 'participation.admission', retryable: false,
+            userMessage: '当前参与预算不可用。'
+          })
+        }
+        options.participation?.admit(options.reserveProactive === undefined ? 'local' : 'shared')
         queueDurationMs = elapsed(
           queueStarted,
           readMonotonic(this.#monotonicNow)

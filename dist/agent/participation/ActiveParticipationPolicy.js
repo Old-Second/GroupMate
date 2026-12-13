@@ -122,12 +122,13 @@ export class ActiveParticipationPolicy {
         return instructions[candidate.source];
     }
     /** Call only after obtaining the shared RunAdmission lease; this class creates no pool or queue. */
-    admit(candidate) {
+    admit(candidate, budget = 'local') {
         if (!this.current(candidate))
             return false;
         if (this.#candidates.get(candidate) === 'admitted')
             return false;
-        if (candidate.source === 'direct') {
+        // A host that already reserved the Redis budget must not spend a second in-memory slot.
+        if (candidate.source === 'direct' || budget === 'shared') {
             this.#candidates.set(candidate, 'admitted');
             return true;
         }

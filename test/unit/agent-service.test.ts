@@ -2456,3 +2456,46 @@ test('the summary and its acknowledgement are replayed together under item or to
     assert.equal(replayed.includes('已确认摘要。'), pressure === 'none', `${pressure}: acknowledgement`)
   }
 })
+
+test('optional group chat reserves once after admission and before building a runtime, even across reference collisions', async () => {
+  for (const mode of ['busy', 'refused', 'offline', 'ready'] as const) {
+    for (const active of [false, true]) {
+      const h = activeHarness()
+      const participation = active ? h.select(false) : undefined
+      assert(!active || participation)
+      const order: string[] = []
+      let starts = 0
+      const service = new AgentService({
+        sessions: contractSessions(), runStore: new InMemoryRunStore(),
+        admission: {
+          acquire: async () => { assert.fail('optional chat never queues') },
+          recover: async () => noOpLease(),
+          tryAcquire: async () => {
+            order.push('lease')
+            return mode === 'busy' ? null : { ...noOpLease(), release: async () => { order.push('release') } }
+          }
+        },
+        contextEngine: contractContextEngine(), progressPresenter: new RunProgressPresenter(),
+        createEngine: () => contractEngine({ start: async input => {
+          order.push('start')
+          if (++starts === 1) throw new RunReferenceConflictError()
+          return completedResult(input.runId, input.runRef, { kind: 'reply_text', text: '答复' })
+        } }),
+        createRuntime: async () => { order.push('runtime'); return contractRuntime() }
+      })
+      const result = await service.handleEphemeral(request('shared', '续问', 'proactive_chat'), {
+        participation: participation ?? undefined,
+        reserveProactive: async () => {
+          order.push('reserve')
+          if (mode === 'offline') throw new Error('offline')
+          return mode === 'ready'
+        }
+      })
+      assert.equal(result.kind, mode === 'ready' ? 'completed' : 'failed')
+      assert.deepEqual(order, mode === 'busy' ? ['lease'] : mode === 'ready'
+        ? ['lease', 'reserve', 'runtime', 'start', 'start', 'release'] : ['lease', 'reserve', 'release'])
+      notifyRunFinalDelivery(result, mode === 'ready')
+      h.host.close()
+    }
+  }
+})

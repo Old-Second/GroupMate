@@ -158,6 +158,7 @@ function fixture (input: Readonly<{
   result?: ChatReplyEnvelope
   agentError?: boolean
   participation?: YunzaiBymControllerOptions['participation']
+  coordinate?: YunzaiBymControllerOptions['coordinate']
   activeParticipation?: YunzaiBymControllerOptions['activeParticipation']
   delivery?: PresentationResult
 }> = {}) {
@@ -173,6 +174,7 @@ function fixture (input: Readonly<{
   const controller = createYunzaiBymController({
     participation: input.participation,
     activeParticipation: input.activeParticipation,
+    coordinate: input.coordinate,
     policy: {
       snapshot: () => input.policy ?? basePolicy
     },
@@ -223,6 +225,10 @@ function fixture (input: Readonly<{
       handleEphemeral: async agentInput => {
         calls.push('agent')
         agentInputs.push(agentInput)
+        if (agentInput.reserveProactive && !await agentInput.reserveProactive()) {
+          return { kind: 'failed', runRef: 'unavailable', error: {}, terminal: null,
+            requestObservationDraft: {}, sessionPersistence: 'not_attempted' } as unknown as ChatReplyEnvelope
+        }
         agentInput.participation?.admit()
         if (input.agentError === true) throw new Error('provider detail must stay silent')
         return input.result ?? completedEnvelope('完整主动回复。第二句。')
@@ -470,4 +476,23 @@ test('shadow comparisons add no business effects and failures leave legacy respo
   await miss.controller.bym(event())
   assert.deepEqual(miss.calls, [])
   assert.deepEqual(observations, [true, false])
+})
+
+test('a denied optional legacy reply has no visible error, while explicit aliases bypass the reservation', async () => {
+  let charges = 0, finishes = 0
+  const f = fixture({ coordinate: (_event, direct) => ({
+    current: () => direct, finish: async () => { finishes++ },
+    ...(!direct ? { reserve: async () => { charges++; return false } } : {})
+  }) })
+  await f.controller.bym(event())
+  assert.equal(charges, 1)
+  assert.equal(f.completionCalls(), 1)
+  assert.equal(f.presentationInputs.length, 0)
+  await f.controller.bym(event({ hasAlias: true }))
+  assert.equal(charges, 1)
+  assert.equal(f.presentationInputs.length, 1)
+  assert.equal(finishes, 2)
+  const blocked = fixture({ blocked: true, coordinate: () => { assert.fail('screening precedes quota') } })
+  await blocked.controller.bym(event())
+  assert.equal(blocked.agentInputs.length, 0)
 })

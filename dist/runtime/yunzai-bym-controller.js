@@ -128,7 +128,8 @@ async function runBym(options, event) {
             prompt: prepared.evidence.prompt
         }))
             return;
-        const lease = options.coordinate?.(event, activeRun === undefined ? trigger.explicitlyAddressed : activeRun.admission === 'queue');
+        const direct = activeRun === undefined ? trigger.explicitlyAddressed : activeRun.admission === 'queue';
+        const lease = options.coordinate?.(event, direct);
         if (options.coordinate !== undefined && lease === null)
             return;
         try {
@@ -142,7 +143,8 @@ async function runBym(options, event) {
                 enableGroupContext: true,
                 thinkingMode: policy.thinkingMode,
                 reasoningEffort: policy.reasoningEffort,
-                ...(activeRun === undefined ? {} : { participation: activeRun })
+                ...(activeRun === undefined ? {} : { participation: activeRun }),
+                ...(direct || !lease?.reserve ? {} : { reserveProactive: lease.reserve })
             });
             recordDiagnostic(options.diagnostics, createChatRequestLog({
                 mode: 'api',
@@ -157,7 +159,8 @@ async function runBym(options, event) {
                 paused = true;
                 return;
             }
-            if (activeRun?.admission === 'immediate' && envelope.kind !== 'completed') {
+            if (((activeRun?.admission === 'immediate' || lease?.reserve) && envelope.kind !== 'completed') ||
+                (!direct && lease && !lease.current())) {
                 await options.completionCoordinator.complete({ envelope, present: async () => Object.freeze({
                         schemaVersion: 1, outcome: 'skipped', deliveries: Object.freeze([])
                     }) });
@@ -177,9 +180,6 @@ async function runBym(options, event) {
                         ? { error: true }
                         : {}
             }));
-            const direct = activeRun === undefined ? trigger.explicitlyAddressed : activeRun.admission === 'queue';
-            if (!direct && lease !== undefined && !lease.current())
-                return;
             const delivered = await completeProactive(options, event, prepared, envelope);
             sent = delivered && envelope.kind === 'completed' && envelope.completion.kind === 'reply_text';
             if (delivered && candidate !== null) {

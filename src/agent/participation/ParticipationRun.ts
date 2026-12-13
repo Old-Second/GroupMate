@@ -6,7 +6,7 @@ import type { ParticipationCandidate } from './ParticipationState.js'
 export interface ParticipationRun {
   readonly admission: 'queue' | 'immediate'
   readonly instructions: readonly string[]
-  admit(): void
+  admit(budget?: 'local' | 'shared'): void
   readonly checkBoundary: RunBoundaryGuard
   finish(delivered: boolean): void
 }
@@ -35,9 +35,9 @@ export function createParticipationRun (
   }
   const run: ParticipationRun = Object.freeze<ParticipationRun>({
     admission: candidate.source === 'direct' ? 'queue' : 'immediate', instructions,
-    admit: () => {
+    admit: budget => {
       check()
-      if (admitted || !policy.admit(candidate)) throw new AgentError({
+      if (admitted || !policy.admit(candidate, budget)) throw new AgentError({
         code: 'run_budget_exceeded', stage: 'participation.admission', retryable: false,
         userMessage: '当前参与预算不可用。'
       })

@@ -636,6 +636,7 @@ export class YunzaiAgentServiceBridge {
             }
             const result = requestKind === 'proactive_chat'
                 ? await this.#bridge.handleEphemeral(request, {
+                    ...(options.reserveProactive === undefined ? {} : { reserveProactive: options.reserveProactive }),
                     ...(options.participation === undefined ? {} : { participation: options.participation }),
                     requestObservationContext,
                     ...(options.presentationLifecycle === undefined

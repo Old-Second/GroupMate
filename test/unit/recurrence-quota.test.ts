@@ -333,3 +333,74 @@ test('a dropped Redis acknowledgement never authorizes a model call or a retry',
   await claim.release()
   assert.equal(attempts, 1)
 })
+
+test('both routes use the same charge, a direct call bypasses a full store, and stale work cannot spend', async () => {
+  const client = fakeRedis()
+  let time = epoch
+  const quota = new RecurrenceQuota({ client, now: () => time, hourlyGlobal: () => 2 })
+  const gate = new ProactiveCoordination(() => time, quota)
+  const first = gate.begin('1', '2', 'bym')!
+  assert.equal(first.current(), false)
+  assert.equal(await first.reserve!(), true)
+  assert.equal(await first.reserve!(), false)
+  assert.equal(first.current(), true)
+  assert.equal(gate.begin('1', '2', 'cron'), null)
+  await first.finish(false)
+  const afterRestart = new ProactiveCoordination(() => time, quota)
+  const early = afterRestart.begin('1', '2', 'cron')!
+  assert.equal(await early.reserve!(), false)
+  await early.finish(false)
+  time += 30_000
+  const cron = afterRestart.begin('1', '2', 'cron')!
+  assert.equal(await cron.reserve!(), true)
+  await cron.finish(true)
+  const full = gate.begin('1', '3', 'bym')!
+  assert.equal(await full.reserve!(), false)
+  assert.equal(full.current(), false)
+  const pending = gate.begin('1', '4', 'cron')!
+  const direct = gate.begin('1', '4', 'bym', true)!
+  assert.equal(direct.reserve, undefined)
+  assert.equal(direct.current(), true)
+  assert.equal(await pending.reserve!(), false)
+  await pending.finish(false)
+  await direct.finish(true)
+  await full.finish(false)
+  assert.equal(JSON.parse(client.value()!).global.length, 2)
+})
+
+test('scope pressure never steals a live ticket or denies the 65th direct request', async () => {
+  let time = epoch
+  const gate = new ProactiveCoordination(() => time)
+  const held = Array.from({ length: 64 }, (_, n) => gate.begin('1', String(n + 1), 'bym')!)
+  assert.equal(gate.begin('1', '65', 'cron'), null)
+  assert.equal(held.every(value => value.current()), true)
+  const direct = gate.begin('1', '65', 'bym', true)!
+  assert(direct.current())
+  await direct.finish(true)
+  assert.equal(held.every(value => value.current()), true)
+  await held[0].finish(true)
+  assert.equal(gate.begin('1', '65', 'cron'), null)
+  time += 30_000
+  assert(gate.begin('1', '65', 'cron'))
+  gate.close()
+  assert.equal(held.some(value => value.current()), false)
+})
+
+test('direct preemption during a pending CAS cannot deliver, leak the hold or reset the call budget', async () => {
+  const redis = fakeRedis()
+  let time = epoch
+  const gate = new ProactiveCoordination(() => time, new RecurrenceQuota({ client: redis, now: () => time }))
+  const work = gate.begin('1', '2', 'bym')!
+  const pending = work.reserve!()
+  const direct = gate.begin('1', '2', 'bym', true)!
+  assert.equal(await pending, false)
+  await work.finish(false)
+  assert.equal(direct.current(), true)
+  await direct.finish(true)
+  assert.equal(JSON.parse(redis.value()!).global.length, 1)
+  time += 30_000
+  const next = gate.begin('1', '2', 'cron')!
+  assert.equal(await next.reserve!(), true)
+  await next.finish(false)
+  assert.equal(JSON.parse(redis.value()!).global.length, 2)
+})

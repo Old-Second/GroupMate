@@ -23,6 +23,7 @@ export type { GroupMateOutboundJournalEvent } from './content-journal-outbound-p
 export interface GroupMateGreetingQuotaJournalEvent {
   readonly botId: string
   readonly groupId: string
+  readonly source?: 'cron' | 'bym'
   readonly decision: RecurrenceQuotaDecision
 }
 
@@ -94,10 +95,13 @@ export function createGroupMateContentJournal (
     recordGreetingQuota (event: GroupMateGreetingQuotaJournalEvent): void {
       const decision = event.decision
       if (!/^[0-9]{1,20}$/.test(event.botId) || !/^[0-9]{1,20}$/.test(event.groupId) ||
+        (event.source !== undefined && event.source !== 'cron' && event.source !== 'bym') ||
         !['allowed', 'rejected'].includes(decision.kind) ||
+        (decision.kind === 'rejected' && !['identity', 'daily_group', 'hourly_group', 'cooldown',
+          'hourly_global', 'scope_pressure', 'store_unavailable', 'conflict'].includes(decision.reason)) ||
         ![decision.dailyUsed, decision.dailyLimit, decision.hourlyUsed, decision.hourlyLimit]
           .every(value => Number.isSafeInteger(value) && value >= 0)) return
-      safeRecordEvent(Object.freeze({ type: 'greeting.quota', payload: Object.freeze({
+      safeRecordEvent(Object.freeze({ type: event.source === 'bym' ? 'participation.quota' : 'greeting.quota', payload: Object.freeze({
         botId: event.botId, groupId: event.groupId, decision: decision.kind,
         dailyUsed: decision.dailyUsed, dailyLimit: decision.dailyLimit,
         hourlyUsed: decision.hourlyUsed, hourlyLimit: decision.hourlyLimit,

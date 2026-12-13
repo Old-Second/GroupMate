@@ -23,9 +23,9 @@ export function createParticipationRun(policy, candidate, eligible) {
     };
     const run = Object.freeze({
         admission: candidate.source === 'direct' ? 'queue' : 'immediate', instructions,
-        admit: () => {
+        admit: budget => {
             check();
-            if (admitted || !policy.admit(candidate))
+            if (admitted || !policy.admit(candidate, budget))
                 throw new AgentError({
                     code: 'run_budget_exceeded', stage: 'participation.admission', retryable: false,
                     userMessage: '当前参与预算不可用。'

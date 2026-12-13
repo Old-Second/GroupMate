@@ -1,7 +1,7 @@
 import { participationMode } from '../agent/participation/ParticipationContract.js';
 import { ParticipationShadow } from './participation/ParticipationShadow.js';
 import { ActiveParticipationHost } from './participation/ActiveParticipationHost.js';
-import { projectYunzaiParticipation } from './participation/YunzaiParticipationAdapter.js';
+import { mentionsCurrentBot, projectYunzaiParticipation } from './participation/YunzaiParticipationAdapter.js';
 import { RunAdmission } from '../agent/run/run-admission.js';
 import { ProactiveCoordination } from './participation/ProactiveCoordination.js';
 import { currentGroupMember } from './CurrentGroupMember.js';
@@ -526,7 +526,6 @@ export function createProductionYunzaiAgent(options) {
     const monotonicNow = options.monotonicNow ?? (() => Math.trunc(performance.now()));
     const runStore = new RedisRunStore({ client: options.bridge.redis });
     const admission = new RunAdmission({ client: options.bridge.redis });
-    const proactiveCoordination = new ProactiveCoordination(() => now().getTime());
     const observability = new ProductionObservabilityRuntime({
         memoryActivity: options.memoryActivity,
         redis: options.bridge.redis,
@@ -578,6 +577,9 @@ export function createProductionYunzaiAgent(options) {
     const recurrenceQuota = new RecurrenceQuota({ client: options.bridge.redis, now: () => now().getTime(),
         dailyPerGroup: () => options.bridge.config.greetingDailyPerGroup,
         hourlyGlobal: () => options.bridge.config.proactiveHourlyGlobal });
+    const proactiveCoordination = new ProactiveCoordination(() => now().getTime(), recurrenceQuota, (botId, groupId, source, decision) => {
+        contentJournal?.recordGreetingQuota?.({ botId, groupId, source, decision });
+    });
     const groupActivities = new GroupActivityService(activityStore, () => now().getTime());
     const activities = new ActivityWorker({ store: activityStore, now: () => now().getTime(),
         acquire: createActivityDispatch({ botPicker: options.botPicker, outboundFactory, admission,
@@ -726,14 +728,15 @@ export function createProductionYunzaiAgent(options) {
         }
     });
     const bymAgent = Object.freeze({
-        async handleEphemeral({ event, prepared, systemInstructions, enableGroupContext, thinkingMode, reasoningEffort, participation }) {
+        async handleEphemeral({ event, prepared, systemInstructions, enableGroupContext, thinkingMode, reasoningEffort, participation, reserveProactive }) {
             return await bridge.handleEphemeral(event, prepared.evidence, Object.freeze({
                 presentationRoute: prepared.route,
                 systemInstructions,
                 enableGroupContext,
                 thinkingMode,
                 reasoningEffort,
-                ...(participation === undefined ? {} : { participation })
+                ...(participation === undefined ? {} : { participation }),
+                ...(reserveProactive === undefined ? {} : { reserveProactive })
             }));
         }
     });
@@ -742,7 +745,12 @@ export function createProductionYunzaiAgent(options) {
     });
     const bymController = createYunzaiBymController({
         activeParticipation: (event, direct, sampled) => activeParticipation.select(event, direct, sampled),
-        coordinate: (event, direct) => event.group_id === undefined ? undefined : proactiveCoordination.begin(String(options.bridge.getBotId(event)), String(event.group_id), 'bym', direct),
+        coordinate: (event, direct) => {
+            if (event.group_id === undefined)
+                return undefined;
+            const botId = options.bridge.getBotId(event);
+            return proactiveCoordination.begin(String(botId), String(event.group_id), 'bym', direct || mentionsCurrentBot(event, botId));
+        },
         participation: {
             observe: input => {
                 if (participationMode(options.bridge.config.participationMode) !== 'shadow')
@@ -834,35 +842,18 @@ export function createProductionYunzaiAgent(options) {
                     return null;
                 }
                 // Charge the quota last: a lease is revocable, a spent daily slot is not.
-                if (!ticket.current()) {
+                if (!await ticket.reserve?.()) {
                     await ticket.finish(false);
                     await lease.release();
                     return null;
                 }
-                const reservation = await recurrenceQuota.reserve(botId, String(groupId), 'cron');
-                try {
-                    contentJournal?.recordGreetingQuota?.({ botId, groupId: String(groupId), decision: reservation.decision });
-                }
-                catch { /* Journal failure does not invalidate a durable permit. */ }
-                const current = () => ticket.current() && reservation.current();
-                const finish = async (sent) => {
-                    try {
+                return Object.freeze({ current: ticket.current,
+                    finish: async (sent) => { try {
                         await ticket.finish(sent);
                     }
                     finally {
-                        try {
-                            await lease.release();
-                        }
-                        finally {
-                            await reservation.release();
-                        }
-                    }
-                };
-                if (!current()) {
-                    await finish(false);
-                    return null;
-                }
-                return Object.freeze({ current, finish });
+                        await lease.release();
+                    } } });
             }
             catch (error) {
                 await ticket.finish(false);

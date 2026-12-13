@@ -1256,3 +1256,78 @@ for (const [field, key, first, updated] of [
     await probe(true)
   })
 }
+
+test('production cron and legacy group chat share Redis before the provider, not direct aliases or real mentions', async () => {
+  const base = options(() => {})
+  const redis = base.bridge.redis as FakeRedis
+  const original = redis.eval.bind(redis)
+  const key = 'GROUPMATE:GREETING:QUOTA:v1'
+  let stored: string | null = null
+  let offline = false, calls = 0, reads = 0
+  const get = redis.get.bind(redis)
+  redis.get = async name => {
+    if (name !== key) return await get(name)
+    reads++
+    if (offline) throw new Error('unavailable')
+    return stored
+  }
+  redis.eval = async (script, input) => {
+    if (!script.startsWith('-- GROUPMATE_GREETING_QUOTA_CAS_V1')) return await original(script, input)
+    assert.equal(input.keys[0], key)
+    if (input.arguments[0] !== (stored ?? '')) return 0
+    stored = input.arguments[1]
+    return 1
+  }
+  const decisions: string[] = []
+  const graph = createProductionYunzaiAgent({
+    ...base,
+    bridge: { ...base.bridge, config: { ...base.bridge.config, diskLogEnabled: true, proactiveHourlyGlobal: 2 }, getBotId: () => '101' },
+    bymPolicy: { snapshot: () => ({ ...base.bymPolicy.snapshot(), enabled: true, ratePercent: 100 }) },
+    contentJournal: { ...journalStub(async () => {}), recordGreetingQuota: event => {
+      decisions.push(event.source + '.' + (event.decision.kind === 'allowed' ? 'allowed' : event.decision.reason))
+    } },
+    modelFactory: () => ({ ...model(), async complete (): Promise<ModelTurn> {
+      calls++
+      return { text: '<EMPTY>', toolCalls: [], finishReason: 'stop' }
+    } })
+  })
+  const bot = { uin: 101, getMsg: async () => null,
+    getGroupMemberInfo: async (_group: unknown, user_id: unknown) => ({ user_id, role: 'member', join_time: 1 }) }
+  let sequence = 0
+  const chat = async (group: number, direct?: 'alias' | 'at' | 'text' | 'invalid') => {
+    const text = direct === 'text' ? '@101' : '有人知道吗'
+    const event = {
+      isGroup: true, group_id: group, self_id: 101, user_id: 202, message_id: ++sequence, bot,
+      sender: { user_id: 202, nickname: '示例', role: 'member' as const },
+      msg: text, hasAlias: direct === 'alias',
+      message: [...(direct === 'at' || direct === 'invalid'
+        ? [{ type: 'at', data: { qq: direct === 'at' ? 101 : ['101'] } }] : []), { type: 'text', text }],
+      group: { name: '测试', getChatHistory: async () => [], getMemberMap: async () => new Map() }
+    }
+    return await graph.bymController.bym(event)
+  }
+  try {
+    const cron = await graph.claimScheduledGreeting(bot, 301)
+    assert(cron !== null)
+    assert(cron.current())
+    await cron.finish(true)
+    await chat(301)
+    assert.equal(calls, 0)
+    await chat(302)
+    assert.equal(calls, 1)
+    assert.equal(await graph.claimScheduledGreeting(bot, 303), null)
+    await chat(304, 'text')
+    assert.equal(calls, 1)
+    assert.deepEqual(decisions, ['cron.allowed', 'bym.allowed', 'cron.hourly_global', 'bym.hourly_global'])
+    offline = true
+    const before = reads
+    await chat(304, 'alias')
+    await chat(305, 'at')
+    assert.equal(reads, before)
+    assert.equal(calls, 3)
+    await chat(306)
+    await chat(307, 'invalid')
+    assert.equal(calls, 3)
+    assert.equal(decisions.at(-1), 'bym.store_unavailable')
+  } finally { await graph.shutdown('unit_test') }
+})

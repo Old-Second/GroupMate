@@ -1038,11 +1038,17 @@ test('greeting quota decisions project a fixed field set and drop malformed ones
     { botId: 'bot', groupId: '90000', decision: { kind: 'allowed' as const, ...usage } },
     { botId: '10000', groupId: '', decision: { kind: 'allowed' as const, ...usage } },
     { botId: '10000', groupId: '90000', decision: { kind: 'allowed' as const, ...usage, dailyUsed: -1 } },
+    { botId: '10000', groupId: '90000', source: 'unknown', decision: { kind: 'allowed', ...usage } },
+    { botId: '10000', groupId: '90000', decision: { kind: 'rejected', reason: 'fixture-secret', ...usage } },
     { botId: '10000', groupId: '90000', decision: { kind: 'unknown', ...usage } }
   ]) {
     journal.recordGreetingQuota?.(malformed as Parameters<NonNullable<GroupMateContentJournal['recordGreetingQuota']>>[0])
   }
   assert.equal(events.length, 2)
+  journal.recordGreetingQuota?.({ botId: '10000', groupId: '90000', source: 'bym',
+    decision: { kind: 'rejected', reason: 'cooldown', ...usage } })
+  assert.equal(events[2]?.type, 'participation.quota')
+  assert.match(JSON.stringify(events[2]), /"reason":"cooldown"/)
 })
 
 test('rejects unbounded hostile and binary generic content with fixed failure evidence', () => {
