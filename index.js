@@ -63,6 +63,12 @@ import {
 import {
   configureProductionGroupMemoryObservationPortV1
 } from './dist/runtime/group-memory-observation.js'
+import { StickerStore } from './dist/runtime/stickers/sticker-store.js'
+import { StickerService } from './dist/runtime/stickers/sticker-service.js'
+import {
+  configureProductionStickerCommandPortV1,
+  configureProductionStickerObservationPortV1
+} from './dist/runtime/stickers/sticker-ports.js'
 import {
   resolveYunzaiGroupHistoryCursor
 } from './dist/runtime/agent-service-bridge.js'
@@ -712,10 +718,50 @@ try {
     code: 'construction_failed'
   }))
 }
+let stickerService = null
+try {
+  const stickerStore = new StickerStore(
+    resolvePluginPath('data', 'stickers', 'stickers.sqlite'),
+    resolvePluginPath('data', 'stickers', 'blobs')
+  )
+  stickerService = new StickerService({
+    store: stickerStore,
+    config: () => Config,
+    getMasterIds: masterIds,
+    tagModel: Object.freeze({
+      adapter: modelPort,
+      model: () => normalizedText(Config.model, 128),
+      onUsage: (usage, batchCount) => runtimeLogger.info(Object.freeze({
+        event: 'groupmate.stickers.tag_usage',
+        batchCount,
+        inputTokens: usage?.inputTokens ?? null,
+        outputTokens: usage?.outputTokens ?? null
+      }))
+    }),
+    onDiagnostic: diagnostic => runtimeLogger.info(Object.freeze({
+      event: 'groupmate.stickers', ...diagnostic
+    }))
+  })
+  configureProductionStickerObservationPortV1(Object.freeze({
+    observe: event => stickerService?.observeGroupEvent(event)
+  }))
+  configureProductionStickerCommandPortV1(Object.freeze({
+    handle: async input => stickerService !== null ? await stickerService.handleCommand(input) : false
+  }))
+} catch {
+  const failedStickers = stickerService
+  stickerService = null
+  try { failedStickers?.close() } catch {}
+  runtimeLogger.error(Object.freeze({
+    event: 'groupmate.stickers.initialization_failure',
+    code: 'construction_failed'
+  }))
+}
 const productionAgent = initializeProductionYunzaiAgent({
   bridge: Object.freeze({
     config: Config,
     redis: redisClient,
+    ...(stickerService === null ? {} : { stickerService }),
     getMasterIds: masterIds,
     getBotId: configuredBotId,
     getImages: async event => collectEventImageUrls(event),

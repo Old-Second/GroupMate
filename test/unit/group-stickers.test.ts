@@ -1,0 +1,515 @@
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import type { ModelRequest, ModelTurn } from '../../src/agent/model/model-adapter.js'
+import { ToolPolicyEngine } from '../../src/agent/tools/policy-engine.js'
+import type { AuthorizedToolContext, ToolRuntimeFacts } from '../../src/agent/tools/tool-context.js'
+import { extractIntentEvidence } from '../../src/runtime/tools/intent-evidence.js'
+import {
+  DEFAULT_STICKER_RUNTIME_CONFIG,
+  resolveStickerRuntimeConfig
+} from '../../src/runtime/stickers/sticker-config.js'
+import {
+  detectImageMagic,
+  downloadStickerBlob,
+  extractAnimatedStickerCandidates
+} from '../../src/runtime/stickers/sticker-ingestor.js'
+import { StickerStore } from '../../src/runtime/stickers/sticker-store.js'
+import { StickerService } from '../../src/runtime/stickers/sticker-service.js'
+import { createSearchStickersTool, createSendStickerTool } from '../../src/tools/StickerTool.js'
+import type { DeliveryResult, OutboundMedia, RuntimeDeliveryReceipt } from '../../src/runtime/presentation/presentation-result.js'
+import type { ToolResource, VisibleToolServices } from '../../src/tools/visible-tool-support.js'
+import type { PolicyFetch } from '../../src/runtime/tools/policy-fetch.js'
+
+function makeGifBytes (tag: string): Uint8Array {
+  const header = Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00', 'binary')
+  const payload = Buffer.from(tag, 'utf8')
+  return Uint8Array.from(Buffer.concat([header, payload]))
+}
+
+function makePngBytes (tag: string): Uint8Array {
+  const header = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d])
+  const payload = Buffer.from(tag, 'utf8')
+  return Uint8Array.from(Buffer.concat([header, payload]))
+}
+
+function mockFetchFromMap (entries: ReadonlyMap<string, Uint8Array>): (url: string) => Promise<Response> {
+  return async (url: string) => {
+    const data = entries.get(url)
+    if (data === undefined) return new Response('not found', { status: 404 })
+    return new Response(Buffer.from(data), {
+      status: 200,
+      headers: { 'content-length': String(data.byteLength) }
+    })
+  }
+}
+
+function sentDelivery<M extends OutboundMedia> (media: M): DeliveryResult<M> {
+  return Object.freeze({
+    kind: 'sent',
+    media,
+    attempt: 1,
+    receipt: Object.freeze({ schemaVersion: 1, media }) as RuntimeDeliveryReceipt<M>
+  })
+}
+
+function makeGroupFacts (groupId = '90001', role: 'owner' | 'admin' | 'member' = 'member'): ToolRuntimeFacts {
+  return {
+    botId: '10000',
+    actor: { userId: '70001', role, isBotMaster: false },
+    channel: { kind: 'group', botId: '10000', groupId },
+    scope: { kind: 'group', groupId },
+    botGroupRole: 'member',
+    actorGroupRole: role,
+    targetRole: 'none',
+    targetIsBotMaster: false,
+    targetExists: true
+  }
+}
+
+function makeToolContext (facts: ToolRuntimeFacts): AuthorizedToolContext {
+  return {
+    runId: 'run-sticker-1',
+    callId: 'call-sticker-1',
+    snapshotId: 'snap-sticker-1',
+    facts,
+    target: { kind: 'group', groupId: facts.channel.kind === 'group' ? facts.channel.groupId : '' },
+    signal: new AbortController().signal
+  }
+}
+
+test('sticker config resolves user-requested defaults and clamps bounds', () => {
+  const defaults = resolveStickerRuntimeConfig({})
+  assert.deepEqual(defaults, DEFAULT_STICKER_RUNTIME_CONFIG)
+  assert.equal(defaults.maxFileSizeMiB, 10)
+  assert.equal(defaults.maxCount, 5_000)
+  assert.equal(defaults.maxDiskMiB, 1_536)
+  assert.equal(defaults.tagMinSightings, 3)
+  assert.equal(defaults.tagBatchSize, 32)
+  assert.equal(defaults.tagBatchIntervalSeconds, 3_600)
+  assert.equal(defaults.tagDailyLimit, 1_000)
+  assert.equal(defaults.sendCooldownSeconds, 180)
+  assert.equal(defaults.sendDailyLimitPerGroup, 50)
+  assert.equal(defaults.poolScope, 'global')
+
+  const custom = resolveStickerRuntimeConfig({
+    stickerLearningEnabled: false,
+    stickerPoolScope: 'group',
+    stickerMaxFileSizeMiB: 99,
+    stickerTagMinSightings: 0,
+    stickerTagBatchSize: 99,
+    stickerTagDailyLimit: 50_000,
+    stickerSendDailyLimitPerGroup: 120
+  })
+  assert.equal(custom.enabled, false)
+  assert.equal(custom.poolScope, 'group')
+  assert.equal(custom.maxFileSizeMiB, 32)
+  assert.equal(custom.tagMinSightings, 1)
+  assert.equal(custom.tagBatchSize, 64)
+  assert.equal(custom.tagDailyLimit, 10_000)
+  assert.equal(custom.sendDailyLimitPerGroup, 120)
+})
+
+test('extractAnimatedStickerCandidates captures only animated stickers and ignores normal photos', () => {
+  const candidates = extractAnimatedStickerCandidates([
+    { type: 'image', url: 'https://img.example/photo.jpg', sub_type: 0, summary: '[图片]' },
+    { type: 'image', url: 'https://img.example/sticker1.gif', sub_type: 1 },
+    { type: 'image', url: 'https://img.example/sticker2.webp', subType: '1' },
+    { type: 'image', url: 'https://img.example/sticker3.png', summary: '[动画表情]' },
+    { type: 'image', url: 'https://img.example/sticker4.gif', asface: true },
+    { type: 'image', url: 'https://img.example/sticker1.gif', sub_type: 1 },
+    { type: 'text', text: 'hello' }
+  ])
+  assert.deepEqual(candidates.map(c => c.url), [
+    'https://img.example/sticker1.gif',
+    'https://img.example/sticker2.webp',
+    'https://img.example/sticker3.png',
+    'https://img.example/sticker4.gif'
+  ])
+  assert.equal(detectImageMagic(makeGifBytes('a'))?.ext, 'gif')
+  assert.equal(detectImageMagic(makePngBytes('b'))?.ext, 'png')
+  assert.equal(detectImageMagic(Buffer.from('<html>404</html>')), null)
+})
+
+test('downloadStickerBlob enforces maxBytes and rejects non-image payloads', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gm-sticker-dl-'))
+  try {
+    const bigGif = makeGifBytes('x'.repeat(2048))
+    const html = Uint8Array.from(Buffer.from('<html>not an image</html>'))
+    const okPng = makePngBytes('valid-sticker')
+    const fetchFn = mockFetchFromMap(new Map([
+      ['https://img.example/big.gif', bigGif],
+      ['https://img.example/bad.html', html],
+      ['https://img.example/ok.png', okPng]
+    ]))
+
+    const tooLarge = await downloadStickerBlob({
+      url: 'https://img.example/big.gif', blobDir: dir, maxBytes: 512, fetchFn
+    })
+    assert.equal(tooLarge.ok, false)
+    if (!tooLarge.ok) assert.equal(tooLarge.reason, 'too_large')
+
+    const badFormat = await downloadStickerBlob({
+      url: 'https://img.example/bad.html', blobDir: dir, maxBytes: 4096, fetchFn
+    })
+    assert.equal(badFormat.ok, false)
+    if (!badFormat.ok) assert.equal(badFormat.reason, 'invalid_format')
+
+    const ok = await downloadStickerBlob({
+      url: 'https://img.example/ok.png', blobDir: dir, maxBytes: 4096, fetchFn
+    })
+    assert.equal(ok.ok, true)
+    if (ok.ok) {
+      assert.equal(ok.blob.ext, 'png')
+      assert.equal(existsSync(ok.blob.filePath), true)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('sighting threshold, batch vision tagging, blocked retention, global pool with current-group priority, and tools work end-to-end', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gm-sticker-e2e-'))
+  let nowMs = Date.UTC(2026, 11, 19, 4, 0, 0)
+  const sentResources: ToolResource[] = []
+  const modelCalls: ModelRequest[] = []
+
+  const gifA = makeGifBytes('sweat-smile-meme')
+  const gifB = makeGifBytes('laugh-meme-other-group')
+  const gifUnsafe = makeGifBytes('unsafe-content')
+
+  const fetchFn = mockFetchFromMap(new Map([
+    ['https://qq.example/a1', gifA],
+    ['https://qq.example/a2', gifA],
+    ['https://qq.example/a3', gifA],
+    ['https://qq.example/b1', gifB],
+    ['https://qq.example/b2', gifB],
+    ['https://qq.example/b3', gifB],
+    ['https://qq.example/u1', gifUnsafe],
+    ['https://qq.example/u2', gifUnsafe],
+    ['https://qq.example/u3', gifUnsafe]
+  ]))
+
+  const store = new StickerStore(path.join(dir, 'stickers.sqlite'), path.join(dir, 'blobs'))
+  const service = new StickerService({
+    store,
+    config: () => ({
+      stickerLearningEnabled: true,
+      stickerPoolScope: 'global',
+      stickerMaxFileSizeMiB: 10,
+      stickerMaxCount: 5000,
+      stickerMaxDiskMiB: 1536,
+      stickerTagMinSightings: 3,
+      stickerTagBatchSize: 3,
+      stickerTagDailyLimit: 200,
+      stickerSendCooldownSeconds: 180,
+      stickerSendDailyLimitPerGroup: 50,
+      stickerSearchLimit: 5
+    }),
+    fetchFn,
+    now: () => nowMs,
+    enableFlushTimer: false,
+    getMasterIds: async () => ['88888'],
+    tagModel: {
+      model: () => 'vision-model',
+      adapter: {
+        complete: async (req: ModelRequest): Promise<ModelTurn> => {
+          modelCalls.push(req)
+          const userMsg = req.messages.find(m => m.role === 'user')
+          const urls = userMsg && 'imageUrls' in userMsg ? (userMsg.imageUrls ?? []) : []
+          const payload = urls.map((u, idx) => {
+            if (u.includes('/u')) {
+              return { index: idx + 1, summary: '低俗敏感图', textInImage: '', emotions: [], usage: '', safe: false, safetyReason: '不适宜群聊' }
+            }
+            if (u.includes('/a')) {
+              return { index: idx + 1, summary: '流汗黄豆尴尬笑', textInImage: '就这？', emotions: ['尴尬', '无语'], usage: '冷场或吐槽翻车时', safe: true, safetyReason: '' }
+            }
+            return { index: idx + 1, summary: '流汗猫猫尴尬笑', textInImage: '啊这', emotions: ['尴尬', '搞笑'], usage: '跨群通用尴尬吐槽', safe: true, safetyReason: '' }
+          })
+          return { text: JSON.stringify(payload), finishReason: 'stop', toolCalls: [] }
+        }
+      }
+    }
+  })
+
+  try {
+    // 1. Sightings 1 and 2 stay pending (minSightings=3)
+    await service.ingestCandidates('10001', ['https://qq.example/a1'])
+    await service.ingestCandidates('10001', ['https://qq.example/a2'])
+    assert.equal(store.countQueued(), 0)
+    assert.equal(modelCalls.length, 0)
+
+    // 2. Third sighting moves A to queued (still < batchSize=3, so no model call yet)
+    await service.ingestCandidates('10001', ['https://qq.example/a3'])
+    assert.equal(store.countQueued(), 1)
+    assert.equal(modelCalls.length, 0)
+
+    // 3. Sightings in group 10002 for B (3x) and U (3x) -> queue hits batchSize=3 -> auto-batches in ONE model call!
+    await service.ingestCandidates('10002', ['https://qq.example/b1', 'https://qq.example/b2', 'https://qq.example/b3'])
+    await service.ingestCandidates('10002', ['https://qq.example/u1', 'https://qq.example/u2', 'https://qq.example/u3'])
+    await service.waitForIdle()
+
+    assert.equal(modelCalls.length, 1, 'should batch all 3 queued stickers into a single vision model call')
+    const stats = service.getStats('10001')
+    assert.equal(stats.totalCount, 3)
+    assert.equal(stats.readyCount, 2)
+    assert.equal(stats.blockedCount, 1)
+
+    // 4. Blocked sticker is retained on disk & in DB, never returned by search, and never re-queued on new sighting
+    const unsafeRec = store.getById(3)
+    assert.ok(unsafeRec)
+    assert.equal(unsafeRec.status, 'blocked')
+    assert.equal(existsSync(store.blobPathFor(unsafeRec)), true)
+    await service.ingestCandidates('10001', ['https://qq.example/u1'])
+    assert.equal(store.getById(3)?.status, 'blocked')
+    assert.equal(store.countQueued(), 0)
+
+    // 5. Global pool search from group 10001 returns BOTH A and B, with current-group A ranked higher, and NEVER U!
+    const hits = service.searchForGroup('10001', '尴尬', '', 5)
+    assert.equal(hits.length, 2)
+    assert.equal(hits[0]!.inCurrentGroup, true)
+    assert.equal(hits[0]!.textInImage, '就这？')
+    assert.equal(hits[1]!.inCurrentGroup, false)
+    assert.equal(hits[1]!.textInImage, '啊这')
+
+    // 6. Policy engine allows sendSticker freely in group without explicit "发图" user wording
+    const visibleServices: VisibleToolServices = {
+      policyFetch: {} as PolicyFetch,
+      qq: {
+        sendText: async () => sentDelivery('text'),
+        sendImage: async (_target, res) => {
+          sentResources.push(res)
+          return sentDelivery('picture')
+        },
+        sendAudio: async () => sentDelivery('voice'),
+        sendVideo: async () => sentDelivery('video'),
+        sendMusic: async () => sentDelivery('music'),
+        sendDice: async () => sentDelivery('dice'),
+        sendRps: async () => sentDelivery('rps')
+      },
+      generateImage: async () => { throw new Error('unused') },
+      processImage: async () => { throw new Error('unused') },
+      synthesizeAudio: async () => { throw new Error('unused') },
+      resolveVideo: async () => { throw new Error('unused') },
+      drawingAvailable: false,
+      pictureProcessingAvailable: false,
+      ttsAvailable: false,
+      videoDownloadEnabled: false,
+      videoMaxBytes: 1024,
+      crossChannelAccess: { private: 'disabled', group: 'disabled' }
+    }
+    const searchTool = createSearchStickersTool(service)
+    const sendTool = createSendStickerTool(visibleServices, service)
+    const facts = makeGroupFacts('10001')
+    const engine = new ToolPolicyEngine()
+    const decision = engine.decide({
+      profile: 'compatible',
+      definition: sendTool,
+      input: { stickerId: hits[0]!.id },
+      target: { kind: 'group', groupId: '10001' },
+      facts,
+      intent: extractIntentEvidence({ text: '哈哈哈这也太离谱了吧', mentions: [], reply: null })
+    })
+    assert.equal(decision.kind, 'allow')
+
+    // 7. Execute searchStickers and sendSticker (sends with asface: true), cooldown blocks immediate 2nd send, blocked sticker is denied
+    const searchRes = await searchTool.execute({ query: '尴尬', emotion: '', limit: 5 }, makeToolContext(facts))
+    assert.equal(searchRes.status, 'success')
+
+    const blockedRes = await sendTool.execute({ stickerId: 3 }, makeToolContext(facts))
+    assert.equal(blockedRes.status, 'denied')
+
+    const sendRes = await sendTool.execute({ stickerId: hits[0]!.id }, makeToolContext(facts))
+    assert.equal(sendRes.status, 'success')
+    assert.equal(sentResources.length, 1)
+    assert.equal(sentResources[0]!.kind, 'local_path')
+    if (sentResources[0]!.kind === 'local_path') {
+      assert.equal(sentResources[0]!.asface, true)
+    }
+
+    const cooldownRes = await sendTool.execute({ stickerId: hits[1]!.id }, makeToolContext(facts))
+    assert.equal(cooldownRes.status, 'denied')
+    nowMs += 181_000
+    const afterCooldown = await sendTool.execute({ stickerId: hits[1]!.id }, makeToolContext(facts))
+    assert.equal(afterCooldown.status, 'success')
+    assert.equal(sentResources.length, 2)
+
+    // 8. Admin commands: #群表情 关闭 / 开启 / 删除 / 解禁
+    const replies: string[] = []
+    const adminBot = {
+      getGroupMemberInfo: async (groupId: string | number, userId: string | number) => ({
+        group_id: groupId,
+        user_id: userId,
+        role: 'admin'
+      })
+    }
+    await service.handleCommand({
+      event: { group_id: '10001', user_id: '70002', bot: adminBot },
+      text: '#群表情 关闭',
+      replyText: async text => { replies.push(text) }
+    })
+    assert.equal(service.isAvailableForGroup('10001'), false)
+    assert.match(replies.at(-1) ?? '', /已关闭/)
+
+    await service.handleCommand({
+      event: { group_id: '10001', user_id: '70002', bot: adminBot },
+      text: '#群表情 开启',
+      replyText: async text => { replies.push(text) }
+    })
+    assert.equal(service.isAvailableForGroup('10001'), true)
+
+    await service.handleCommand({
+      event: { group_id: '10001', user_id: '70002', bot: adminBot },
+      text: `#群表情 删除 ${hits[0]!.id}`,
+      replyText: async text => { replies.push(text) }
+    })
+    // Blocked in group 10001 only; still available in group 10002
+    assert.equal(service.searchForGroup('10001', '就这', '', 5).length, 0)
+    assert.equal(service.searchForGroup('10002', '就这', '', 5).length, 1)
+
+    // Master unblocks sticker #3
+    await service.handleCommand({
+      event: { group_id: '10001', user_id: '88888', bot: adminBot },
+      text: '#群表情 解禁 3',
+      replyText: async text => { replies.push(text) }
+    })
+    assert.equal(store.getById(3)?.status, 'ready')
+  } finally {
+    service.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('LRU capacity eviction preserves blocked rows and group poolScope isolates groups', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'groupmate-sticker-evict-'))
+  const store = new StickerStore(path.join(dir, 'stickers.sqlite'), path.join(dir, 'blobs'))
+  try {
+    const mkBlob = (sha: string) => {
+      const p = store.blobPathFor({ sha256: sha, ext: 'gif' })
+      const bytes = makeGifBytes(sha)
+      writeFileSync(p, bytes)
+      return bytes.byteLength
+    }
+    const sha1 = '1'.repeat(64)
+    const sha2 = '2'.repeat(64)
+    const sha3 = '3'.repeat(64)
+    const s1 = store.recordSighting({
+      sha256: sha1, ext: 'gif', mimeType: 'image/gif',
+      byteSize: mkBlob(sha1), groupId: '10001',
+      sourceUrl: 'https://cdn.example/1.gif', minSightings: 1, nowMs: 1_000
+    })
+    const s2 = store.recordSighting({
+      sha256: sha2, ext: 'gif', mimeType: 'image/gif',
+      byteSize: mkBlob(sha2), groupId: '10002',
+      sourceUrl: 'https://cdn.example/2.gif', minSightings: 1, nowMs: 2_000
+    })
+    const s3 = store.recordSighting({
+      sha256: sha3, ext: 'gif', mimeType: 'image/gif',
+      byteSize: mkBlob(sha3), groupId: '10001',
+      sourceUrl: 'https://cdn.example/3.gif', minSightings: 1, nowMs: 3_000
+    })
+    store.applyTagResult(s1.id, {
+      safe: false, safetyReason: '违规', summary: 'bad', textInImage: '', emotions: ['bad'], usageHint: ''
+    }, 1_100)
+    store.applyTagResult(s2.id, {
+      safe: true, safetyReason: '', summary: '好耶', textInImage: '好耶', emotions: ['开心'], usageHint: '点赞'
+    }, 2_100)
+    store.applyTagResult(s3.id, {
+      safe: true, safetyReason: '', summary: '好耶', textInImage: '好耶', emotions: ['开心'], usageHint: '庆祝'
+    }, 3_100)
+
+    // Group-only pool scope only returns stickers sighted in that group
+    const g1 = store.search({ groupId: '10001', query: '好耶', poolScope: 'group', limit: 5 })
+    assert.deepEqual(g1.map(h => h.id), [s3.id])
+    const g2 = store.search({ groupId: '10002', query: '好耶', poolScope: 'group', limit: 5 })
+    assert.deepEqual(g2.map(h => h.id), [s2.id])
+
+    // Evict down to maxCount = 2: s2 (oldest non-blocked) evicted, s1 (blocked) and s3 (newest) preserved
+    const evicted = store.enforceCapacity(2, 1024 * 1024)
+    assert.equal(evicted.evictedCount, 1)
+    assert.equal(store.getById(s1.id)?.status, 'blocked')
+    assert.equal(existsSync(store.blobPathFor({ sha256: sha1, ext: 'gif' })), true)
+    assert.equal(store.getById(s2.id), null)
+    assert.equal(existsSync(store.blobPathFor({ sha256: sha2, ext: 'gif' })), false)
+    assert.notEqual(store.getById(s3.id), null)
+  } finally {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('global multi-group queue flushes together at tagBatchSize with 8-image chunking and skips idle calls', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'groupmate-sticker-batch-'))
+  const store = new StickerStore(path.join(dir, 'stickers.sqlite'), path.join(dir, 'blobs'))
+  const blobs = new Map<string, Uint8Array>()
+  for (let i = 1; i <= 10; i += 1) {
+    blobs.set(`https://qq.example/s${i}.gif`, makeGifBytes(`batch-sticker-${i}`))
+  }
+
+  const callChunkSizes: number[] = []
+  const service = new StickerService({
+    store,
+    config: () => ({
+      stickerTagMinSightings: 1,
+      stickerTagBatchSize: 10,
+      stickerTagBatchIntervalSeconds: 3600,
+      stickerTagDailyLimit: 1000
+    }),
+    fetchFn: mockFetchFromMap(blobs),
+    enableFlushTimer: false,
+    tagModel: {
+      model: () => 'vision-model',
+      adapter: {
+        async complete (req: ModelRequest): Promise<ModelTurn> {
+          const userMsg = req.messages.find(m => m.role === 'user')
+          const urls = userMsg && 'imageUrls' in userMsg && userMsg.imageUrls ? userMsg.imageUrls : []
+          callChunkSizes.push(urls.length)
+          const items = urls.map((_u, idx) => ({
+            index: idx + 1,
+            summary: `批量表情${idx + 1}`,
+            textInImage: '',
+            emotions: ['开心'],
+            usage: '活跃气氛',
+            safe: true,
+            safetyReason: ''
+          }))
+          return {
+            text: JSON.stringify(items),
+            toolCalls: [],
+            finishReason: 'stop',
+            usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 }
+          }
+        }
+      }
+    }
+  })
+
+  try {
+    // Empty queue makes zero model calls
+    assert.equal(await service.flushTagBatch(), 0)
+    assert.equal(callChunkSizes.length, 0)
+
+    // 6 stickers from group A + 3 from group B = 9 (< 10), still waiting
+    for (let i = 1; i <= 6; i += 1) {
+      await service.ingestCandidates('20001', [`https://qq.example/s${i}.gif`])
+    }
+    for (let i = 7; i <= 9; i += 1) {
+      await service.ingestCandidates('20002', [`https://qq.example/s${i}.gif`])
+    }
+    await service.waitForIdle()
+    assert.equal(callChunkSizes.length, 0)
+    assert.equal(store.countQueued(), 9)
+
+    // 10th sticker from group C pushes global queue to 10 -> auto-flushes in 2 chunks (8 + 2)
+    await service.ingestCandidates('20003', ['https://qq.example/s10.gif'])
+    await service.waitForIdle()
+    assert.deepEqual(callChunkSizes, [8, 2])
+    assert.equal(store.countQueued(), 0)
+    assert.equal(store.getStats('20001', Date.now()).readyCount, 10)
+  } finally {
+    service.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

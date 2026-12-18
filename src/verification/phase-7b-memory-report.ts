@@ -8,6 +8,7 @@ import {
   createManagementToolDefinitions,
   createGroupActivityDefinitions,
   createQueryToolRuntime,
+  createStickerDefinitions,
   createVisibleToolDefinitions
 } from '../runtime/tools/tool-runtime-factory.js'
 import { PolicyFetch } from '../runtime/tools/policy-fetch.js'
@@ -108,6 +109,8 @@ export const PHASE_7B_PRODUCTION_TOOL_FACTORIES = Object.freeze([
   'createHandleMessageTool',
   'createGroupPollTool',
   'createScheduledTaskTool',
+  'createSearchStickersTool',
+  'createSendStickerTool',
   'createSearchTool',
   'createRandomChoiceTool',
   'createDateTimeTool',
@@ -142,6 +145,8 @@ export const PHASE_7B_PRODUCTION_TOOL_NAMES = Object.freeze([
   'handleMsg',
   'groupPoll',
   'scheduledTask',
+  'searchStickers',
+  'sendSticker',
   'search',
   'randomChoice',
   'dateTime',
@@ -414,7 +419,7 @@ export function collectPhase7bProductionToolNames (): readonly string[] {
     throw new Error('phase7b_verification_tool_unavailable')
   }
   const policyFetch = new PolicyFetch()
-  const visible = createVisibleToolDefinitions({
+  const visibleServices = {
     policyFetch,
     qq: {
       sendText: unavailable,
@@ -435,7 +440,8 @@ export function collectPhase7bProductionToolNames (): readonly string[] {
     videoDownloadEnabled: false,
     videoMaxBytes: 1,
     crossChannelAccess: { private: 'disabled', group: 'disabled' }
-  } as unknown as Parameters<typeof createVisibleToolDefinitions>[0])
+  } as unknown as Parameters<typeof createVisibleToolDefinitions>[0]
+  const visible = createVisibleToolDefinitions(visibleServices)
   const management = createManagementToolDefinitions({
     muteMember: unavailable,
     kickMember: unavailable,
@@ -463,7 +469,13 @@ export function collectPhase7bProductionToolNames (): readonly string[] {
     queryGame: unavailable,
     sendGameImage: unavailable
   }).definitions
-  return Object.freeze([...visible, ...management, ...createGroupActivityDefinitions(), ...query].map(definition => definition.name))
+  return Object.freeze([
+    ...visible,
+    ...management,
+    ...createGroupActivityDefinitions(),
+    ...createStickerDefinitions(visibleServices),
+    ...query
+  ].map(definition => definition.name))
 }
 
 function validateResourceInput (value: unknown): ResourceInput {

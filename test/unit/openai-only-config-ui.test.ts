@@ -169,6 +169,18 @@ const requiredGuobaFields = [
   'conversationPreferencesEnabled',
   'groupMemoryLearningEnabled',
   'groupMemoryAutoApprovalEnabled',
+  'stickerLearningEnabled',
+  'stickerPoolScope',
+  'stickerMaxFileSizeMiB',
+  'stickerMaxCount',
+  'stickerMaxDiskMiB',
+  'stickerTagMinSightings',
+  'stickerTagBatchSize',
+  'stickerTagBatchIntervalSeconds',
+  'stickerTagDailyLimit',
+  'stickerSendCooldownSeconds',
+  'stickerSendDailyLimitPerGroup',
+  'stickerSearchLimit',
   'toolPrivateSendPolicy',
   'toolCrossGroupSendPolicy',
   'enableToolVideoDownload',
@@ -308,6 +320,23 @@ const expectedGuobaGroups = [
       'personalMemoryRecallTimeoutMs', 'personalMemoryOperationsStatus',
       'personalMemoryMaintenanceAction', 'conversationPreferencesEnabled', 'groupMemoryLearningEnabled',
       'groupMemoryAutoApprovalEnabled'
+    ]
+  },
+  {
+    label: '群表情包学习与发图',
+    fields: [
+      'stickerLearningEnabled',
+      'stickerPoolScope',
+      'stickerMaxFileSizeMiB',
+      'stickerMaxCount',
+      'stickerMaxDiskMiB',
+      'stickerTagMinSightings',
+      'stickerTagBatchSize',
+      'stickerTagBatchIntervalSeconds',
+      'stickerTagDailyLimit',
+      'stickerSendCooldownSeconds',
+      'stickerSendDailyLimitPerGroup',
+      'stickerSearchLimit'
     ]
   },
   {
@@ -635,7 +664,7 @@ test('Guoba external service fields provide actionable setup references', () => 
   assert.match(serpOptions.find(option => option.value === 'azure')?.label ?? '', /退役/)
 })
 
-test('Guoba groups supported settings into eleven functional sections', () => {
+test('Guoba groups supported settings into twelve functional sections', () => {
   const schemas = buildGuobaSchemas({
     vitsRoleOptions: [],
     voicevoxRoleOptions: [],

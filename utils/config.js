@@ -189,6 +189,19 @@ const defaultConfig = {
   groupMemoryLearningEnabled: true,
   // 自动候选公示期默示通过：机器人在群里公示候选，24 小时内无管理员处理则保存；关闭后必须管理员手动通过。
   groupMemoryAutoApprovalEnabled: true,
+  // 群表情包学习与 AI 自由发图：仅采集动画表情，出现达到门槛后批量异步视觉打标，AI 按需检索发送。
+  stickerLearningEnabled: true,
+  stickerPoolScope: 'global',
+  stickerMaxFileSizeMiB: 10,
+  stickerMaxCount: 5000,
+  stickerMaxDiskMiB: 1536,
+  stickerTagMinSightings: 3,
+  stickerTagBatchSize: 32,
+  stickerTagBatchIntervalSeconds: 3600,
+  stickerTagDailyLimit: 1000,
+  stickerSendCooldownSeconds: 180,
+  stickerSendDailyLimitPerGroup: 50,
+  stickerSearchLimit: 5,
   toolPrivateSendPolicy: 'master', // 工具发起私聊：disabled/master/everyone。
   toolCrossGroupSendPolicy: 'disabled', // 工具跨群发送：disabled/master/everyone。
   enableToolVideoDownload: false, // 是否允许智能模式下载并发送视频文件。默认只发链接和信息。

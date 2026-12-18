@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import ts from 'typescript';
-import { createManagementToolDefinitions, createGroupActivityDefinitions, createQueryToolRuntime, createVisibleToolDefinitions } from '../runtime/tools/tool-runtime-factory.js';
+import { createManagementToolDefinitions, createGroupActivityDefinitions, createQueryToolRuntime, createStickerDefinitions, createVisibleToolDefinitions } from '../runtime/tools/tool-runtime-factory.js';
 import { PolicyFetch } from '../runtime/tools/policy-fetch.js';
 import { buildGuobaSchemas } from '../runtime/guoba-schema.js';
 import { MEMORY_HOT_CACHE_STATIC_BYTES } from '../agent/memory/redis-memory-hot-cache.js';
@@ -86,6 +86,8 @@ export const PHASE_7B_PRODUCTION_TOOL_FACTORIES = Object.freeze([
     'createHandleMessageTool',
     'createGroupPollTool',
     'createScheduledTaskTool',
+    'createSearchStickersTool',
+    'createSendStickerTool',
     'createSearchTool',
     'createRandomChoiceTool',
     'createDateTimeTool',
@@ -119,6 +121,8 @@ export const PHASE_7B_PRODUCTION_TOOL_NAMES = Object.freeze([
     'handleMsg',
     'groupPoll',
     'scheduledTask',
+    'searchStickers',
+    'sendSticker',
     'search',
     'randomChoice',
     'dateTime',
@@ -219,7 +223,7 @@ export function collectPhase7bProductionToolNames() {
         throw new Error('phase7b_verification_tool_unavailable');
     };
     const policyFetch = new PolicyFetch();
-    const visible = createVisibleToolDefinitions({
+    const visibleServices = {
         policyFetch,
         qq: {
             sendText: unavailable,
@@ -240,7 +244,8 @@ export function collectPhase7bProductionToolNames() {
         videoDownloadEnabled: false,
         videoMaxBytes: 1,
         crossChannelAccess: { private: 'disabled', group: 'disabled' }
-    });
+    };
+    const visible = createVisibleToolDefinitions(visibleServices);
     const management = createManagementToolDefinitions({
         muteMember: unavailable,
         kickMember: unavailable,
@@ -268,7 +273,13 @@ export function collectPhase7bProductionToolNames() {
         queryGame: unavailable,
         sendGameImage: unavailable
     }).definitions;
-    return Object.freeze([...visible, ...management, ...createGroupActivityDefinitions(), ...query].map(definition => definition.name));
+    return Object.freeze([
+        ...visible,
+        ...management,
+        ...createGroupActivityDefinitions(),
+        ...createStickerDefinitions(visibleServices),
+        ...query
+    ].map(definition => definition.name));
 }
 function validateResourceInput(value) {
     const input = exactRecord(value, 'Phase 7B memory resource samples');

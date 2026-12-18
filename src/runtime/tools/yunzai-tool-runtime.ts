@@ -47,6 +47,7 @@ import {
   createManagementToolDefinitions,
   createGroupActivityDefinitions,
   createQueryToolRuntime,
+  createStickerDefinitions,
   createToolRuntimeRegistry,
   createVisibleToolDefinitions,
   type QueryToolRuntimeConfig
@@ -72,6 +73,7 @@ import { materializeYunzaiMagicSegment } from '../presentation/yunzai-magic-segm
 import { materializeYunzaiMusicSegment } from '../presentation/yunzai-music-segment.js'
 import { assertPreparedEvidence, type PreparedYunzaiMessageEvidenceV1 } from '../message-input.js'
 import type { GroupActivityService } from '../activities/GroupActivityService.js'
+import type { StickerService } from '../stickers/sticker-service.js'
 
 type YunzaiValue = string | number
 type YunzaiRecord = Record<string, any>
@@ -80,6 +82,7 @@ export interface YunzaiToolRuntimeBridgeOptions {
   readonly config: Readonly<Record<string, unknown>>
   readonly redis: RedisToolClient
   readonly groupActivities?: GroupActivityService
+  readonly stickerService?: StickerService
   readonly policyFetch?: PolicyFetch
   readonly getMasterIds: () => Promise<readonly YunzaiValue[]>
   readonly getBotId: (event: unknown) => YunzaiValue
@@ -1199,12 +1202,18 @@ export function createYunzaiToolRuntimeBridge (
           ? await currentMembers(event, facts.channel.groupId, signal) : new Map(),
         current: async (userId, signal) => facts.channel.kind === 'group'
           ? await currentGroupMember(event.bot, facts.channel.groupId, userId, signal) : null
-      }))
+      })),
+      createStickerDefinitions(visibleToolServices, options.stickerService)
     )
     const enabledTools = definitions
       .filter(definition => {
         if (!toolAvailableInScene(definition, initialFacts, options.config.disabledTools)) return false
         if (definition.name === 'groupPoll' || definition.name === 'scheduledTask') return options.groupActivities !== undefined
+        if (definition.name === 'searchStickers' || definition.name === 'sendSticker') {
+          return options.stickerService !== undefined &&
+            initialFacts.channel.kind === 'group' &&
+            options.stickerService.isAvailableForGroup(initialFacts.channel.groupId)
+        }
         if (definition.name === 'draw') return visibleToolServices.drawingAvailable
         if (definition.name === 'processPicture') return visibleToolServices.pictureProcessingAvailable
         if (definition.name === 'imageCaption') {

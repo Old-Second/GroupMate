@@ -13,6 +13,7 @@ import {
   createManagementToolDefinitions,
   createGroupActivityDefinitions,
   createQueryToolRuntime,
+  createStickerDefinitions,
   createVisibleToolDefinitions
 } from '../../src/runtime/tools/tool-runtime-factory.js'
 import type { QqManagementCapabilities } from '../../src/tools/management-tool-support.js'
@@ -83,6 +84,7 @@ function productionDefinitions () {
     ...createVisibleToolDefinitions(visibleServices),
     ...createManagementToolDefinitions(management),
     ...createGroupActivityDefinitions(),
+    ...createStickerDefinitions(visibleServices),
     ...query
   ])
 }
@@ -114,7 +116,9 @@ const validInputs: Readonly<Record<string, Readonly<Record<string, unknown>>>> =
   unitConvert: { value: 1, from: 'm', to: 'cm' },
   groupPoll: { operation: 'list' },
   scheduledTask: { operation: 'list' },
-  randomChoice: { items: ['A', 'B'], mode: 'pick', count: 1 }
+  randomChoice: { items: ['A', 'B'], mode: 'pick', count: 1 },
+  searchStickers: { query: '猫猫 疑惑', emotion: '', limit: 3 },
+  sendSticker: { stickerId: 1 }
 })
 
 function byName (name: string) {
@@ -125,7 +129,7 @@ function byName (name: string) {
 
 test('every production tool has explicit bounded scheduling metadata', () => {
   const definitions = productionDefinitions()
-  assert.equal(definitions.length, 31)
+  assert.equal(definitions.length, 33)
   for (const definition of definitions) {
     assert.ok(['read_only', 'visible_output', 'side_effect'].includes(definition.executionClass))
     assert.equal(typeof definition.retrySafe, 'boolean')
@@ -155,6 +159,8 @@ test('declared batch dependencies name real tools and keep sending pictures behi
   }
   assert.deepEqual(byName('sendPicture').batchDependencies, ['searchImage'])
   assert.equal(byName('searchImage').batchDependencies, undefined)
+  assert.deepEqual(byName('sendSticker').batchDependencies, ['searchStickers'])
+  assert.equal(byName('searchStickers').batchDependencies, undefined)
   assert.equal(byName('sendAvatar').batchDependencies, undefined)
 })
 

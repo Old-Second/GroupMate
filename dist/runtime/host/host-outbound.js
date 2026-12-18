@@ -45,9 +45,20 @@ export function createHostOutbound(dependencies) {
             return values.length === 1 ? values[0] : values;
         }
         if (part.media === 'picture') {
+            const file = resourceValue(part.resource);
+            const isSticker = part.resource.kind === 'local_path' && part.resource.asface === true;
+            if (isSticker) {
+                if (callable(segment, 'image')) {
+                    const seg = invoke(segment, 'image', [file]);
+                    if (seg !== null && typeof seg === 'object') {
+                        return { ...seg, asface: true, sub_type: 1, summary: '[动画表情]' };
+                    }
+                }
+                return { type: 'image', file, asface: true, sub_type: 1, summary: '[动画表情]' };
+            }
             return callable(segment, 'image')
-                ? invoke(segment, 'image', [resourceValue(part.resource)])
-                : { type: 'image', file: resourceValue(part.resource) };
+                ? invoke(segment, 'image', [file])
+                : { type: 'image', file };
         }
         if (part.media === 'voice') {
             return callable(segment, 'record')

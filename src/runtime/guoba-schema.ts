@@ -249,6 +249,25 @@ export function buildGuobaSchemas ({
     field('groupMemoryLearningEnabled', '群记忆自动候选', '默认开启，仅在长期记忆为影子或自动模式时运行：每群攒够 20 条纯文字消息（至少 2 人发言）后抽取一次，每群至少间隔 30 分钟、每天最多 3 次，全部群每天最多 30 次。只生成关于本群整体的规则、共同偏好、语言约定、梗说明和群体事实候选，不收个人信息、单人观点、玩笑和临时安排。出现新候选时机器人在群里公示一次（每群每天最多 3 次），群管理员用“#群记忆 通过 1 3”“#群记忆 通过 全部”“#群记忆 拒绝 全部”审核；7 天未处理自动过期，每群最多 8 条待审自动候选。群管理员“#群记忆 关闭”“#群文化 关闭”同样停止自动候选。每次抽取是一次额外模型调用，用量单独记录。修改后立即生效。', 'Switch'),
     field('groupMemoryAutoApprovalEnabled', '自动候选公示期默示通过', '默认开启，需要先开启“群记忆自动候选”：候选在群里公示 24 小时后，若没有管理员处理，未标注冲突的自动保存，群管理员在公示期内发送“#群记忆 拒绝 …”即可否决。关闭后退回人工审核，每条候选都要管理员明确通过，已公示但尚未保存的候选也改为等待人工处理。标注“与已有记录相近”的候选、以及成员手动提议的候选永远不会默示通过。默示通过由主人设置授权，不代表群共识；保存后群管理员仍可“#群记忆 遗忘”删除。修改后立即生效。', 'Switch'),
 
+    divider('群表情包学习与发图'),
+    field('stickerLearningEnabled', '群表情包学习与发图', '默认开启：被动采集群聊动画表情（不收普通照片），出现达到门槛后攒批异步视觉打标，AI 在群聊中可按语境自由检索并发送合规表情包；不合规表情保留入库但不使用。群管理员可用“#群表情 关闭/清空/删除”管理本群。修改后立即生效。', 'Switch'),
+    field('stickerPoolScope', '表情池共享范围', 'global 为全局共享池（本群出现过的优先加权），group 为仅限本群使用。修改后立即生效。', 'Select', {
+      options: [
+        { label: '全局共享（本群优先）', value: 'global' },
+        { label: '仅本群隔离', value: 'group' }
+      ]
+    }),
+    field('stickerMaxFileSizeMiB', '单张表情体积上限（MiB）', '默认 10 MiB（1～32），超出不采集；流式落盘计算哈希。修改后立即生效。', 'InputNumber', { min: 1, max: 32 }),
+    field('stickerMaxCount', '表情池最大张数', '默认 5000 张（10～50000），超出按最久未用且低频优先淘汰（保留已拦截记录防重复打标）。修改后立即生效。', 'InputNumber', { min: 10, max: 50000 }),
+    field('stickerMaxDiskMiB', '表情池最大磁盘占用（MiB）', '默认 1536 MiB（16～8192）。修改后立即生效。', 'InputNumber', { min: 16, max: 8192 }),
+    field('stickerTagMinSightings', '触发打标最少出现次数', '默认 3 次（1～50），同一表情累计出现达到次数后才进入异步视觉打标队列。修改后立即生效。', 'InputNumber', { min: 1, max: 50 }),
+    field('stickerTagBatchSize', '攒批触发打标张数（全群合并）', '默认 32 张（1～64），所有群来源合并计数，待打标队列达到该张数后立即触发打标（每次视觉请求最多打包 8 张自动分片）。修改后立即生效。', 'InputNumber', { min: 1, max: 64 }),
+    field('stickerTagBatchIntervalSeconds', '未满批定时打标间隔（秒）', '默认 3600 秒（1 小时，范围 60～86400），队列非空且未满一批时到点刷出标注；队列为空时不发起任何请求。修改后立即生效。', 'InputNumber', { min: 60, max: 86400 }),
+    field('stickerTagDailyLimit', '每日视觉打标上限（张）', '默认 1000 张（1～10000）。修改后立即生效。', 'InputNumber', { min: 1, max: 10000 }),
+    field('stickerSendCooldownSeconds', '单群发表情冷却（秒）', '默认 180 秒（0～86400），防止 AI 连续刷表情包。修改后立即生效。', 'InputNumber', { min: 0, max: 86400 }),
+    field('stickerSendDailyLimitPerGroup', '单群每日发表情上限（张）', '默认 50 张（1～500）。修改后立即生效。', 'InputNumber', { min: 1, max: 500 }),
+    field('stickerSearchLimit', '单次检索返回候选上限', '默认 5 张（1～10）。修改后立即生效。', 'InputNumber', { min: 1, max: 10 }),
+
     divider('工具与搜索'),
     field('disabledTools', '隐藏指定工具', '填入工具名，例如 searchVideo；下一次请求生效。用于停用故障服务或不需要的能力，移除后恢复发现。', 'Select', {
       mode: 'multiple', options: CONFIGURABLE_TOOL_NAMES.map(value => ({ label: value, value }))

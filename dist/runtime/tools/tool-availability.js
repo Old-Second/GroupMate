@@ -3,7 +3,7 @@ export const CONFIGURABLE_TOOL_NAMES = Object.freeze([
     'searchImage', 'searchVideo', 'searchMusic', 'imageCaption', 'draw', 'processPicture',
     'sendPicture', 'sendVideo', 'sendAvatar', 'sendMusic', 'sendAudioMessage', 'sendDice',
     'sendRPS', 'sendMessage', 'editCard', 'jinyan', 'kickOut', 'setTitle', 'handleMsg', 'randomChoice',
-    'dateTime', 'unitConvert', 'groupPoll', 'scheduledTask'
+    'dateTime', 'unitConvert', 'groupPoll', 'scheduledTask', 'searchStickers', 'sendSticker'
 ]);
 export function selectedTtsConfigured(config) {
     const present = (key) => typeof config[key] === 'string' && config[key].trim() !== '';

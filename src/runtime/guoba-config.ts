@@ -296,6 +296,41 @@ export function normalizeGuobaConfigValue (key: string, value: unknown): unknown
     return value
   }
 
+  if (key === 'stickerLearningEnabled') {
+    if (typeof value !== 'boolean') {
+      throw new TypeError('群表情包学习开关配置无效。')
+    }
+    return value
+  }
+
+  if (key === 'stickerPoolScope') {
+    if (value !== 'global' && value !== 'group') {
+      throw new TypeError('表情池共享范围配置无效。')
+    }
+    return value
+  }
+
+  const stickerNumericBounds: Readonly<Record<string, readonly [number, number, string]>> = {
+    stickerMaxFileSizeMiB: [1, 32, '单张表情体积上限'],
+    stickerMaxCount: [10, 50_000, '表情池最大张数'],
+    stickerMaxDiskMiB: [16, 8_192, '表情池最大磁盘占用'],
+    stickerTagMinSightings: [1, 50, '触发打标最少出现次数'],
+    stickerTagBatchSize: [1, 64, '攒批触发打标张数'],
+    stickerTagBatchIntervalSeconds: [60, 86_400, '未满批定时打标间隔'],
+    stickerTagDailyLimit: [1, 10_000, '每日视觉打标上限'],
+    stickerSendCooldownSeconds: [0, 86_400, '单群发表情冷却'],
+    stickerSendDailyLimitPerGroup: [1, 500, '单群每日发表情上限'],
+    stickerSearchLimit: [1, 10, '单次检索返回候选上限']
+  }
+  const stickerBound = stickerNumericBounds[key]
+  if (stickerBound !== undefined) {
+    const [min, max, label] = stickerBound
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) {
+      throw new TypeError(`${label}配置无效。`)
+    }
+    return value
+  }
+
   if (key === 'hostImageLinkRefresh') {
     if (typeof value !== 'boolean') {
       throw new TypeError('历史图片链接续签配置无效。')

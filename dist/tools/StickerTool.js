@@ -1,0 +1,135 @@
+import { currentChannelResourceKeys } from '../agent/tools/resource-key.js';
+import { invalidArguments, readOnlyDefinition, textResult } from './query-tool-support.js';
+import { currentChannelTarget, sessionAddressForTarget, visibleDefinition, visibleResult } from './visible-tool-support.js';
+const searchInputSchema = {
+    type: 'object',
+    properties: {
+        query: { type: 'string' },
+        emotion: { type: 'string' },
+        limit: { type: 'integer' }
+    },
+    required: ['query', 'emotion', 'limit'],
+    additionalProperties: false
+};
+const sendInputSchema = {
+    type: 'object',
+    properties: {
+        stickerId: { type: 'integer' }
+    },
+    required: ['stickerId'],
+    additionalProperties: false
+};
+export function createSearchStickersTool(stickerService) {
+    return readOnlyDefinition({
+        name: 'searchStickers',
+        description: '在本地表情包库里按语境、画面或情绪检索已打标的合规表情包（优先展示本群常见表情，也可复用跨群池）。返回纯文字标签与编号；觉得语境合适想发一张表情活跃气氛时可先查再调用 sendSticker 发送，不需要每次回复都强行发图。',
+        inputSchema: searchInputSchema,
+        network: 'none',
+        retrySafe: true,
+        resourceKeys: currentChannelResourceKeys,
+        execute: async (input, context) => {
+            if (stickerService === undefined) {
+                return textResult('表情包库当前未启用。');
+            }
+            if (context.facts.channel.kind !== 'group') {
+                return textResult('当前不在群聊中，表情包库仅用于群聊。');
+            }
+            const groupId = context.facts.channel.groupId;
+            if (!stickerService.isAvailableForGroup(groupId)) {
+                return textResult('本群已关闭表情包功能。');
+            }
+            const query = typeof input.query === 'string' ? input.query.trim() : '';
+            const emotion = typeof input.emotion === 'string' ? input.emotion.trim() : '';
+            const limit = typeof input.limit === 'number' && Number.isSafeInteger(input.limit) && input.limit > 0
+                ? input.limit
+                : undefined;
+            const hits = stickerService.searchForGroup(groupId, query, emotion, limit);
+            if (hits.length === 0) {
+                return textResult('未检索到匹配的可用表情包，直接用文字自然回复即可。');
+            }
+            const lines = hits.map(hit => {
+                const parts = [`编号 #${hit.id}`];
+                if (hit.summary !== '')
+                    parts.push(`画面：${hit.summary}`);
+                if (hit.textInImage !== '')
+                    parts.push(`图内文字：${hit.textInImage}`);
+                if (hit.emotions.length > 0)
+                    parts.push(`情绪：${hit.emotions.join('、')}`);
+                if (hit.usageHint !== '')
+                    parts.push(`适用：${hit.usageHint}`);
+                parts.push(hit.inCurrentGroup ? '本群常见' : '全局共享');
+                return `- ${parts.join(' | ')}`;
+            });
+            return textResult(`检索到 ${hits.length} 张可用表情包：\n${lines.join('\n')}`);
+        }
+    });
+}
+export function createSendStickerTool(services, stickerService) {
+    return visibleDefinition({
+        name: 'sendSticker',
+        description: '向当前群发送一张由本次 searchStickers 检索出的本地表情包（动画表情形式）。不能与 searchStickers 同批，只能使用已检索到的编号，且受群冷却与单日上限约束；发送后可配合简短文字回复，也可单独用表情回应。',
+        inputSchema: sendInputSchema,
+        network: 'none',
+        resourceKeys: currentChannelResourceKeys,
+        batchDependencies: Object.freeze(['searchStickers']),
+        execute: async (input, context) => {
+            if (stickerService === undefined) {
+                return invalidArguments('表情包库当前未启用。');
+            }
+            if (context.facts.channel.kind !== 'group') {
+                return invalidArguments('表情包发送仅支持当前群聊。');
+            }
+            const stickerId = typeof input.stickerId === 'number' ? input.stickerId : Number(input.stickerId);
+            if (!Number.isSafeInteger(stickerId) || stickerId <= 0) {
+                return invalidArguments('请提供有效的表情包编号（正整数）。');
+            }
+            const groupId = context.facts.channel.groupId;
+            const prepared = stickerService.prepareSend(groupId, stickerId);
+            if (!prepared.ok) {
+                const reasonCode = prepared.code === 'not_found'
+                    ? 'target_not_found'
+                    : prepared.code === 'blocked'
+                        ? 'permission_denied'
+                        : 'tool_unavailable';
+                return Object.freeze({
+                    status: 'denied',
+                    effect: 'none',
+                    reasonCode,
+                    userMessage: prepared.message,
+                    retryable: false
+                });
+            }
+            const target = currentChannelTarget(context.facts);
+            const address = sessionAddressForTarget(context.facts.botId, target);
+            if (address === null)
+                return invalidArguments('当前群聊目标无效。');
+            const delivery = await services.qq.sendImage(address, Object.freeze({
+                kind: 'local_path',
+                path: prepared.filePath,
+                mimeType: prepared.record.mimeType,
+                byteLength: prepared.record.byteSize,
+                asface: true
+            }), context.signal);
+            if (delivery.kind === 'sent') {
+                stickerService.recordSend(groupId, stickerId);
+                return visibleResult(`已发送表情包 #${stickerId}（${prepared.record.summary || '动画表情'}）。`);
+            }
+            if (delivery.kind === 'outcome_unknown') {
+                return Object.freeze({
+                    status: 'indeterminate',
+                    effect: 'possible',
+                    errorCode: 'tool_outcome_unknown',
+                    userMessage: '表情包发送结果未知，请勿重复发送。',
+                    retryable: false
+                });
+            }
+            return Object.freeze({
+                status: 'failed',
+                effect: 'none',
+                errorCode: 'tool_execution_failed',
+                userMessage: '表情包发送失败，请改用文字回复。',
+                retryable: false
+            });
+        }
+    });
+}

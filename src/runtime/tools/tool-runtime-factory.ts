@@ -41,7 +41,9 @@ import { createRandomChoiceTool } from '../../tools/RandomChoiceTool.js'
 import { createDateTimeTool } from '../../tools/DateTimeTool.js'
 import { createUnitConvertTool } from '../../tools/UnitConvertTool.js'
 import { createGroupPollTool, createScheduledTaskTool } from '../../tools/GroupActivityTool.js'
+import { createSearchStickersTool, createSendStickerTool } from '../../tools/StickerTool.js'
 import type { ActivityRecipientLookup, GroupActivityService } from '../activities/GroupActivityService.js'
+import type { StickerService } from '../stickers/sticker-service.js'
 import type { QqManagementCapabilities } from '../../tools/management-tool-support.js'
 
 export interface QueryToolRuntimeConfig {
@@ -115,6 +117,16 @@ export function createManagementToolDefinitions (
 export function createGroupActivityDefinitions (service?: GroupActivityService,
   recipientLookup?: (facts: ToolRuntimeFacts) => ActivityRecipientLookup): readonly ToolDefinition[] {
   return Object.freeze([createGroupPollTool(service), createScheduledTaskTool(service, recipientLookup)])
+}
+
+export function createStickerDefinitions (
+  services: VisibleToolServices,
+  stickerService?: StickerService
+): readonly ToolDefinition[] {
+  return Object.freeze([
+    createSearchStickersTool(stickerService),
+    createSendStickerTool(services, stickerService)
+  ])
 }
 
 export function createQueryToolRuntime (options: QueryToolRuntimeOptions): QueryToolRuntime {

@@ -901,6 +901,10 @@ export function createProductionYunzaiAgent(options) {
                         await options.personalMemoryRuntime?.close();
                     }
                     catch { }
+                    try {
+                        options.bridge.stickerService?.close();
+                    }
+                    catch { }
                 }
             })().finally(() => {
                 lifecycle.unbindShutdown?.();

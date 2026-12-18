@@ -31,6 +31,7 @@ export type ToolResource =
       readonly path: string
       readonly mimeType: string
       readonly byteLength: number
+      readonly asface?: boolean
     }
 
 export interface MusicShare {

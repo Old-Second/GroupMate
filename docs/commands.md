@@ -227,6 +227,7 @@
 | `#GroupMate诊断 <32位小写十六进制>` | 主人 | 群聊+私聊 | 需 `observabilityLevel` 保留了轨迹 | 回放指定运行的脱敏轨迹；参数格式不符时规则本身不匹配 |
 | `#chatgpt导出聊天记录` | 主人 | 群聊+私聊 | 否（刻意保留的说明桩） | 还接受 `#chatgpt聊天记录`、`#ChatGPT导出聊天记录`；固定回复当前不支持导出 OpenAI-compatible 聊天记录 |
 | `#GroupMate更新` | 主人 | 群聊+私聊 | 是 | 还接受 `#chatgpt更新`、`#ChatGPT插件更新`、`#GroupMate强制更新` 等大量别名，`#` 可省略；非主人执行会被处理函数拒绝 |
+| `#群表情 [状态\|开启\|关闭\|清空\|删除 <编号>\|解禁 <编号>\|立即打标\|帮助]` | 状态/帮助任意成员；开关/本群删除/清空需当前群管理员或主人；全局操作/解禁/立即打标仅主人 | 群聊 | 是 | `apps/sticker_command.js`，管理群表情包学习开关、库存统计、停用与清理 |
 
 非主人发送更新命令时静默返回，不回复。主人只会看到本次启动确认的已加载版本和更新说明。未确认时显示“未知”。强制更新也不会操作 Git 或重启进程。
 
@@ -250,6 +251,7 @@
 | --- | --- | --- |
 | ChatGPT主动随机说话 | 定时任务 | `apps/entertainment.js` 注册，cron `0 <0-10> 7-23/helloInterval * * ?`，只在 `initiativeChatGroups` 列出的群里按 `helloProbability` 触发 |
 | 群状态变更 | `notice.group` 事件 | `apps/groupmate_notice.js` 在群成员或权限变化时失效在途任务的权限证据，始终返回 `false` 不阻断其他插件 |
+| 群表情包学习 | `message.group` 事件 | `apps/sticker_learning.js` 被动采集群聊动画表情（不收普通照片），累计达到门槛后批量异步视觉打标，始终返回 `false` 不阻断其他插件 |
 | `chatgpt.markdown.convert` | 宿主 handler | `apps/md.js`，`enableMd` 开启时把回复转为 Markdown；需要适配器实现 `segment.markdown` |
 | `chatgpt.button.post` | 宿主 handler | `apps/button.js`，`enableMd` 开启时为回复附加按钮 |
 
