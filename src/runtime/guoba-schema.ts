@@ -254,8 +254,8 @@ export function buildGuobaSchemas ({
     field('cognitionDigestMaxMessages', '单群攒批触发归纳消息数', '默认 500 条（20～2000），单群缓冲消息达到该条数后立即触发一次离线归纳。修改后立即生效。', 'InputNumber', { min: 20, max: 2000 }),
     field('cognitionDigestNightlyHour', '每日夜间归纳时间（北京时间小时）', '默认 3 点（即凌晨 03:30，范围 0～23），仅对当日有足够新消息的群执行一次归纳，空闲群不发起请求。修改后立即生效。', 'InputNumber', { min: 0, max: 23 }),
     field('cognitionDigestMinMessages', '夜间归纳最少消息门槛', '默认 15 条（1～200），夜间窗口仅处理缓冲消息不少于该条数的群。修改后立即生效。', 'InputNumber', { min: 1, max: 200 }),
-    field('cognitionGroupProfileMaxChars', '单群认知档案字数上限', '默认 300 字（100～800），控制常驻群概况/群文化/话题摘要长度。修改后立即生效。', 'InputNumber', { min: 100, max: 800 }),
-    field('cognitionMemberProfileMaxChars', '单人画像字数上限', '默认 220 字（80～500），控制活跃成员本群画像长度。修改后立即生效。', 'InputNumber', { min: 80, max: 500 }),
+    field('cognitionGroupProfileMaxChars', '单群认知档案字数上限', '默认 600 字（100～1500），控制常驻群概况/群文化/话题摘要长度。修改后立即生效。', 'InputNumber', { min: 100, max: 1500 }),
+    field('cognitionMemberProfileMaxChars', '单人画像字数上限', '默认 280 字（80～600），控制活跃成员本群画像长度。修改后立即生效。', 'InputNumber', { min: 80, max: 600 }),
     field('cognitionMaxNotesPerScope', '单作用域显式笔记上限（条）', '默认 40 条（5～200），个人笔记与各群笔记独立计数，超限淘汰最久未更新条目。修改后立即生效。', 'InputNumber', { min: 5, max: 200 }),
 
     divider('群表情包学习与发图'),

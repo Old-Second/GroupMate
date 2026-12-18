@@ -968,7 +968,7 @@ export async function createProductionPersonalMemoryRuntimeV1 (
               return true
             }
             const masters = options.getMasterIds !== undefined ? await options.getMasterIds() : []
-            const isMaster = userId !== '' && masters.includes(userId)
+            const isMaster = ev.isMaster === true || (userId !== '' && masters.includes(userId))
             let isAdmin = isMaster
             if (!isAdmin && ev.bot !== undefined) {
               const member = await currentGroupMember(ev.bot, groupId, userId, AbortSignal.timeout(5_000))
@@ -980,12 +980,15 @@ export async function createProductionPersonalMemoryRuntimeV1 (
             }
             const cfg = cognition.currentConfig()
             const requestedCount = manualDigestMatch[1] !== undefined
-              ? Math.max(1, Math.min(cfg.maxMessages, Number(manualDigestMatch[1])))
+              ? Math.max(1, Math.min(2_000, Number(manualDigestMatch[1])))
               : null
             const bufferedBefore = cognition.store.countNewBuffered(groupId)
+            const hasExistingProfile = cognition.store.getGroupProfile(groupId) !== null
             let historyFetched = 0
             let bootstrapped = 0
-            const shouldPullHistory = requestedCount !== null || bufferedBefore === 0
+            const shouldPullHistory = requestedCount !== null ||
+              !hasExistingProfile ||
+              bufferedBefore < Math.max(cfg.minMessages, 50)
             if (shouldPullHistory && typeof ev.group?.getChatHistory === 'function') {
               try {
                 const targetCount = requestedCount ?? cfg.maxMessages

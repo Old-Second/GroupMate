@@ -6,6 +6,7 @@ import {
 } from './cognition-config.js'
 import {
   isSensitiveCognitionText,
+  isSensitiveGroupSummaryText,
   runCognitionDigest,
   type CognitionDigestModelPort
 } from './cognition-digester.js'
@@ -305,7 +306,7 @@ export class CognitionService {
     const text = extractPlainMessageText(ev)
     if (text === '' || text.startsWith('#') || text.length < 2) return
     const clipped = [...text].slice(0, 180).join('')
-    if (isSensitiveCognitionText(clipped)) return
+    if (isSensitiveGroupSummaryText(clipped)) return
 
     const newCount = this.#store.appendMessage({
       groupId,
@@ -374,7 +375,7 @@ export class CognitionService {
       const lastDigestedId = this.#store.getDigestState(groupId)?.lastDigestedMessageId ?? 0
       const allBuffered = this.#store.takeBufferedMessages(
         groupId,
-        cfg.maxMessages + HARD_OVERFLOW_EXTRA_MESSAGES + this.#overlapMessages
+        Math.max(cfg.maxMessages + HARD_OVERFLOW_EXTRA_MESSAGES, 2_000) + this.#overlapMessages
       )
       const contextMessages = allBuffered.filter(m => m.id <= lastDigestedId).slice(-this.#overlapMessages)
       const messages = allBuffered.filter(m => m.id > lastDigestedId)
@@ -458,6 +459,10 @@ export class CognitionService {
 
     let added = 0
     const fallbackNow = this.#now()
+    const existingKeys = new Set(
+      this.#store.takeBufferedMessages(groupId, cfg.maxMessages + HARD_OVERFLOW_EXTRA_MESSAGES)
+        .map(m => `${m.userId}\u0000${m.text}`)
+    )
     for (const raw of history) {
       if (raw === null || typeof raw !== 'object') continue
       const item = raw as Record<string, unknown>
@@ -466,7 +471,10 @@ export class CognitionService {
       const text = extractPlainMessageText(item)
       if (text === '' || text.startsWith('#') || text.length < 2) continue
       const clipped = [...text].slice(0, 180).join('')
-      if (isSensitiveCognitionText(clipped)) continue
+      if (isSensitiveGroupSummaryText(clipped)) continue
+      const dedupeKey = `${userId}\u0000${clipped}`
+      if (existingKeys.has(dedupeKey)) continue
+      existingKeys.add(dedupeKey)
       const rawTime = Number(item.time)
       const observedAtMs = Number.isFinite(rawTime) && rawTime > 0
         ? (rawTime < 1e12 ? Math.floor(rawTime * 1000) : Math.floor(rawTime))
@@ -477,7 +485,7 @@ export class CognitionService {
         speakerName: extractSpeakerName(item),
         text: clipped,
         observedAtMs,
-        maxBufferPerGroup: cfg.maxMessages
+        maxBufferPerGroup: Math.max(cfg.maxMessages, history.length)
       })
       added += 1
     }
@@ -731,6 +739,7 @@ export class CognitionService {
     const cfg = this.currentConfig()
     const stats = this.#store.getGroupStats(groupId)
     const gp: GroupProfileRecord | null = this.#store.getGroupProfile(groupId)
+    const members = this.#store.listMemberProfiles(groupId, 8)
     const notes = this.#store.listExplicitNotes({ scopeKind: 'group', groupId, userId: '', limit: 10 })
     const lines = [
       `本群认知档案（缓冲消息 ${stats.bufferedMessages}/${cfg.maxMessages} 条；夜间 ${String(cfg.nightlyHour).padStart(2, '0')}:30 自动归纳；已沉淀成员画像 ${stats.memberProfileCount} 人）`
@@ -741,6 +750,14 @@ export class CognitionService {
       if (gp.topics !== '') lines.push(`- 近期话题：${gp.topics}`)
     } else {
       lines.push('- 群档案尚未生成（可等夜间自动归纳，或管理员发送「#群记忆 立即归纳」）。')
+    }
+    if (members.length > 0) {
+      lines.push(`- 活跃成员画像（显示 ${members.length}/${stats.memberProfileCount} 人）：`)
+      for (const m of members) {
+        const label = m.displayName || '群友'
+        const brief = [...m.summary].length > 90 ? `${[...m.summary].slice(0, 90).join('')}…` : m.summary
+        lines.push(`  · ${label}：${brief}`)
+      }
     }
     if (notes.length > 0) {
       lines.push('群记事：')

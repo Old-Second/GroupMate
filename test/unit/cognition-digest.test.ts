@@ -55,8 +55,8 @@ test('cognition config resolves defaults (500 msgs / 03:30 nightly) and clamps b
   assert.equal(defaults.maxMessages, 500)
   assert.equal(defaults.nightlyHour, 3)
   assert.equal(defaults.minMessages, 15)
-  assert.equal(defaults.groupProfileMaxChars, 300)
-  assert.equal(defaults.memberProfileMaxChars, 220)
+  assert.equal(defaults.groupProfileMaxChars, 600)
+  assert.equal(defaults.memberProfileMaxChars, 280)
 
   const clamped = resolveCognitionRuntimeConfig({
     cognitionDigestEnabled: false,
@@ -459,8 +459,122 @@ test('manual #群记忆 立即归纳 / 立刻归纳 starts history pull from cur
     assert.equal(replies.length, 1)
     assert.match(replies[0]!, /已完成本群认知归纳（翻页拉取最近 2 条有效群聊记录）/)
     assert.match(replies[0]!, /日常交流群/)
+    assert.match(replies[0]!, /活跃成员画像（显示 1\/1 人）/)
+    assert.match(replies[0]!, /小李：群主，活跃组织者/)
+
+    // When a new group already has 2 buffered messages (and no profile yet),
+    // running `#群记忆 立即归纳` without an explicit count STILL pulls history and deduplicates!
+    const group2Cursors: Array<string | number> = []
+    const group2Replies: string[] = []
+    assert.ok(runtime.cognition !== undefined)
+    runtime.cognition.observeGroupEvent({
+      group_id: '93002',
+      user_id: '70001',
+      self_id: '10000',
+      sender: { nickname: '老王' },
+      raw_message: '今天群里聊一下 QQ号 封禁和游戏治疗奶妈配队'
+    })
+    runtime.cognition.observeGroupEvent({
+      group_id: '93002',
+      user_id: '70002',
+      self_id: '10000',
+      sender: { nickname: '小李' },
+      raw_message: '顺便看看余额告警怎么配'
+    })
+    assert.equal(runtime.cognition.store.countNewBuffered('93002'), 2)
+
+    const handled2 = await runtime.commands.handle({
+      text: '#群记忆 立即归纳',
+      event: {
+        isGroup: true,
+        group_id: '93002',
+        user_id: '70001',
+        self_id: '10000',
+        message_id: 1724961999,
+        group: {
+          async getChatHistory (cursor: string | number) {
+            group2Cursors.push(cursor)
+            if (cursor !== 0) return []
+            return [
+              {
+                message_id: 1724961990,
+                message_seq: 800,
+                time: 1766060200,
+                user_id: 70001,
+                sender: { user_id: 70001, nickname: '老王' },
+                raw_message: '今天群里聊一下 QQ号 封禁和游戏治疗奶妈配队' // duplicate of buffered msg
+              },
+              {
+                message_id: 1724961989,
+                message_seq: 799,
+                time: 1766060100,
+                user_id: 70003,
+                sender: { user_id: 70003, nickname: '阿明' },
+                raw_message: '历史消息里补充了之前讨论过的副本攻略'
+              }
+            ]
+          }
+        }
+      },
+      replyText: async text => { group2Replies.push(text) },
+      sendPrivateFile: async () => undefined
+    })
+
+    assert.equal(handled2, true)
+    assert.equal(group2Cursors[0], 0)
+    assert.match(group2Replies[0]!, /翻页拉取最近 1 条有效群聊记录/) // duplicate skipped, 1 new seeded
+    assert.match(group2Replies[0]!, /日常交流群/)
   } finally {
     await runtime.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('group profile sanitizer keeps benign topic words like QQ号/治疗/余额 and isolates per-field secret leaks', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'groupmate-cognition-sanitize-'))
+  const store = new CognitionStore(path.join(dir, 'cognition.sqlite'))
+  const service = new CognitionService({
+    store,
+    config: () => ({ cognitionDigestMaxMessages: 50 }),
+    enableNightlyTimer: false,
+    digestModel: {
+      model: () => 'test-model',
+      adapter: {
+        async complete (): Promise<ModelTurn> {
+          return {
+            text: JSON.stringify({
+              groupProfile: {
+                summary: '偏技术与游戏交流群，经常讨论 QQ号 防风控和副本治疗配队。',
+                culture: '常互相调侃余额告急与抽卡保底。',
+                topics: `泄露测试 ${['sk', '1234567890abcdef1234567890'].join('-')}`
+              },
+              memberProfiles: []
+            }),
+            toolCalls: [],
+            finishReason: 'stop',
+            usage: { inputTokens: 60, outputTokens: 40, totalTokens: 100 }
+          }
+        }
+      }
+    }
+  })
+
+  try {
+    service.observeGroupEvent({
+      group_id: '94001',
+      user_id: '70001',
+      self_id: '10000',
+      sender: { nickname: '阿强' },
+      raw_message: '大家晚上一起研究下配队和服务器稳定性'
+    })
+    assert.equal(await service.digestGroup('94001', '10000'), true)
+    const gp = store.getGroupProfile('94001')
+    assert.notEqual(gp, null)
+    assert.match(gp!.summary, /防风控/)
+    assert.match(gp!.culture, /抽卡保底/)
+    assert.equal(gp!.topics, '', 'only the leaking topics field should be stripped, preserving summary & culture')
+  } finally {
+    service.close()
     rmSync(dir, { recursive: true, force: true })
   }
 })

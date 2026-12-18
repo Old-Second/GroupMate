@@ -342,8 +342,8 @@ export function normalizeGuobaConfigValue (key: string, value: unknown): unknown
     cognitionDigestMaxMessages: [20, 2_000, '单群攒批触发归纳消息数'],
     cognitionDigestNightlyHour: [0, 23, '每日夜间归纳时间'],
     cognitionDigestMinMessages: [1, 200, '夜间归纳最少消息门槛'],
-    cognitionGroupProfileMaxChars: [100, 800, '单群认知档案字数上限'],
-    cognitionMemberProfileMaxChars: [80, 500, '单人画像字数上限'],
+    cognitionGroupProfileMaxChars: [100, 1500, '单群认知档案字数上限'],
+    cognitionMemberProfileMaxChars: [80, 600, '单人画像字数上限'],
     cognitionMaxNotesPerScope: [5, 200, '单作用域显式笔记上限']
   }
   const cognitionBound = cognitionNumericBounds[key]
