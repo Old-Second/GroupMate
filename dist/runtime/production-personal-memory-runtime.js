@@ -843,7 +843,7 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                             await request.replyText('请在群聊中查看群认知档案。');
                             return true;
                         }
-                        await request.replyText(cognition.formatGroupProfileSummary(groupId));
+                        await request.replyText(cognition.formatGroupProfileSummary(groupId, userId));
                         return true;
                     }
                     const manualDigestMatch = cognition !== undefined ? /^#群(?:记忆|文化)\s+(?:立即|立刻)归纳(?:\s+(\d+))?$/u.exec(raw) : null;
@@ -915,7 +915,7 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                         }));
                         if (ok) {
                             const sourceNote = bootstrapped > 0 ? `（翻页拉取最近 ${bootstrapped} 条有效群聊记录）` : '';
-                            await request.replyText(`已完成本群认知归纳${sourceNote}。\n${cognition.formatGroupProfileSummary(groupId)}`);
+                            await request.replyText(`已完成本群认知归纳${sourceNote}。\n${cognition.formatGroupProfileSummary(groupId, userId)}`);
                         }
                         else if (bufferedBefore === 0 && historyFetched === 0) {
                             await request.replyText('当前缓冲消息为空，且未能从协议端拉取到近期群聊记录，请确认适配器支持群历史查询或稍后再试。');

@@ -6,7 +6,6 @@ import {
 } from './cognition-config.js'
 import {
   isSensitiveCognitionText,
-  isSensitiveGroupSummaryText,
   runCognitionDigest,
   type CognitionDigestModelPort
 } from './cognition-digester.js'
@@ -306,7 +305,7 @@ export class CognitionService {
     const text = extractPlainMessageText(ev)
     if (text === '' || text.startsWith('#') || text.length < 2) return
     const clipped = [...text].slice(0, 180).join('')
-    if (isSensitiveGroupSummaryText(clipped)) return
+    if (isSensitiveCognitionText(clipped)) return
 
     const newCount = this.#store.appendMessage({
       groupId,
@@ -393,6 +392,7 @@ export class CognitionService {
       const existingGroupProfile = this.#store.getGroupProfile(groupId)
       const existingMemberProfiles = this.#store.listMemberProfiles(groupId, 40)
 
+      let failureReason: string | null = null
       const result = await runCognitionDigest({
         contextMessages,
         messages,
@@ -401,10 +401,20 @@ export class CognitionService {
         excludedUserIds,
         groupProfileMaxChars: cfg.groupProfileMaxChars,
         memberProfileMaxChars: cfg.memberProfileMaxChars,
-        port: this.#digestModel
+        port: Object.freeze({
+          ...this.#digestModel,
+          onFailure: (reason: string) => {
+            failureReason = reason
+            this.#digestModel?.onFailure?.(reason)
+          }
+        })
       })
       if (result === null || this.#closed) {
-        this.#onDiagnostic?.(Object.freeze({ action: 'digest_failed', messageCount: messages.length }))
+        this.#onDiagnostic?.(Object.freeze({
+          action: 'digest_failed',
+          messageCount: messages.length,
+          failureReason: failureReason ?? (this.#closed ? 'closed' : 'unknown')
+        }))
         return false
       }
 
@@ -471,7 +481,7 @@ export class CognitionService {
       const text = extractPlainMessageText(item)
       if (text === '' || text.startsWith('#') || text.length < 2) continue
       const clipped = [...text].slice(0, 180).join('')
-      if (isSensitiveGroupSummaryText(clipped)) continue
+      if (isSensitiveCognitionText(clipped)) continue
       const dedupeKey = `${userId}\u0000${clipped}`
       if (existingKeys.has(dedupeKey)) continue
       existingKeys.add(dedupeKey)
@@ -524,7 +534,7 @@ export class CognitionService {
       return Object.freeze({ ok: false, message: '单条笔记不能超过 200 字，请精简后再保存。' })
     }
     if (isSensitiveCognitionText(cleaned)) {
-      return Object.freeze({ ok: false, message: '包含敏感隐私或凭据信息，已拒绝保存。' })
+      return Object.freeze({ ok: false, message: '包含密钥、密码或验证码等敏感凭据，已拒绝保存。' })
     }
     if (input.scope === 'group') {
       if (input.groupId === '') return Object.freeze({ ok: false, message: '群笔记仅支持在群聊中保存。' })
@@ -670,17 +680,22 @@ export class CognitionService {
       }
     }
 
-    // 2. Core Member Profile (strictly scoped to current group + active speaker)
+    // 2. Core Member Profile (strictly bound to current group + speaker QQ userId; resilient to group card changes)
     if (input.isGroup && validGroupId !== '' && input.groupEnabled && !input.personalOptedOut && actorUserId !== '') {
       const mp = this.#store.getMemberProfile(validGroupId, actorUserId)
       if (mp !== null && mp.summary !== '') {
+        const liveName = typeof input.displayName === 'string' ? input.displayName.trim() : ''
+        const storedName = mp.displayName.trim()
+        const identityLabel = liveName !== '' && storedName !== '' && liveName !== storedName
+          ? `当前名片：${liveName}，曾用名片：${storedName}`
+          : (liveName || storedName || '该成员')
         pushCandidate({
           idSeed: `cognition:member_profile:${validGroupId}:${actorUserId}`,
           namespaceSeed: `cognition:member:${validGroupId}:${actorUserId}`,
           kind: 'profile_fact',
           sensitivity: 'personal',
           consent: 'owner_policy',
-          text: `【当前发言成员画像（${mp.displayName || '该成员'}）】${mp.summary}`,
+          text: `【当前发言成员画像（${identityLabel}）】${mp.summary}`,
           updatedAtMs: mp.updatedAtMs,
           sourceKind: 'group_history'
         })
@@ -735,11 +750,25 @@ export class CognitionService {
     return Object.freeze(candidates)
   }
 
-  formatGroupProfileSummary (groupId: string): string {
+  formatGroupProfileSummary (groupId: string, viewerUserId = ''): string {
     const cfg = this.currentConfig()
     const stats = this.#store.getGroupStats(groupId)
     const gp: GroupProfileRecord | null = this.#store.getGroupProfile(groupId)
-    const members = this.#store.listMemberProfiles(groupId, 8)
+    const normalizedViewer = normalizeId(viewerUserId)
+    const listedMembers = this.#store.listMemberProfiles(groupId, 16)
+    let members: MemberProfileRecord[] = [...listedMembers]
+    if (normalizedViewer !== '') {
+      const existingIdx = members.findIndex(m => m.userId === normalizedViewer)
+      if (existingIdx > 0) {
+        const [viewerRec] = members.splice(existingIdx, 1)
+        members.unshift(viewerRec!)
+      } else if (existingIdx === -1) {
+        const viewerRec = this.#store.getMemberProfile(groupId, normalizedViewer)
+        if (viewerRec !== null) {
+          members = [viewerRec, ...members.slice(0, 15)]
+        }
+      }
+    }
     const notes = this.#store.listExplicitNotes({ scopeKind: 'group', groupId, userId: '', limit: 10 })
     const lines = [
       `本群认知档案（缓冲消息 ${stats.bufferedMessages}/${cfg.maxMessages} 条；夜间 ${String(cfg.nightlyHour).padStart(2, '0')}:30 自动归纳；已沉淀成员画像 ${stats.memberProfileCount} 人）`
@@ -752,9 +781,10 @@ export class CognitionService {
       lines.push('- 群档案尚未生成（可等夜间自动归纳，或管理员发送「#群记忆 立即归纳」）。')
     }
     if (members.length > 0) {
-      lines.push(`- 活跃成员画像（显示 ${members.length}/${stats.memberProfileCount} 人）：`)
+      lines.push(`- 活跃成员画像（显示 ${members.length}/${stats.memberProfileCount} 人，按 QQ 号绑定身份）：`)
       for (const m of members) {
-        const label = m.displayName || '群友'
+        const selfTag = normalizedViewer !== '' && m.userId === normalizedViewer ? '（你）' : ''
+        const label = `${m.displayName || '群友'}${selfTag}`
         const brief = [...m.summary].length > 90 ? `${[...m.summary].slice(0, 90).join('')}…` : m.summary
         lines.push(`  · ${label}：${brief}`)
       }
@@ -763,6 +793,7 @@ export class CognitionService {
       lines.push('群记事：')
       for (const n of notes) lines.push(`  #${n.id} ${n.content}`)
     }
+    lines.push('（发送「#长期记忆 档案」可查看你本人的完整画像与个人笔记）')
     return lines.join('\n')
   }
 

@@ -221,7 +221,7 @@ export class CognitionStore {
     listMemberProfiles(groupId, limit = 30) {
         if (this.#closed)
             return Object.freeze([]);
-        const rows = this.#db.prepare('SELECT group_id, user_id, display_name, summary, updated_at_ms FROM member_profiles WHERE group_id = ? ORDER BY updated_at_ms DESC LIMIT ?').all(groupId, limit);
+        const rows = this.#db.prepare('SELECT group_id, user_id, display_name, summary, updated_at_ms FROM member_profiles WHERE group_id = ? ORDER BY updated_at_ms DESC, LENGTH(summary) DESC LIMIT ?').all(groupId, limit);
         return Object.freeze(rows.map(r => Object.freeze({
             groupId: r.group_id,
             userId: r.user_id,

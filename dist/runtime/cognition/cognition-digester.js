@@ -1,26 +1,11 @@
-import { MEMORY_BELIEF_PATTERN_V1, MEMORY_IDENTIFIER_PATTERN_V1 } from '../../agent/memory/memory-sensitive-category.js';
 import { memoryCredentialRejectionReasonV1 } from '../../agent/memory/memory-candidate-pipeline.js';
-const SENSITIVE_PRIVATE_PATTERN = /(?:糖尿病|癌症|抑郁症|艾滋|病史|诊断|疾病|治疗|药物|性取向|性生活|怀孕|收入|工资|负债|债务|存款|余额|银行卡|身份证|家庭住址|手机号)/u;
-const GROUP_SUMMARY_PII_PATTERN = /(?:(?:\b1[3-9]\d{9}\b)|(?:\b\d{17}[\dXx]\b)|(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})|(?:(?:手机号|电话号|联系电话|微信号|QQ\s*号|身份证|护照|银行卡)\s*(?:是|为|[:=：])\s*[A-Za-z0-9_-]{5,})|(?:[0-9０-９]{1,5}\s*(?:单元|室|栋|幢|号楼|号院))|(?:(?:路|街道|街|大道|巷|弄|村|小区)\s*[0-9０-９]{1,5}\s*号))/iu;
+/**
+ * Only blocks hard credential leaks (API keys, Bearer tokens, cookies, explicit
+ * passwords, verification codes). Broad topic/PII keyword blacklists are
+ * intentionally avoided so normal group chat topics are never false-positived.
+ */
 export function isSensitiveCognitionText(text) {
-    if (memoryCredentialRejectionReasonV1(text) !== null)
-        return true;
-    if (MEMORY_IDENTIFIER_PATTERN_V1.test(text))
-        return true;
-    if (MEMORY_BELIEF_PATTERN_V1.test(text))
-        return true;
-    if (SENSITIVE_PRIVATE_PATTERN.test(text))
-        return true;
-    return false;
-}
-export function isSensitiveGroupSummaryText(text) {
-    if (memoryCredentialRejectionReasonV1(text) !== null)
-        return true;
-    if (GROUP_SUMMARY_PII_PATTERN.test(text))
-        return true;
-    if (MEMORY_BELIEF_PATTERN_V1.test(text))
-        return true;
-    return false;
+    return memoryCredentialRejectionReasonV1(text) !== null;
 }
 function clampChars(text, maxChars) {
     const cleaned = text.replace(/\s+/gu, ' ').trim();
@@ -73,8 +58,8 @@ const SYSTEM_PROMPT = [
     '- groupProfile.summary：群定位、成员关系、整体氛围与互动风格（中文，尽量充实具体，120～220字）。',
     '- groupProfile.culture：群内高频梗、黑话、常用外号/称呼、口癖、发图/斗图习惯或不成文默契（中文，尽量列举具体例子，100～220字）。',
     '- groupProfile.topics：近期高频讨论的具体主题、游戏、软硬件/技术项目、追番追剧或共同事件（中文，80～160字）。',
-    '- memberProfiles：尽量覆盖本批次所有发言较活跃或特征清晰的成员（最多 16 人），用 alias（如 "u1"）标注，summary 写清常用昵称/外号、常玩游戏/兴趣、技术/专业/生活方向、典型说话风格或群内角色（中文，60～220字；信息太少的路人可省略，已有旧画像且无变化的可保留或微调）。',
-    '严格禁止记录：真实手机号/微信号/QQ号具体号码、门牌住址、身份证、密码/Token/密钥具体值、个人具体薪资债务、个人医疗隐私、政治宗教立场、争吵人身攻击。',
+    '- memberProfiles：尽量覆盖本批次所有发言较活跃或特征清晰的成员（最多 24 人），用 alias（如 "u1"）标注。注意群名片随时可能变动，同一 alias 已按 QQ 号绑定同一人，请聚焦该成员稳定的人物特征（常用外号/圈内称呼、常玩游戏/兴趣、技术/专业/生活方向、典型说话风格或群内角色，中文 60～220 字，不要用“昵称xxx”开头也不要把瞬时群名片当作唯一标识；信息太少的路人可省略，已有旧画像且无变化的可保留或微调）。',
+    '严格禁止记录：API Key、Token、Cookie、密码、登录验证码等真实密钥凭据；其他正常群聊话题（如职业、游戏、技术、日常趣事等）均可客观归纳。',
     '只输出严格 JSON 对象，不要输出任何额外说明：',
     '{"groupProfile":{"summary":"...","culture":"...","topics":"..."},"memberProfiles":[{"alias":"u1","summary":"..."}]}'
 ].join('\n');
@@ -143,7 +128,7 @@ export async function runCognitionDigest(input) {
         tools: Object.freeze([]),
         toolMode: 'disabled',
         streaming: false,
-        maxOutputTokens: 3_072,
+        maxOutputTokens: 8_192,
         reasoning: Object.freeze({ enabled: false }),
         temperature: 0.2
     });
@@ -153,18 +138,22 @@ export async function runCognitionDigest(input) {
         forwardAbort();
     else
         input.signal?.addEventListener('abort', forwardAbort, { once: true });
-    const timeoutMs = input.port.timeoutMs ?? 90_000;
+    const timeoutMs = input.port.timeoutMs ?? 300_000;
     const timer = setTimeout(() => controller.abort('cognition_digest_timeout'), timeoutMs);
     if (typeof timer.unref === 'function')
         timer.unref();
     try {
         const turn = await input.port.adapter.complete(request, controller.signal);
         input.port.onUsage?.(turn.usage, input.messages.length);
-        if (typeof turn.text !== 'string' || turn.text.trim() === '')
+        if (typeof turn.text !== 'string' || turn.text.trim() === '') {
+            input.port.onFailure?.('empty_text');
             return null;
+        }
         const parsed = parseJsonObject(turn.text);
-        if (parsed === null)
+        if (parsed === null) {
+            input.port.onFailure?.('invalid_json');
             return null;
+        }
         let groupProfile = null;
         if (parsed.groupProfile !== null && typeof parsed.groupProfile === 'object' && !Array.isArray(parsed.groupProfile)) {
             const gp = parsed.groupProfile;
@@ -173,9 +162,9 @@ export async function runCognitionDigest(input) {
             const rawTopics = typeof gp.topics === 'string' ? gp.topics : '';
             const partCap = Math.max(100, Math.floor(input.groupProfileMaxChars * 0.42));
             const topicsCap = Math.max(80, Math.floor(input.groupProfileMaxChars * 0.32));
-            const summary = rawSummary !== '' && !isSensitiveGroupSummaryText(rawSummary) ? clampChars(rawSummary, partCap) : '';
-            const culture = rawCulture !== '' && !isSensitiveGroupSummaryText(rawCulture) ? clampChars(rawCulture, partCap) : '';
-            const topics = rawTopics !== '' && !isSensitiveGroupSummaryText(rawTopics) ? clampChars(rawTopics, topicsCap) : '';
+            const summary = rawSummary !== '' && !isSensitiveCognitionText(rawSummary) ? clampChars(rawSummary, partCap) : '';
+            const culture = rawCulture !== '' && !isSensitiveCognitionText(rawCulture) ? clampChars(rawCulture, partCap) : '';
+            const topics = rawTopics !== '' && !isSensitiveCognitionText(rawTopics) ? clampChars(rawTopics, topicsCap) : '';
             if (summary !== '' || culture !== '' || topics !== '') {
                 groupProfile = Object.freeze({ summary, culture, topics });
             }
@@ -203,7 +192,7 @@ export async function runCognitionDigest(input) {
                     displayName: clampChars(resolved.displayName, 32) || alias,
                     summary
                 }));
-                if (memberProfiles.length >= 16)
+                if (memberProfiles.length >= 24)
                     break;
             }
         }
@@ -213,6 +202,7 @@ export async function runCognitionDigest(input) {
         });
     }
     catch {
+        input.port.onFailure?.(controller.signal.aborted ? 'timeout_or_aborted' : 'provider_error');
         return null;
     }
     finally {

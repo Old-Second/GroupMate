@@ -459,7 +459,7 @@ test('manual #群记忆 立即归纳 / 立刻归纳 starts history pull from cur
     assert.equal(replies.length, 1)
     assert.match(replies[0]!, /已完成本群认知归纳（翻页拉取最近 2 条有效群聊记录）/)
     assert.match(replies[0]!, /日常交流群/)
-    assert.match(replies[0]!, /活跃成员画像（显示 1\/1 人）/)
+    assert.match(replies[0]!, /活跃成员画像（显示 1\/1 人，按 QQ 号绑定身份）/)
     assert.match(replies[0]!, /小李：群主，活跃组织者/)
 
     // When a new group already has 2 buffered messages (and no profile yet),
@@ -548,7 +548,10 @@ test('group profile sanitizer keeps benign topic words like QQ号/治疗/余额 
                 culture: '常互相调侃余额告急与抽卡保底。',
                 topics: `泄露测试 ${['sk', '1234567890abcdef1234567890'].join('-')}`
               },
-              memberProfiles: []
+              memberProfiles: [
+                { alias: 'u1', summary: '负责维护群机器人，经常关注 QQ号 稳定性和云主机余额告警，副本里喜欢玩治疗位。' },
+                { alias: 'u2', summary: '登录验证码 482910，属于硬凭据应被拦截。' }
+              ]
             }),
             toolCalls: [],
             finishReason: 'stop',
@@ -564,8 +567,15 @@ test('group profile sanitizer keeps benign topic words like QQ号/治疗/余额 
       group_id: '94001',
       user_id: '70001',
       self_id: '10000',
-      sender: { nickname: '阿强' },
+      sender: { nickname: '旧名片阿强' },
       raw_message: '大家晚上一起研究下配队和服务器稳定性'
+    })
+    service.observeGroupEvent({
+      group_id: '94001',
+      user_id: '70002',
+      self_id: '10000',
+      sender: { nickname: '路人乙' },
+      raw_message: '好的我看看今晚有没有空'
     })
     assert.equal(await service.digestGroup('94001', '10000'), true)
     const gp = store.getGroupProfile('94001')
@@ -573,6 +583,32 @@ test('group profile sanitizer keeps benign topic words like QQ号/治疗/余额 
     assert.match(gp!.summary, /防风控/)
     assert.match(gp!.culture, /抽卡保底/)
     assert.equal(gp!.topics, '', 'only the leaking topics field should be stripped, preserving summary & culture')
+
+    // Member u1 with benign QQ号/余额/治疗 words is preserved; u2 with hard verification code credential is blocked
+    const mp1 = store.getMemberProfile('94001', '70001')
+    assert.notEqual(mp1, null)
+    assert.match(mp1!.summary, /维护群机器人/)
+    assert.equal(store.getMemberProfile('94001', '70002'), null)
+
+    // Group card change still binds to QQ user_id and surfaces both current & former card
+    const recalled = service.buildRetrievalCandidates({
+      accountId: '10000',
+      isGroup: true,
+      groupId: '94001',
+      groupName: '测试群',
+      userId: '70001',
+      displayName: '新名片阿强',
+      queryText: '晚上打游戏吗',
+      groupEnabled: true,
+      personalOptedOut: false
+    })
+    const memberCandidate = recalled.find(c => c.text.includes('当前发言成员画像'))
+    assert.ok(memberCandidate !== undefined)
+    assert.match(memberCandidate!.text, /当前名片：新名片阿强，曾用名片：旧名片阿强/)
+
+    // Viewer is placed first and tagged （你） in group profile summary
+    const summaryText = service.formatGroupProfileSummary('94001', '70001')
+    assert.match(summaryText, /旧名片阿强（你）：负责维护群机器人/)
   } finally {
     service.close()
     rmSync(dir, { recursive: true, force: true })
