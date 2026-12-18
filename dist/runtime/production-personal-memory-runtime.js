@@ -33,7 +33,7 @@ import { parseMemoryRetrievalResultV2 } from '../agent/memory/memory-retrieval.j
 import { createProductionMemoryRetentionV1 } from './ProductionMemoryRetention.js';
 import { memoryNamespaceRefV1, parseMemoryNamespaceV1 } from '../agent/memory/memory-namespace.js';
 import { CognitionStore } from './cognition/cognition-store.js';
-import { CognitionService } from './cognition/cognition-service.js';
+import { CognitionService, fetchPaginatedGroupHistory } from './cognition/cognition-service.js';
 import { currentGroupMember } from './CurrentGroupMember.js';
 const CANONICAL_FILE = 'personal-memory.sqlite';
 const LEXICAL_FILE = 'personal-memory-lexical.sqlite';
@@ -846,7 +846,8 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                         await request.replyText(cognition.formatGroupProfileSummary(groupId));
                         return true;
                     }
-                    if (cognition !== undefined && /^#群(?:记忆|文化)\s+立即归纳$/u.test(raw)) {
+                    const manualDigestMatch = cognition !== undefined ? /^#群(?:记忆|文化)\s+立即归纳(?:\s+(\d+))?$/u.exec(raw) : null;
+                    if (cognition !== undefined && manualDigestMatch !== null) {
                         if (groupId === '') {
                             await request.replyText('请在群聊中使用该命令。');
                             return true;
@@ -862,8 +863,13 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                             await request.replyText('仅群主、群管理员或机器人主人可手动触发群认知归纳。');
                             return true;
                         }
+                        const cfg = cognition.currentConfig();
+                        const requestedCount = manualDigestMatch[1] !== undefined
+                            ? Math.max(1, Math.min(cfg.maxMessages, Number(manualDigestMatch[1])))
+                            : null;
                         let bootstrapped = 0;
-                        if (cognition.store.countNewBuffered(groupId) === 0 && typeof ev.group?.getChatHistory === 'function') {
+                        const shouldPullHistory = requestedCount !== null || cognition.store.countNewBuffered(groupId) === 0;
+                        if (shouldPullHistory && typeof ev.group?.getChatHistory === 'function') {
                             try {
                                 const cursorCandidate = ev.seq ?? ev.message_id;
                                 const cursor = typeof cursorCandidate === 'number' && Number.isSafeInteger(cursorCandidate) && cursorCandidate >= 0
@@ -871,15 +877,20 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                                     : (typeof cursorCandidate === 'string' && cursorCandidate.trim() !== '' && !/^-\d+$/.test(cursorCandidate.trim())
                                         ? cursorCandidate.trim()
                                         : 0);
-                                const history = await ev.group.getChatHistory(cursor, 80);
-                                if (Array.isArray(history) && history.length > 0) {
-                                    bootstrapped = cognition.seedHistoryMessages(groupId, accountId, history.slice(-80));
+                                const targetCount = requestedCount ?? cfg.maxMessages;
+                                const history = await fetchPaginatedGroupHistory({
+                                    getChatHistory: async (c, n) => await ev.group.getChatHistory(c, n),
+                                    initialCursor: cursor,
+                                    targetCount
+                                });
+                                if (history.length > 0) {
+                                    bootstrapped = cognition.seedHistoryMessages(groupId, accountId, history);
                                 }
                             }
                             catch { }
                         }
                         const ok = await cognition.digestGroup(groupId, accountId);
-                        const sourceNote = bootstrapped > 0 ? `（冷启动拉取最近 ${bootstrapped} 条群聊记录）` : '';
+                        const sourceNote = bootstrapped > 0 ? `（翻页拉取最近 ${bootstrapped} 条有效群聊记录）` : '';
                         await request.replyText(ok
                             ? `已完成本群认知归纳${sourceNote}。\n${cognition.formatGroupProfileSummary(groupId)}`
                             : '当前缓冲消息及近期历史均为空，或归纳未成功，请稍后再试。');

@@ -60,6 +60,111 @@ function extractSpeakerName(event) {
 function estimateTokens(text) {
     return Math.max(1, Math.min(2_400, Math.ceil(Buffer.byteLength(text, 'utf8') / 2.5)));
 }
+function normalizeHistoryCursor(value) {
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
+        return value;
+    if (typeof value === 'string') {
+        const trimmed = value.trim();
+        if (trimmed !== '' && !/^-\d+$/.test(trimmed))
+            return trimmed;
+    }
+    return null;
+}
+function historyMessageKey(raw, fallbackIndex) {
+    const mid = raw.message_id ?? raw.messageId;
+    if (mid !== undefined && mid !== null && String(mid).trim() !== '')
+        return `id:${String(mid)}`;
+    const seq = raw.message_seq ?? raw.seq;
+    if (seq !== undefined && seq !== null && String(seq).trim() !== '')
+        return `seq:${String(seq)}`;
+    const uid = normalizeId(raw.user_id ?? raw.sender?.user_id);
+    const time = Number(raw.time) || 0;
+    return `fb:${time}:${uid}:${fallbackIndex}`;
+}
+function historyMessageSortTime(raw) {
+    const t = Number(raw.time);
+    if (Number.isFinite(t) && t > 0)
+        return t < 1e12 ? t * 1000 : t;
+    const seq = Number(raw.message_seq ?? raw.seq);
+    return Number.isFinite(seq) ? seq : 0;
+}
+/**
+ * Fetches up to `targetCount` recent group messages by walking backwards via
+ * OneBot v11 `message_seq` pagination. Handles both inclusive and exclusive
+ * cursor semantics without skipping messages or looping infinitely.
+ */
+export async function fetchPaginatedGroupHistory(input) {
+    const target = Math.max(1, Math.min(2_000, Math.floor(input.targetCount)));
+    const pageSize = Math.max(10, Math.min(100, input.pageSize ?? 100));
+    const maxPages = Math.max(1, Math.min(30, input.maxPages ?? Math.min(30, Math.ceil(target / 20) + 2)));
+    const seen = new Set();
+    const collected = [];
+    let cursor = input.initialCursor;
+    for (let page = 0; page < maxPages && collected.length < target; page += 1) {
+        const remaining = target - collected.length;
+        const requestCount = Math.min(pageSize, remaining + 1);
+        let rawPage;
+        try {
+            rawPage = await input.getChatHistory(cursor, requestCount);
+        }
+        catch {
+            break;
+        }
+        if (!Array.isArray(rawPage) || rawPage.length === 0)
+            break;
+        let addedThisPage = 0;
+        let oldestCursor = null;
+        let oldestTime = Number.POSITIVE_INFINITY;
+        let oldestNumericSeq = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < rawPage.length; i += 1) {
+            const item = rawPage[i];
+            if (item === null || typeof item !== 'object')
+                continue;
+            const rec = item;
+            const key = historyMessageKey(rec, page * 1000 + i);
+            if (!seen.has(key)) {
+                seen.add(key);
+                collected.push(rec);
+                addedThisPage += 1;
+            }
+            const itemCursor = normalizeHistoryCursor(rec.message_seq ?? rec.seq ?? rec.message_id);
+            const seqNum = Number(rec.message_seq ?? rec.seq);
+            const t = historyMessageSortTime(rec);
+            if (Number.isSafeInteger(seqNum) && seqNum > 0) {
+                if (seqNum < oldestNumericSeq) {
+                    oldestNumericSeq = seqNum;
+                    oldestCursor = seqNum;
+                }
+            }
+            else if (itemCursor !== null && t < oldestTime) {
+                oldestTime = t;
+                oldestCursor = itemCursor;
+            }
+        }
+        if (addedThisPage === 0 || oldestCursor === null)
+            break;
+        if (String(oldestCursor) === String(cursor)) {
+            if (Number.isSafeInteger(oldestNumericSeq) && oldestNumericSeq > 1) {
+                cursor = oldestNumericSeq - 1;
+            }
+            else {
+                break;
+            }
+        }
+        else {
+            cursor = oldestCursor;
+        }
+    }
+    collected.sort((a, b) => {
+        const dt = historyMessageSortTime(a) - historyMessageSortTime(b);
+        if (dt !== 0)
+            return dt;
+        const sa = Number(a.message_seq ?? a.seq) || 0;
+        const sb = Number(b.message_seq ?? b.seq) || 0;
+        return sa - sb;
+    });
+    return Object.freeze(collected.slice(-target));
+}
 export class CognitionService {
     #store;
     #config;

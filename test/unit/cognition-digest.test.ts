@@ -15,7 +15,10 @@ import {
   resolveCognitionRuntimeConfig
 } from '../../src/runtime/cognition/cognition-config.js'
 import { CognitionStore } from '../../src/runtime/cognition/cognition-store.js'
-import { CognitionService } from '../../src/runtime/cognition/cognition-service.js'
+import {
+  CognitionService,
+  fetchPaginatedGroupHistory
+} from '../../src/runtime/cognition/cognition-service.js'
 import { createSaveNoteTool } from '../../src/tools/NoteTool.js'
 
 function makeFacts (groupId = '90001', userId = '70001'): ToolRuntimeFacts {
@@ -346,4 +349,33 @@ test('quiet-gap debounce avoids cutting active chat and tail overlap carries con
     service.close()
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('fetchPaginatedGroupHistory walks backwards across capped pages, deduplicates, and returns chronological order', async () => {
+  // Simulate an OneBot adapter that caps each call at 20 messages and uses inclusive message_seq cursors
+  const all = Array.from({ length: 120 }, (_, i) => ({
+    message_id: `m-${i + 1}`,
+    message_seq: 1001 + i,
+    time: 1766000000 + i * 10,
+    user_id: '70001',
+    raw_message: `历史消息 #${i + 1}`
+  }))
+  const calls: Array<{ cursor: string | number; count: number }> = []
+  const fetched = await fetchPaginatedGroupHistory({
+    initialCursor: 0,
+    targetCount: 55,
+    pageSize: 50,
+    getChatHistory: async (cursor, count) => {
+      calls.push({ cursor, count })
+      const limit = Math.min(count, 20) // adapter hard cap = 20 per page
+      if (cursor === 0) return all.slice(-limit)
+      const maxSeq = Number(cursor)
+      const older = all.filter(m => m.message_seq <= maxSeq) // inclusive boundary
+      return older.slice(-limit)
+    }
+  })
+  assert.equal(fetched.length, 55)
+  assert.ok(calls.length >= 3)
+  assert.equal((fetched[0] as Record<string, unknown>).message_seq, 1001 + 120 - 55)
+  assert.equal((fetched.at(-1) as Record<string, unknown>).message_seq, 1001 + 119)
 })
