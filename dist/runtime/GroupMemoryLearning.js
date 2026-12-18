@@ -117,6 +117,15 @@ export function createGroupMemoryLearningV1(options) {
         }
     };
     const policyOpen = (accountId, groupId, culture) => {
+        if (options.isGroupAllowed !== undefined) {
+            let allowed = false;
+            try {
+                allowed = options.isGroupAllowed(groupId);
+            }
+            catch { /* unavailable whitelist fails closed */ }
+            if (!allowed)
+                return false;
+        }
         const policy = readPolicy(accountId, groupId);
         return policy !== null && policy.group_memory.enabled && (!culture || policy.group_culture.enabled);
     };

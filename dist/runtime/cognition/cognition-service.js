@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { formatGroupWhitelistStatus, isGroupAllowedForAiFeature } from '../ai-feature-whitelist.js';
 import { resolveCognitionRuntimeConfig } from './cognition-config.js';
 import { isSensitiveCognitionText, runCognitionDigest } from './cognition-digester.js';
 const BEIJING_OFFSET_MS = 8 * 3_600_000;
@@ -250,6 +251,9 @@ export class CognitionService {
             return;
         await Promise.allSettled([...this.#activeTasks]);
     }
+    isGroupAllowedByWhitelist(groupId) {
+        return isGroupAllowedForAiFeature(this.#config(), 'cognition', groupId);
+    }
     observeGroupEvent(event) {
         if (this.#closed || event === null || typeof event !== 'object')
             return;
@@ -263,6 +267,8 @@ export class CognitionService {
         if (groupId === '' || userId === '')
             return;
         if (accountId !== '' && userId === accountId)
+            return;
+        if (!this.isGroupAllowedByWhitelist(groupId))
             return;
         if (this.#isGroupMemoryEnabled !== undefined && !this.#isGroupMemoryEnabled(accountId, groupId))
             return;
@@ -320,6 +326,8 @@ export class CognitionService {
             const latestMs = this.#store.latestMessageObservedAtMs(groupId);
             if (latestMs !== null && nowMs - latestMs < this.#quietGapMs && bj.minute < 50)
                 continue;
+            if (!this.isGroupAllowedByWhitelist(groupId))
+                continue;
             if (this.#isGroupMemoryEnabled !== undefined && accountId !== '' &&
                 !this.#isGroupMemoryEnabled(accountId, groupId))
                 continue;
@@ -336,6 +344,8 @@ export class CognitionService {
             return false;
         const cfg = this.currentConfig();
         if (!cfg.enabled)
+            return false;
+        if (!this.isGroupAllowedByWhitelist(groupId))
             return false;
         if (this.#isGroupMemoryEnabled !== undefined && accountId !== '' &&
             !this.#isGroupMemoryEnabled(accountId, groupId))
@@ -428,6 +438,8 @@ export class CognitionService {
         const cfg = this.currentConfig();
         if (!cfg.enabled)
             return 0;
+        if (!this.isGroupAllowedByWhitelist(groupId))
+            return 0;
         if (this.#isGroupMemoryEnabled !== undefined && accountId !== '' &&
             !this.#isGroupMemoryEnabled(accountId, groupId))
             return 0;
@@ -497,6 +509,9 @@ export class CognitionService {
         if (input.scope === 'group') {
             if (input.groupId === '')
                 return Object.freeze({ ok: false, message: '群笔记仅支持在群聊中保存。' });
+            if (!this.isGroupAllowedByWhitelist(input.groupId)) {
+                return Object.freeze({ ok: false, message: '本群未在群认知白名单内，当前无法保存群笔记。' });
+            }
             if (this.#isGroupMemoryEnabled !== undefined && !this.#isGroupMemoryEnabled(input.accountId, input.groupId)) {
                 return Object.freeze({ ok: false, message: '本群已关闭群记忆，无法保存群笔记。' });
             }
@@ -598,8 +613,9 @@ export class CognitionService {
                 })
             }));
         };
+        const groupWhitelisted = validGroupId !== '' && this.isGroupAllowedByWhitelist(validGroupId);
         // 1. Core Group Cognition Profile (always available in enabled groups)
-        if (input.isGroup && validGroupId !== '' && input.groupEnabled) {
+        if (input.isGroup && validGroupId !== '' && groupWhitelisted && input.groupEnabled) {
             const gp = this.#store.getGroupProfile(validGroupId);
             if (gp !== null) {
                 const parts = [];
@@ -624,7 +640,7 @@ export class CognitionService {
             }
         }
         // 2. Core Member Profile (strictly bound to current group + speaker QQ userId; resilient to group card changes)
-        if (input.isGroup && validGroupId !== '' && input.groupEnabled && !input.personalOptedOut && actorUserId !== '') {
+        if (input.isGroup && validGroupId !== '' && groupWhitelisted && input.groupEnabled && !input.personalOptedOut && actorUserId !== '') {
             const mp = this.#store.getMemberProfile(validGroupId, actorUserId);
             if (mp !== null && mp.summary !== '') {
                 const liveName = typeof input.displayName === 'string' ? input.displayName.trim() : '';
@@ -666,7 +682,7 @@ export class CognitionService {
                 });
             }
         }
-        if (input.isGroup && validGroupId !== '' && input.groupEnabled) {
+        if (input.isGroup && validGroupId !== '' && groupWhitelisted && input.groupEnabled) {
             const gNotes = this.#store.searchExplicitNotes({
                 scopeKind: 'group',
                 groupId: validGroupId,
@@ -710,8 +726,9 @@ export class CognitionService {
             }
         }
         const notes = this.#store.listExplicitNotes({ scopeKind: 'group', groupId, userId: '', limit: 10 });
+        const wlStatus = formatGroupWhitelistStatus(this.#config(), 'cognition', groupId);
         const lines = [
-            `本群认知档案（缓冲消息 ${stats.bufferedMessages}/${cfg.maxMessages} 条；夜间 ${String(cfg.nightlyHour).padStart(2, '0')}:30 自动归纳；已沉淀成员画像 ${stats.memberProfileCount} 人）`
+            `本群认知档案（白名单：${wlStatus}；缓冲消息 ${stats.bufferedMessages}/${cfg.maxMessages} 条；夜间 ${String(cfg.nightlyHour).padStart(2, '0')}:30 自动归纳；已沉淀成员画像 ${stats.memberProfileCount} 人）`
         ];
         if (gp !== null && (gp.summary !== '' || gp.culture !== '' || gp.topics !== '')) {
             if (gp.summary !== '')
@@ -722,7 +739,7 @@ export class CognitionService {
                 lines.push(`- 近期话题：${gp.topics}`);
         }
         else {
-            lines.push('- 群档案尚未生成（可等夜间自动归纳，或管理员发送「#群记忆 立即归纳」）。');
+            lines.push('- 群档案尚未生成（日常将自动归纳，或由机器人主人发送「#群记忆 立即归纳」）。');
         }
         if (members.length > 0) {
             lines.push(`- 活跃成员画像（显示 ${members.length}/${stats.memberProfileCount} 人，按 QQ 号绑定身份）：`);

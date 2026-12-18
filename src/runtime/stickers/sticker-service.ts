@@ -1,4 +1,8 @@
 import {
+  formatGroupWhitelistStatus,
+  isGroupAllowedForAiFeature
+} from '../ai-feature-whitelist.js'
+import {
   resolveStickerRuntimeConfig,
   type StickerRuntimeConfig
 } from './sticker-config.js'
@@ -116,6 +120,10 @@ export class StickerService {
     this.#store.close()
   }
 
+  #isGroupAllowedByWhitelist (groupId: string): boolean {
+    return isGroupAllowedForAiFeature(this.#config(), 'stickers', groupId)
+  }
+
   observeGroupEvent (event: unknown): void {
     if (this.#closed || event === null || typeof event !== 'object') return
     const cfg = this.currentConfig()
@@ -127,6 +135,7 @@ export class StickerService {
     const selfId = normalizeId(ev.self_id)
     const userId = normalizeId(ev.user_id)
     if (selfId !== '' && userId === selfId) return
+    if (!this.#isGroupAllowedByWhitelist(groupId)) return
     if (!this.#store.isGroupEnabled(groupId)) return
 
     const candidates = extractAnimatedStickerCandidates(ev.message)
@@ -143,7 +152,7 @@ export class StickerService {
   async ingestCandidates (groupId: string, urls: readonly string[]): Promise<number> {
     if (this.#closed || urls.length === 0) return 0
     const cfg = this.currentConfig()
-    if (!cfg.enabled || !this.#store.isGroupEnabled(groupId)) return 0
+    if (!cfg.enabled || !this.#isGroupAllowedByWhitelist(groupId) || !this.#store.isGroupEnabled(groupId)) return 0
 
     let recorded = 0
     const maxBytes = cfg.maxFileSizeMiB * 1024 * 1024
@@ -254,7 +263,7 @@ export class StickerService {
 
   isAvailableForGroup (groupId: string): boolean {
     const cfg = this.currentConfig()
-    return !this.#closed && cfg.enabled && this.#store.isGroupEnabled(groupId)
+    return !this.#closed && cfg.enabled && this.#isGroupAllowedByWhitelist(groupId) && this.#store.isGroupEnabled(groupId)
   }
 
   searchForGroup (
@@ -264,7 +273,7 @@ export class StickerService {
     requestedLimit?: number
   ): readonly StickerSearchHit[] {
     const cfg = this.currentConfig()
-    if (!cfg.enabled || !this.#store.isGroupEnabled(groupId)) return Object.freeze([])
+    if (!cfg.enabled || !this.#isGroupAllowedByWhitelist(groupId) || !this.#store.isGroupEnabled(groupId)) return Object.freeze([])
     const limit = requestedLimit !== undefined && Number.isSafeInteger(requestedLimit) && requestedLimit > 0
       ? Math.min(requestedLimit, cfg.searchLimit)
       : cfg.searchLimit
@@ -279,8 +288,8 @@ export class StickerService {
 
   prepareSend (groupId: string, stickerId: number): StickerPrepareSendResult {
     const cfg = this.currentConfig()
-    if (!cfg.enabled || !this.#store.isGroupEnabled(groupId)) {
-      return Object.freeze({ ok: false as const, code: 'disabled' as const, message: '本群表情包功能已关闭。' })
+    if (!cfg.enabled || !this.#isGroupAllowedByWhitelist(groupId) || !this.#store.isGroupEnabled(groupId)) {
+      return Object.freeze({ ok: false as const, code: 'disabled' as const, message: '本群表情包功能已关闭或未在白名单内。' })
     }
     const quota = this.#store.checkSendQuota(
       groupId,
@@ -330,7 +339,7 @@ export class StickerService {
   }> {
     const actorId = normalizeId(event.user_id)
     const masters = this.#getMasterIds !== undefined ? await this.#getMasterIds() : []
-    const isMaster = actorId !== '' && masters.includes(actorId)
+    const isMaster = event.isMaster === true || (actorId !== '' && masters.includes(actorId))
     if (isMaster) return Object.freeze({ isMaster: true, isGroupAdmin: true, actorId })
     if (groupId === '' || actorId === '') {
       return Object.freeze({ isMaster: false, isGroupAdmin: false, actorId })
@@ -380,8 +389,9 @@ export class StickerService {
 
     if (action === '状态') {
       const stats = this.#store.getStats(groupId, this.#now())
+      const wlStatus = formatGroupWhitelistStatus(this.#config(), 'stickers', groupId)
       await input.replyText([
-        `群表情功能：全局${cfg.enabled ? '开启' : '关闭'}｜本群${stats.groupEnabled ? '开启' : '关闭'}｜范围：${cfg.poolScope === 'global' ? '全局共享（本群优先）' : '仅本群'}`,
+        `群表情功能：全局${cfg.enabled ? '开启' : '关闭'}｜本群${stats.groupEnabled ? '开启' : '关闭'}｜白名单：${wlStatus}｜范围：${cfg.poolScope === 'global' ? '全局共享（本群优先）' : '仅本群'}`,
         `表情库存：共 ${stats.totalCount}/${cfg.maxCount} 张（可用 ${stats.readyCount}｜待达标 ${stats.pendingCount}｜待打标 ${stats.queuedCount}｜已拦截 ${stats.blockedCount}｜失败 ${stats.tagFailedCount}）`,
         `本群关联：出现过 ${stats.groupSightingCount} 张｜本群屏蔽 ${stats.groupBlockedCount} 张`,
         `存储占用：${formatMiB(stats.totalBytes)} / ${cfg.maxDiskMiB} MiB（单张上限 ${cfg.maxFileSizeMiB} MiB）`,
@@ -475,7 +485,7 @@ export class StickerService {
       return true
     }
 
-    if (action === '立即打标') {
+    if (action === '立即打标' || action === '立刻打标') {
       if (!auth.isMaster) {
         await input.replyText('只有机器人主人可以手动触发批量打标。')
         return true

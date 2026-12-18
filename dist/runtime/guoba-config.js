@@ -229,6 +229,13 @@ export function normalizeGuobaConfigValue(key, value) {
             throw new TypeError('受控参与群列表配置无效。');
         return Object.freeze([...value]);
     }
+    if (key === 'aiHeavyFeatureWhitelistGroups' || key === 'cognitionWhitelistGroups' ||
+        key === 'stickerWhitelistGroups' || key === 'groupLearningWhitelistGroups') {
+        if (!Array.isArray(value) || value.length > 128 || value.some(group => typeof group !== 'string' || !/^[1-9]\d{0,19}$/.test(group)) ||
+            new Set(value).size !== value.length)
+            throw new TypeError('高消耗 AI 功能群白名单配置无效，请填入有效群号且勿重复。');
+        return Object.freeze([...value]);
+    }
     if (key === 'personalMemoryMode') {
         if (typeof value !== 'string' || !PERSONAL_MEMORY_MODES.has(value)) {
             throw new TypeError('长期记忆模式配置无效。');

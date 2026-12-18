@@ -21,6 +21,13 @@ import {
 } from '../../src/runtime/cognition/cognition-service.js'
 import { createSaveNoteTool } from '../../src/tools/NoteTool.js'
 import { createProductionPersonalMemoryRuntimeV1 } from '../../src/runtime/production-personal-memory-runtime.js'
+import {
+  formatGroupWhitelistStatus,
+  isGroupAllowedForAiFeature,
+  resolveEffectiveFeatureWhitelist
+} from '../../src/runtime/ai-feature-whitelist.js'
+import { StickerStore } from '../../src/runtime/stickers/sticker-store.js'
+import { StickerService } from '../../src/runtime/stickers/sticker-service.js'
 
 function makeFacts (groupId = '90001', userId = '70001'): ToolRuntimeFacts {
   return {
@@ -611,6 +618,131 @@ test('group profile sanitizer keeps benign topic words like QQ号/治疗/余额 
     assert.match(summaryText, /旧名片阿强（你）：负责维护群机器人/)
   } finally {
     service.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('manual #群记忆 立即归纳 is strictly master-only and AI-heavy group whitelists support combined + per-feature override', async () => {
+  // 1. Whitelist resolution semantics: empty = all, shared = combined, feature = override
+  assert.equal(resolveEffectiveFeatureWhitelist({}, 'cognition').mode, 'all')
+  assert.equal(isGroupAllowedForAiFeature({}, 'cognition', '95001'), true)
+
+  const sharedCfg = { aiHeavyFeatureWhitelistGroups: ['95001', '95002'] }
+  assert.equal(resolveEffectiveFeatureWhitelist(sharedCfg, 'cognition').mode, 'shared')
+  assert.equal(isGroupAllowedForAiFeature(sharedCfg, 'cognition', '95001'), true)
+  assert.equal(isGroupAllowedForAiFeature(sharedCfg, 'cognition', '95999'), false)
+  assert.equal(isGroupAllowedForAiFeature(sharedCfg, 'stickers', '95002'), true)
+  assert.equal(isGroupAllowedForAiFeature(sharedCfg, 'stickers', '95999'), false)
+  assert.equal(isGroupAllowedForAiFeature(sharedCfg, 'groupLearning', '95001'), true)
+  assert.equal(isGroupAllowedForAiFeature(sharedCfg, 'groupLearning', '95999'), false)
+  assert.equal(formatGroupWhitelistStatus(sharedCfg, 'cognition', '95001'), '通用白名单内')
+  assert.equal(formatGroupWhitelistStatus(sharedCfg, 'cognition', '95999'), '未在通用白名单内')
+
+  const overrideCfg = {
+    aiHeavyFeatureWhitelistGroups: ['95001'],
+    stickerWhitelistGroups: ['95003']
+  }
+  assert.equal(isGroupAllowedForAiFeature(overrideCfg, 'cognition', '95001'), true)
+  assert.equal(isGroupAllowedForAiFeature(overrideCfg, 'cognition', '95003'), false)
+  assert.equal(isGroupAllowedForAiFeature(overrideCfg, 'stickers', '95001'), false)
+  assert.equal(isGroupAllowedForAiFeature(overrideCfg, 'stickers', '95003'), true)
+  assert.equal(formatGroupWhitelistStatus(overrideCfg, 'stickers', '95003'), '独立白名单内')
+
+  // 2. Runtime master-only & whitelist enforcement on #群记忆 立即归纳
+  const dir = mkdtempSync(path.join(tmpdir(), 'groupmate-cognition-wl-'))
+  const runtime = await createProductionPersonalMemoryRuntimeV1({
+    botInstanceId: 'test-bot',
+    storageDirectory: dir,
+    deploymentMode: () => 'automatic',
+    recallMaxItems: () => 5,
+    recallMaxTokens: () => 1200,
+    recallTimeoutMs: () => 200,
+    cognitionConfig: () => ({
+      cognitionDigestEnabled: true,
+      aiHeavyFeatureWhitelistGroups: ['95001']
+    }),
+    getMasterIds: async () => ['70001'],
+    candidateModel: {
+      model: () => 'test-model',
+      adapter: {
+        async complete (): Promise<ModelTurn> {
+          return {
+            text: JSON.stringify({
+              groupProfile: { summary: '白名单群概况', culture: '正常', topics: '测试' },
+              memberProfiles: []
+            }),
+            toolCalls: [],
+            finishReason: 'stop',
+            usage: { inputTokens: 30, outputTokens: 20, totalTokens: 50 }
+          }
+        }
+      }
+    }
+  })
+
+  const stickerStore = new StickerStore(path.join(dir, 'stickers.sqlite'), path.join(dir, 'blobs'))
+  const stickerService = new StickerService({
+    store: stickerStore,
+    config: () => ({
+      stickerLearningEnabled: true,
+      aiHeavyFeatureWhitelistGroups: ['95001'],
+      stickerWhitelistGroups: ['95003']
+    }),
+    enableFlushTimer: false
+  })
+
+  try {
+    // Non-master group owner must be rejected on manual #群记忆 立即归纳
+    const nonMasterReplies: string[] = []
+    await runtime.commands.handle({
+      text: '#群记忆 立即归纳',
+      event: {
+        isGroup: true,
+        group_id: '95001',
+        user_id: '70099',
+        self_id: '10000',
+        bot: {
+          pickGroup: () => ({
+            pickMember: () => ({ getInfo: async () => ({ role: 'owner' }) })
+          })
+        }
+      },
+      replyText: async text => { nonMasterReplies.push(text) },
+      sendPrivateFile: async () => undefined
+    })
+    assert.match(nonMasterReplies[0]!, /仅机器人主人可手动触发/)
+
+    // Master running manual digest in a non-whitelisted group is clearly told it's outside whitelist
+    const blockedGroupReplies: string[] = []
+    await runtime.commands.handle({
+      text: '#群记忆 立即归纳',
+      event: {
+        isGroup: true,
+        group_id: '95999',
+        user_id: '70001',
+        self_id: '10000'
+      },
+      replyText: async text => { blockedGroupReplies.push(text) },
+      sendPrivateFile: async () => undefined
+    })
+    assert.match(blockedGroupReplies[0]!, /未在群认知白名单内/)
+
+    // Non-whitelisted group messages are not buffered by cognition
+    runtime.cognition!.observeGroupEvent({
+      group_id: '95999', user_id: '70001', self_id: '10000',
+      sender: { nickname: '测试' }, raw_message: '非白名单群不应进入缓冲'
+    })
+    assert.equal(runtime.cognition!.store.countNewBuffered('95999'), 0)
+
+    // Sticker service respects per-feature stickerWhitelistGroups override
+    assert.equal(stickerService.isAvailableForGroup('95003'), true)
+    assert.equal(stickerService.isAvailableForGroup('95001'), false)
+    const blockedSend = stickerService.prepareSend('95001', 1)
+    assert.equal(blockedSend.ok, false)
+    if (!blockedSend.ok) assert.equal(blockedSend.code, 'disabled')
+  } finally {
+    stickerService.close()
+    await runtime.close()
     rmSync(dir, { recursive: true, force: true })
   }
 })

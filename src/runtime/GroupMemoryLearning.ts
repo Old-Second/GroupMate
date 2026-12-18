@@ -83,6 +83,8 @@ interface GroupMemoryLearningOptionsV1 {
   readonly policy: GroupMemoryPolicyStoreV1
   readonly lifecycle: MemoryLifecyclePortV1
   readonly model: MemoryCandidateModelV1
+  /** Optional group allowlist gate (shared or per-feature). */
+  readonly isGroupAllowed?: (groupId: string) => boolean
   /** Owner switch and deployment mode; read on every message and again before every write. */
   readonly enabled: () => boolean
   readonly bot: (accountId: string) => unknown
@@ -195,6 +197,11 @@ export function createGroupMemoryLearningV1 (options: GroupMemoryLearningOptions
     try { return options.policy.read({ botInstanceId: options.botInstanceId, accountId, groupId }) } catch { return null }
   }
   const policyOpen = (accountId: string, groupId: string, culture: boolean): boolean => {
+    if (options.isGroupAllowed !== undefined) {
+      let allowed = false
+      try { allowed = options.isGroupAllowed(groupId) } catch { /* unavailable whitelist fails closed */ }
+      if (!allowed) return false
+    }
     const policy = readPolicy(accountId, groupId)
     return policy !== null && policy.group_memory.enabled && (!culture || policy.group_culture.enabled)
   }

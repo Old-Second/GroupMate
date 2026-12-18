@@ -169,7 +169,10 @@ const requiredGuobaFields = [
   'conversationPreferencesEnabled',
   'groupMemoryLearningEnabled',
   'groupMemoryAutoApprovalEnabled',
+  'aiHeavyFeatureWhitelistGroups',
+  'groupLearningWhitelistGroups',
   'cognitionDigestEnabled',
+  'cognitionWhitelistGroups',
   'cognitionDigestMaxMessages',
   'cognitionDigestNightlyHour',
   'cognitionDigestMinMessages',
@@ -177,6 +180,7 @@ const requiredGuobaFields = [
   'cognitionMemberProfileMaxChars',
   'cognitionMaxNotesPerScope',
   'stickerLearningEnabled',
+  'stickerWhitelistGroups',
   'stickerPoolScope',
   'stickerMaxFileSizeMiB',
   'stickerMaxCount',
@@ -326,13 +330,14 @@ const expectedGuobaGroups = [
       'personalMemoryRecallMaxItems', 'personalMemoryRecallMaxTokens',
       'personalMemoryRecallTimeoutMs', 'personalMemoryOperationsStatus',
       'personalMemoryMaintenanceAction', 'conversationPreferencesEnabled', 'groupMemoryLearningEnabled',
-      'groupMemoryAutoApprovalEnabled'
+      'groupMemoryAutoApprovalEnabled', 'aiHeavyFeatureWhitelistGroups', 'groupLearningWhitelistGroups'
     ]
   },
   {
     label: '群认知档案与笔记',
     fields: [
       'cognitionDigestEnabled',
+      'cognitionWhitelistGroups',
       'cognitionDigestMaxMessages',
       'cognitionDigestNightlyHour',
       'cognitionDigestMinMessages',
@@ -345,6 +350,7 @@ const expectedGuobaGroups = [
     label: '群表情包学习与发图',
     fields: [
       'stickerLearningEnabled',
+      'stickerWhitelistGroups',
       'stickerPoolScope',
       'stickerMaxFileSizeMiB',
       'stickerMaxCount',

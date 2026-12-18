@@ -32,6 +32,7 @@ import { openGroupMemoryPolicyStoreV1 } from './GroupMemoryPolicy.js';
 import { parseMemoryRetrievalResultV2 } from '../agent/memory/memory-retrieval.js';
 import { createProductionMemoryRetentionV1 } from './ProductionMemoryRetention.js';
 import { memoryNamespaceRefV1, parseMemoryNamespaceV1 } from '../agent/memory/memory-namespace.js';
+import { isGroupAllowedForAiFeature } from './ai-feature-whitelist.js';
 import { CognitionStore } from './cognition/cognition-store.js';
 import { CognitionService, fetchPaginatedGroupHistory } from './cognition/cognition-service.js';
 import { currentGroupMember } from './CurrentGroupMember.js';
@@ -610,6 +611,7 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
             : createGroupMemoryLearningV1({ botInstanceId: options.botInstanceId, database: canonical.database,
                 activity: memoryActivity.record,
                 policy: groupPolicy, lifecycle, model: options.candidateModel, bot: options.candidateBot, now: nowIso,
+                isGroupAllowed: groupId => isGroupAllowedForAiFeature(options.cognitionConfig?.(), 'groupLearning', groupId),
                 enabled: () => ['shadow', 'automatic'].includes(options.deploymentMode()) &&
                     (options.groupLearningEnabled?.() ?? true),
                 implicitApprovalEnabled: () => (options.groupLearningImplicitApproval?.() ?? true),
@@ -854,13 +856,12 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                         }
                         const masters = options.getMasterIds !== undefined ? await options.getMasterIds() : [];
                         const isMaster = ev.isMaster === true || (userId !== '' && masters.includes(userId));
-                        let isAdmin = isMaster;
-                        if (!isAdmin && ev.bot !== undefined) {
-                            const member = await currentGroupMember(ev.bot, groupId, userId, AbortSignal.timeout(5_000));
-                            isAdmin = member?.role === 'owner' || member?.role === 'admin';
+                        if (!isMaster) {
+                            await request.replyText('仅机器人主人可手动触发群认知归纳，日常将由系统自动归纳。');
+                            return true;
                         }
-                        if (!isAdmin) {
-                            await request.replyText('仅群主、群管理员或机器人主人可手动触发群认知归纳。');
+                        if (!cognition.isGroupAllowedByWhitelist(groupId)) {
+                            await request.replyText('本群未在群认知白名单内（可在锅巴面板配置「AI 高消耗功能通用白名单群」或「群认知档案白名单群」）。');
                             return true;
                         }
                         const cfg = cognition.currentConfig();
