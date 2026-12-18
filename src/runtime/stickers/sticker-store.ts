@@ -279,7 +279,7 @@ export class StickerStore {
           this.#db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
           this.#db.exec('COMMIT')
         } catch (err) {
-          try { this.#db.exec('ROLLBACK') } catch {}
+          try { this.#db.exec('ROLLBACK') } catch { /* ignore rollback error when transaction is already closed */ }
           throw err
         }
       } else if (appId !== STICKER_SQLITE_APPLICATION_ID || userVer !== SCHEMA_VERSION) {
@@ -392,7 +392,7 @@ export class StickerStore {
       this.#db.exec('COMMIT')
       return Object.freeze({ id, created, status, sightingCount, newlyQueued })
     } catch (err) {
-      try { this.#db.exec('ROLLBACK') } catch {}
+      try { this.#db.exec('ROLLBACK') } catch { /* ignore rollback error when transaction is already closed */ }
       throw err
     }
   }
@@ -465,7 +465,7 @@ export class StickerStore {
       this.#db.exec('COMMIT')
       return this.getById(stickerId)
     } catch (err) {
-      try { this.#db.exec('ROLLBACK') } catch {}
+      try { this.#db.exec('ROLLBACK') } catch { /* ignore rollback error when transaction is already closed */ }
       throw err
     }
   }
@@ -686,7 +686,7 @@ export class StickerStore {
       this.#db.prepare('DELETE FROM sticker_send_events WHERE sent_at_ms < ?').run(nowMs - 7 * 86_400_000)
       this.#db.exec('COMMIT')
     } catch (err) {
-      try { this.#db.exec('ROLLBACK') } catch {}
+      try { this.#db.exec('ROLLBACK') } catch { /* ignore rollback error when transaction is already closed */ }
       throw err
     }
   }
@@ -746,7 +746,7 @@ export class StickerStore {
         }
         this.#db.exec('COMMIT')
       } catch (err) {
-        try { this.#db.exec('ROLLBACK') } catch {}
+        try { this.#db.exec('ROLLBACK') } catch { /* ignore rollback error when transaction is already closed */ }
         throw err
       }
       for (const item of toRemove) {
@@ -778,7 +778,7 @@ export class StickerStore {
         clearedBlocks: Number(r2.changes)
       })
     } catch (err) {
-      try { this.#db.exec('ROLLBACK') } catch {}
+      try { this.#db.exec('ROLLBACK') } catch { /* ignore rollback error when transaction is already closed */ }
       throw err
     }
   }
@@ -794,7 +794,7 @@ export class StickerStore {
       this.#db.prepare('DELETE FROM stickers WHERE id = ?').run(stickerId)
       this.#db.exec('COMMIT')
     } catch (err) {
-      try { this.#db.exec('ROLLBACK') } catch {}
+      try { this.#db.exec('ROLLBACK') } catch { /* ignore rollback error when transaction is already closed */ }
       throw err
     }
     removeBlobIfExists(this.#blobDir, rec.sha256, rec.ext)
@@ -812,7 +812,7 @@ export class StickerStore {
       this.#db.exec('DELETE FROM stickers')
       this.#db.exec('COMMIT')
     } catch (err) {
-      try { this.#db.exec('ROLLBACK') } catch {}
+      try { this.#db.exec('ROLLBACK') } catch { /* ignore rollback error when transaction is already closed */ }
       throw err
     }
     for (const item of all) {
@@ -839,7 +839,7 @@ export class StickerStore {
       this.#db.exec('COMMIT')
       return this.getById(stickerId)
     } catch (err) {
-      try { this.#db.exec('ROLLBACK') } catch {}
+      try { this.#db.exec('ROLLBACK') } catch { /* ignore rollback error when transaction is already closed */ }
       throw err
     }
   }

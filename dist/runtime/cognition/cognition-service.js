@@ -30,7 +30,9 @@ function normalizeId(value) {
 }
 function extractPlainMessageText(event) {
     if (typeof event.raw_message === 'string' && event.raw_message.trim() !== '') {
-        return event.raw_message.replace(/\[CQ:[^\]]+\]/g, ' ').replace(/\s+/gu, ' ').trim();
+        const stripped = event.raw_message.replace(/\[CQ:[^\]]+\]/g, ' ').replace(/\s+/gu, ' ').trim();
+        if (stripped !== '')
+            return stripped;
     }
     if (Array.isArray(event.message)) {
         const parts = [];
@@ -41,7 +43,9 @@ function extractPlainMessageText(event) {
                     parts.push(text.trim());
             }
         }
-        return parts.join(' ').replace(/\s+/gu, ' ').trim();
+        const joined = parts.join(' ').replace(/\s+/gu, ' ').trim();
+        if (joined !== '')
+            return joined;
     }
     if (typeof event.msg === 'string')
         return event.msg.replace(/\s+/gu, ' ').trim();

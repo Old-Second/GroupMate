@@ -20,6 +20,7 @@ import {
   fetchPaginatedGroupHistory
 } from '../../src/runtime/cognition/cognition-service.js'
 import { createSaveNoteTool } from '../../src/tools/NoteTool.js'
+import { createProductionPersonalMemoryRuntimeV1 } from '../../src/runtime/production-personal-memory-runtime.js'
 
 function makeFacts (groupId = '90001', userId = '70001'): ToolRuntimeFacts {
   return {
@@ -378,4 +379,88 @@ test('fetchPaginatedGroupHistory walks backwards across capped pages, deduplicat
   assert.ok(calls.length >= 3)
   assert.equal((fetched[0] as Record<string, unknown>).message_seq, 1001 + 120 - 55)
   assert.equal((fetched.at(-1) as Record<string, unknown>).message_seq, 1001 + 119)
+})
+
+test('manual #群记忆 立即归纳 / 立刻归纳 starts history pull from cursor 0 (never ev.message_id hash)', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'groupmate-cognition-cmd-'))
+  const seenCursors: Array<string | number> = []
+  const replies: string[] = []
+  const runtime = await createProductionPersonalMemoryRuntimeV1({
+    botInstanceId: 'test-bot',
+    storageDirectory: dir,
+    deploymentMode: () => 'automatic',
+    recallMaxItems: () => 5,
+    recallMaxTokens: () => 1200,
+    recallTimeoutMs: () => 200,
+    cognitionConfig: () => ({ cognitionEnabled: true, cognitionMaxMessages: 30 }),
+    getMasterIds: async () => ['70001'],
+    candidateModel: {
+      model: () => 'test-model',
+      adapter: {
+        async complete (): Promise<ModelTurn> {
+          return {
+            text: JSON.stringify({
+              groupProfile: { summary: '日常交流群', culture: '喜欢发猫猫图', topics: '硬件与游戏' },
+              memberProfiles: [{ alias: 'u1', summary: '群主，活跃组织者' }]
+            }),
+            toolCalls: [],
+            finishReason: 'stop',
+            usage: { inputTokens: 80, outputTokens: 40, totalTokens: 120 }
+          }
+        }
+      }
+    }
+  })
+
+  try {
+    const handled = await runtime.commands.handle({
+      text: '#群记忆 立刻归纳 20',
+      event: {
+        isGroup: true,
+        group_id: '93001',
+        user_id: '70001',
+        self_id: '10000',
+        message_id: 1724961341, // 32-bit OneBot short hash — must NOT be passed as message_seq
+        group: {
+          async getChatHistory (cursor: string | number, count: number) {
+            seenCursors.push(cursor)
+            // Simulate LLBot GetGroupMsgHistory: only cursor 0 or real seq <= 500 returns messages
+            if (typeof cursor === 'number' && cursor > 500) return []
+            return [
+              {
+                message_id: 1724961300,
+                message_seq: 500,
+                time: 1766060000,
+                user_id: 70001,
+                sender: { user_id: 70001, nickname: '测试群友' },
+                raw_message: '[CQ:at,qq=10000]',
+                message: [{ type: 'at', qq: '10000' }, { type: 'text', text: '晚上开黑打游戏吗' }]
+              },
+              {
+                message_id: 1724961299,
+                message_seq: 499,
+                time: 1766059990,
+                user_id: 70002,
+                sender: { user_id: 70002, nickname: '小李' },
+                raw_message: '好啊我八点上线',
+                message: [{ type: 'text', text: '好啊我八点上线' }]
+              }
+            ].slice(0, count)
+          }
+        }
+      },
+      replyText: async text => { replies.push(text) },
+      sendPrivateFile: async () => undefined
+    })
+
+    assert.equal(handled, true)
+    assert.equal(seenCursors[0], 0, 'first getChatHistory cursor must be 0, never ev.message_id')
+    assert.ok(!seenCursors.includes(1724961341), 'ev.message_id must never be passed as message_seq')
+    assert.equal(replies.length, 1)
+    assert.match(replies[0]!, /已完成本群认知归纳（翻页拉取最近 2 条有效群聊记录）/)
+    assert.match(replies[0]!, /日常交流群/)
+  } finally {
+    await runtime.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

@@ -598,7 +598,7 @@ export function createGroupMemoryLearningV1 (options: GroupMemoryLearningOptions
         }
       } catch {
         note('indexFailed')
-        try { options.onDerivedIndexFailure?.('group_candidate.silent_approval') } catch {}
+        try { options.onDerivedIndexFailure?.('group_candidate.silent_approval') } catch { /* ignore diagnostic callback error */ }
       }
     }
     report({ stage: 'approval', outcome: approved === 0 ? 'skipped' : 'accepted', candidates: approved })

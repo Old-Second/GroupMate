@@ -757,7 +757,7 @@ try {
 } catch {
   const failedStickers = stickerService
   stickerService = null
-  try { failedStickers?.close() } catch {}
+  try { failedStickers?.close() } catch { /* ignore cleanup error after sticker init failure */ }
   runtimeLogger.error(Object.freeze({
     event: 'groupmate.stickers.initialization_failure',
     code: 'construction_failed'

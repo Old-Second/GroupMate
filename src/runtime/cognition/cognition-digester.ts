@@ -68,7 +68,9 @@ function parseJsonObject (raw: string): Record<string, unknown> | null {
         if (sliced !== null && typeof sliced === 'object' && !Array.isArray(sliced)) {
           return sliced as Record<string, unknown>
         }
-      } catch {}
+      } catch {
+        // Ignore malformed fallback slice; caller treats null as parse failure.
+      }
     }
   }
   return null
@@ -186,7 +188,7 @@ export async function runCognitionDigest (input: Readonly<{
   const forwardAbort = (): void => controller.abort(input.signal?.reason)
   if (input.signal?.aborted === true) forwardAbort()
   else input.signal?.addEventListener('abort', forwardAbort, { once: true })
-  const timeoutMs = input.port.timeoutMs ?? 60_000
+  const timeoutMs = input.port.timeoutMs ?? 90_000
   const timer = setTimeout(() => controller.abort('cognition_digest_timeout'), timeoutMs)
   if (typeof timer.unref === 'function') timer.unref()
 

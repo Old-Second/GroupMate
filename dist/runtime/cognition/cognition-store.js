@@ -83,7 +83,7 @@ export class CognitionStore {
             try {
                 chmodSync(dbPath, 0o600);
             }
-            catch { }
+            catch { /* ignore chmod failure on unsupported filesystems */ }
         }
     }
     close() {
@@ -93,7 +93,7 @@ export class CognitionStore {
         try {
             this.#db.close();
         }
-        catch { }
+        catch { /* ignore database close failure during shutdown */ }
     }
     appendMessage(input) {
         if (this.#closed)

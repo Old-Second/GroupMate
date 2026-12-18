@@ -190,7 +190,7 @@ export class StickerStore {
                     try {
                         this.#db.exec('ROLLBACK');
                     }
-                    catch { }
+                    catch { /* ignore rollback error when transaction is already closed */ }
                     throw err;
                 }
             }
@@ -284,7 +284,7 @@ export class StickerStore {
             try {
                 this.#db.exec('ROLLBACK');
             }
-            catch { }
+            catch { /* ignore rollback error when transaction is already closed */ }
             throw err;
         }
     }
@@ -341,7 +341,7 @@ export class StickerStore {
             try {
                 this.#db.exec('ROLLBACK');
             }
-            catch { }
+            catch { /* ignore rollback error when transaction is already closed */ }
             throw err;
         }
     }
@@ -512,7 +512,7 @@ export class StickerStore {
             try {
                 this.#db.exec('ROLLBACK');
             }
-            catch { }
+            catch { /* ignore rollback error when transaction is already closed */ }
             throw err;
         }
     }
@@ -569,7 +569,7 @@ export class StickerStore {
                 try {
                     this.#db.exec('ROLLBACK');
                 }
-                catch { }
+                catch { /* ignore rollback error when transaction is already closed */ }
                 throw err;
             }
             for (const item of toRemove) {
@@ -601,7 +601,7 @@ export class StickerStore {
             try {
                 this.#db.exec('ROLLBACK');
             }
-            catch { }
+            catch { /* ignore rollback error when transaction is already closed */ }
             throw err;
         }
     }
@@ -621,7 +621,7 @@ export class StickerStore {
             try {
                 this.#db.exec('ROLLBACK');
             }
-            catch { }
+            catch { /* ignore rollback error when transaction is already closed */ }
             throw err;
         }
         removeBlobIfExists(this.#blobDir, rec.sha256, rec.ext);
@@ -642,7 +642,7 @@ export class StickerStore {
             try {
                 this.#db.exec('ROLLBACK');
             }
-            catch { }
+            catch { /* ignore rollback error when transaction is already closed */ }
             throw err;
         }
         for (const item of all) {
@@ -669,7 +669,7 @@ export class StickerStore {
             try {
                 this.#db.exec('ROLLBACK');
             }
-            catch { }
+            catch { /* ignore rollback error when transaction is already closed */ }
             throw err;
         }
     }

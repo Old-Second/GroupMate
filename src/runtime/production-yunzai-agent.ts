@@ -1197,7 +1197,9 @@ export function createProductionYunzaiAgent (
           } catch {}
           try {
             options.bridge.stickerService?.close()
-          } catch {}
+          } catch {
+            // Shutdown cleanup must not block exit.
+          }
         }
       })().finally(() => {
         lifecycle.unbindShutdown?.()

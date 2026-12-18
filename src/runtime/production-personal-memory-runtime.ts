@@ -961,7 +961,7 @@ export async function createProductionPersonalMemoryRuntimeV1 (
             await request.replyText(cognition.formatGroupProfileSummary(groupId))
             return true
           }
-          const manualDigestMatch = cognition !== undefined ? /^#群(?:记忆|文化)\s+立即归纳(?:\s+(\d+))?$/u.exec(raw) : null
+          const manualDigestMatch = cognition !== undefined ? /^#群(?:记忆|文化)\s+(?:立即|立刻)归纳(?:\s+(\d+))?$/u.exec(raw) : null
           if (cognition !== undefined && manualDigestMatch !== null) {
             if (groupId === '') {
               await request.replyText('请在群聊中使用该命令。')
@@ -982,32 +982,58 @@ export async function createProductionPersonalMemoryRuntimeV1 (
             const requestedCount = manualDigestMatch[1] !== undefined
               ? Math.max(1, Math.min(cfg.maxMessages, Number(manualDigestMatch[1])))
               : null
+            const bufferedBefore = cognition.store.countNewBuffered(groupId)
+            let historyFetched = 0
             let bootstrapped = 0
-            const shouldPullHistory = requestedCount !== null || cognition.store.countNewBuffered(groupId) === 0
+            const shouldPullHistory = requestedCount !== null || bufferedBefore === 0
             if (shouldPullHistory && typeof ev.group?.getChatHistory === 'function') {
               try {
-                const cursorCandidate = ev.seq ?? ev.message_id
-                const cursor = typeof cursorCandidate === 'number' && Number.isSafeInteger(cursorCandidate) && cursorCandidate >= 0
-                  ? cursorCandidate
-                  : (typeof cursorCandidate === 'string' && cursorCandidate.trim() !== '' && !/^-\d+$/.test(cursorCandidate.trim())
-                      ? cursorCandidate.trim()
-                      : 0)
                 const targetCount = requestedCount ?? cfg.maxMessages
-                const history = await fetchPaginatedGroupHistory({
+                // OneBot v11 (LLBot / NapCat / go-cqhttp) treats message_seq = 0 as "start from latest".
+                // Never pass ev.message_id (32-bit hash) as message_seq, which causes empty history.
+                let history = await fetchPaginatedGroupHistory({
                   getChatHistory: async (c, n) => await ev.group.getChatHistory(c, n),
-                  initialCursor: cursor,
+                  initialCursor: 0,
                   targetCount
                 })
+                if (history.length === 0) {
+                  const explicitSeq = Number(ev.message_seq ?? ev.seq)
+                  const msgIdNum = Number(ev.message_id)
+                  if (Number.isSafeInteger(explicitSeq) && explicitSeq > 0 && explicitSeq !== msgIdNum) {
+                    history = await fetchPaginatedGroupHistory({
+                      getChatHistory: async (c, n) => await ev.group.getChatHistory(c, n),
+                      initialCursor: explicitSeq,
+                      targetCount
+                    })
+                  }
+                }
+                historyFetched = history.length
                 if (history.length > 0) {
                   bootstrapped = cognition.seedHistoryMessages(groupId, accountId, history)
                 }
-              } catch {}
+              } catch {
+                // History bootstrap is best-effort; fall through to digest any buffered messages or report failure.
+              }
             }
             const ok = await cognition.digestGroup(groupId, accountId)
-            const sourceNote = bootstrapped > 0 ? `（翻页拉取最近 ${bootstrapped} 条有效群聊记录）` : ''
-            await request.replyText(ok
-              ? `已完成本群认知归纳${sourceNote}。\n${cognition.formatGroupProfileSummary(groupId)}`
-              : '当前缓冲消息及近期历史均为空，或归纳未成功，请稍后再试。')
+            options.cognitionDiagnostic?.(Object.freeze({
+              action: 'manual_digest',
+              requestedCount,
+              bufferedBefore,
+              historyFetched,
+              bootstrapped,
+              ok
+            }))
+            if (ok) {
+              const sourceNote = bootstrapped > 0 ? `（翻页拉取最近 ${bootstrapped} 条有效群聊记录）` : ''
+              await request.replyText(`已完成本群认知归纳${sourceNote}。\n${cognition.formatGroupProfileSummary(groupId)}`)
+            } else if (bufferedBefore === 0 && historyFetched === 0) {
+              await request.replyText('当前缓冲消息为空，且未能从协议端拉取到近期群聊记录，请确认适配器支持群历史查询或稍后再试。')
+            } else if (bufferedBefore === 0 && bootstrapped === 0) {
+              await request.replyText(`已拉取 ${historyFetched} 条历史记录，但均不含可归纳的有效群聊文本（如纯图片、指令或机器人发言）。`)
+            } else {
+              await request.replyText('已获取群聊消息，但认知归纳模型调用失败或超时，请稍后再试。')
+            }
             return true
           }
           const groupDelNoteMatch = cognition !== undefined ? /^#群(?:记忆|文化)\s+删笔记\s+#?(\d+)$/u.exec(raw) : null
@@ -1101,7 +1127,7 @@ export async function createProductionPersonalMemoryRuntimeV1 (
     try { await retention?.close() } catch {}
     try { await groupLearning?.close() } catch { /* construction already failed; report the original error */ }
     try { await shadow?.close() } catch {}
-    try { cognition?.close() } catch {}
+    try { cognition?.close() } catch { /* construction already failed; report the original error */ }
     try { groupPolicy?.close() } catch {}
     try { lexical?.close() } catch {}
     try { canonical?.close() } catch {}

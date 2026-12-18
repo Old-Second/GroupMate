@@ -137,14 +137,14 @@ export class CognitionStore {
       this.#db.exec('ALTER TABLE cognition_digest_state ADD COLUMN last_digested_message_id INTEGER NOT NULL DEFAULT 0')
     }
     if (existsSync(dbPath)) {
-      try { chmodSync(dbPath, 0o600) } catch {}
+      try { chmodSync(dbPath, 0o600) } catch { /* ignore chmod failure on unsupported filesystems */ }
     }
   }
 
   close (): void {
     if (this.#closed) return
     this.#closed = true
-    try { this.#db.close() } catch {}
+    try { this.#db.close() } catch { /* ignore database close failure during shutdown */ }
   }
 
   appendMessage (input: Readonly<{

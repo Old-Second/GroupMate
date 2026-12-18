@@ -195,7 +195,7 @@ export async function downloadStickerBlob(input) {
             try {
                 ws.destroy();
             }
-            catch { }
+            catch { /* ignore stream destroy failure on abort */ }
         }
         safeUnlink(tmpPath);
         return Object.freeze({ ok: false, reason: 'network_error' });

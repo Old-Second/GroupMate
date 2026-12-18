@@ -40,7 +40,9 @@ function parseJsonObject(raw) {
                     return sliced;
                 }
             }
-            catch { }
+            catch {
+                // Ignore malformed fallback slice; caller treats null as parse failure.
+            }
         }
     }
     return null;
@@ -141,7 +143,7 @@ export async function runCognitionDigest(input) {
         forwardAbort();
     else
         input.signal?.addEventListener('abort', forwardAbort, { once: true });
-    const timeoutMs = input.port.timeoutMs ?? 60_000;
+    const timeoutMs = input.port.timeoutMs ?? 90_000;
     const timer = setTimeout(() => controller.abort('cognition_digest_timeout'), timeoutMs);
     if (typeof timer.unref === 'function')
         timer.unref();

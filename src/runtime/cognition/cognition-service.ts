@@ -67,7 +67,8 @@ function normalizeId (value: unknown): string {
 
 function extractPlainMessageText (event: Record<string, unknown>): string {
   if (typeof event.raw_message === 'string' && event.raw_message.trim() !== '') {
-    return event.raw_message.replace(/\[CQ:[^\]]+\]/g, ' ').replace(/\s+/gu, ' ').trim()
+    const stripped = event.raw_message.replace(/\[CQ:[^\]]+\]/g, ' ').replace(/\s+/gu, ' ').trim()
+    if (stripped !== '') return stripped
   }
   if (Array.isArray(event.message)) {
     const parts: string[] = []
@@ -77,7 +78,8 @@ function extractPlainMessageText (event: Record<string, unknown>): string {
         if (typeof text === 'string' && text.trim() !== '') parts.push(text.trim())
       }
     }
-    return parts.join(' ').replace(/\s+/gu, ' ').trim()
+    const joined = parts.join(' ').replace(/\s+/gu, ' ').trim()
+    if (joined !== '') return joined
   }
   if (typeof event.msg === 'string') return event.msg.replace(/\s+/gu, ' ').trim()
   return ''
