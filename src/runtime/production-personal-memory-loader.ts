@@ -6,6 +6,7 @@ import type { MemoryCandidateModelV1 } from '../agent/memory/OpenAiMemoryCandida
 import type { PostReplyMemoryCandidatePortV1, ShadowMemoryAdmissionDiagnosticV1 } from './ProductionShadowMemory.js'
 import type { GroupMemoryObservationPortV1 } from './group-memory-observation.js'
 import type { GroupMemoryLearningDiagnosticV1 } from './GroupMemoryLearning.js'
+import type { CognitionService } from './cognition/cognition-service.js'
 
 export type ProductionPersonalMemoryModeV1 = 'off' | 'explicit' | 'shadow' | 'automatic'
 
@@ -29,6 +30,7 @@ export interface ProductionPersonalMemoryRuntimeV1 {
   /** Present only when group learning is composed; it never replies or blocks the host. */
   readonly groupObservation?: GroupMemoryObservationPortV1
   readonly waitForGroupLearningIdle?: () => Promise<void>
+  readonly cognition?: CognitionService
   readonly close: () => Promise<void>
 }
 
@@ -52,7 +54,11 @@ export interface ProductionPersonalMemoryRuntimeOptionsV1 {
    * candidate keeps requiring an administrator's explicit approval.
    */
   readonly groupLearningImplicitApproval?: () => boolean
+  readonly groupLearningSilentApproval?: () => boolean
   readonly groupLearningDiagnostic?: (diagnostic: GroupMemoryLearningDiagnosticV1) => void
+  readonly cognitionConfig?: () => Readonly<Record<string, unknown>>
+  readonly cognitionDiagnostic?: (diagnostic: Readonly<Record<string, unknown>>) => void
+  readonly getMasterIds?: () => Promise<readonly string[]>
 }
 
 export interface ProductionPersonalMemoryRuntimeModuleV1 {
@@ -121,6 +127,12 @@ export async function initializeProductionPersonalMemoryRuntimeV1 (
     ...(options.groupLearningImplicitApproval === undefined
       ? {}
       : { groupLearningImplicitApproval: options.groupLearningImplicitApproval }),
-    ...(options.groupLearningDiagnostic === undefined ? {} : { groupLearningDiagnostic: options.groupLearningDiagnostic })
+    ...(options.groupLearningSilentApproval === undefined
+      ? {}
+      : { groupLearningSilentApproval: options.groupLearningSilentApproval }),
+    ...(options.groupLearningDiagnostic === undefined ? {} : { groupLearningDiagnostic: options.groupLearningDiagnostic }),
+    ...(options.cognitionConfig === undefined ? {} : { cognitionConfig: options.cognitionConfig }),
+    ...(options.cognitionDiagnostic === undefined ? {} : { cognitionDiagnostic: options.cognitionDiagnostic }),
+    ...(options.getMasterIds === undefined ? {} : { getMasterIds: options.getMasterIds })
   }))
 }

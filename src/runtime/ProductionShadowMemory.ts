@@ -268,7 +268,7 @@ export function createProductionShadowMemoryV1 (options: ShadowOptions) {
       Buffer.byteLength(prompt, 'utf8') > 1_024 || [...prompt].length > 500 ||
       memoryCredentialRejectionReasonV1(prompt) !== null) { report('evidence', 'rejected'); return }
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 1_000)
+    const timeout = setTimeout(() => controller.abort(), 5_000)
     let stage: ShadowMemoryAdmissionDiagnosticV1['stage'] = 'participant'
     try {
       const instant = options.now()

@@ -30,6 +30,7 @@ import { createDateTimeTool } from '../../tools/DateTimeTool.js';
 import { createUnitConvertTool } from '../../tools/UnitConvertTool.js';
 import { createGroupPollTool, createScheduledTaskTool } from '../../tools/GroupActivityTool.js';
 import { createSearchStickersTool, createSendStickerTool } from '../../tools/StickerTool.js';
+import { createSaveNoteTool } from '../../tools/NoteTool.js';
 export function createToolRuntimeRegistry(...definitionGroups) {
     const definitions = Object.freeze(definitionGroups.flatMap(group => [...group]));
     return Object.freeze({ definitions, registry: new ToolRegistry(definitions) });
@@ -64,6 +65,11 @@ export function createStickerDefinitions(services, stickerService) {
     return Object.freeze([
         createSearchStickersTool(stickerService),
         createSendStickerTool(services, stickerService)
+    ]);
+}
+export function createNoteDefinitions(cognitionService) {
+    return Object.freeze([
+        createSaveNoteTool(cognitionService)
     ]);
 }
 export function createQueryToolRuntime(options) {

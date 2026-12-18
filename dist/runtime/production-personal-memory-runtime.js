@@ -1,7 +1,7 @@
 import { MemoryActivity, noteMemoryActivity, recallOutcome } from './observability/memory-activity.js';
 import { canonicalMemoryAuthorityStamp, validateCanonicalMemoryDependencies } from './CanonicalMemoryBoundary.js';
 import { parseContextDependencyProof } from '../agent/context/ContextDependency.js';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, statSync } from 'node:fs';
 import { open, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
@@ -31,6 +31,10 @@ import { sendYunzaiGroupMessage } from './yunzai-bot-registry.js';
 import { openGroupMemoryPolicyStoreV1 } from './GroupMemoryPolicy.js';
 import { parseMemoryRetrievalResultV2 } from '../agent/memory/memory-retrieval.js';
 import { createProductionMemoryRetentionV1 } from './ProductionMemoryRetention.js';
+import { memoryNamespaceRefV1, parseMemoryNamespaceV1 } from '../agent/memory/memory-namespace.js';
+import { CognitionStore } from './cognition/cognition-store.js';
+import { CognitionService } from './cognition/cognition-service.js';
+import { currentGroupMember } from './CurrentGroupMember.js';
 const CANONICAL_FILE = 'personal-memory.sqlite';
 const LEXICAL_FILE = 'personal-memory-lexical.sqlite';
 const GROUP_POLICY_FILE = 'group-memory-policy.sqlite';
@@ -446,6 +450,7 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
     let retention;
     let groupPolicy = null;
     let groupLearning;
+    let cognition;
     try {
         canonical = openSqliteMemoryDatabaseV3({
             location: canonicalLocation,
@@ -608,10 +613,59 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                 enabled: () => ['shadow', 'automatic'].includes(options.deploymentMode()) &&
                     (options.groupLearningEnabled?.() ?? true),
                 implicitApprovalEnabled: () => (options.groupLearningImplicitApproval?.() ?? true),
+                silentAutoApproval: () => (options.groupLearningSilentApproval?.() ?? false),
                 rebuildLexical: async () => await projector.rebuild(),
                 ...(options.derivedIndexFailure === undefined ? {} : { onDerivedIndexFailure: options.derivedIndexFailure }),
                 notify: async (bot, groupId, text) => await sendYunzaiGroupMessage(bot, groupId, text),
                 ...(options.groupLearningDiagnostic === undefined ? {} : { onDiagnostic: options.groupLearningDiagnostic }) });
+        const isGroupMemoryEnabled = (accountId, groupId) => {
+            if (groupId === '')
+                return false;
+            if (accountId === '')
+                return true;
+            try {
+                return groupPolicy.read({ botInstanceId: options.botInstanceId, accountId, groupId }).group_memory.enabled === true;
+            }
+            catch {
+                return false;
+            }
+        };
+        const isUserOptedOut = (accountId, userId) => {
+            if (accountId === '' || userId === '')
+                return false;
+            try {
+                const ns = parseMemoryNamespaceV1({
+                    schemaVersion: 1,
+                    botInstanceId: options.botInstanceId,
+                    adapter: 'qq',
+                    accountId,
+                    scope: { kind: 'personal', subjectUserId: userId }
+                });
+                const nsRef = memoryNamespaceRefV1(ns);
+                const row = boundaryDatabase.prepare('SELECT state FROM personal_memory_policies WHERE namespace_ref = ? ORDER BY namespace_generation DESC LIMIT 1').get(nsRef);
+                return row?.state === 'opted_out';
+            }
+            catch {
+                return false;
+            }
+        };
+        const cognitionStore = new CognitionStore(path.join(options.storageDirectory, 'cognition.sqlite'));
+        cognition = new CognitionService({
+            store: cognitionStore,
+            config: options.cognitionConfig ?? (() => ({})),
+            ...(options.candidateModel === undefined
+                ? {}
+                : {
+                    digestModel: Object.freeze({
+                        adapter: options.candidateModel.adapter,
+                        model: options.candidateModel.model
+                    })
+                }),
+            isGroupMemoryEnabled,
+            isUserOptedOut,
+            enableNightlyTimer: options.cognitionConfig !== undefined,
+            ...(options.cognitionDiagnostic === undefined ? {} : { onDiagnostic: options.cognitionDiagnostic })
+        });
         let closed = false;
         retention.start();
         return Object.freeze({
@@ -625,11 +679,14 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                         const typed = input;
                         const personalRefs = [];
                         const groupRefs = [];
+                        const cognitionRefs = [];
                         const targets = new Set();
                         for (const ref of refs) {
                             const row = boundaryDatabase.prepare('SELECT namespace_wire FROM namespaces WHERE namespace_ref = ?').get(ref.namespaceRef);
-                            if (typeof row?.namespace_wire !== 'string')
-                                return null;
+                            if (typeof row?.namespace_wire !== 'string') {
+                                cognitionRefs.push(ref);
+                                continue;
+                            }
                             const namespace = JSON.parse(row.namespace_wire);
                             if (namespace.scope.kind === 'personal') {
                                 personalRefs.push(ref);
@@ -642,6 +699,9 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                         }
                         if (targets.size > 4)
                             return null;
+                        if (cognitionRefs.length > 0 && (cognition === undefined || !cognition.currentConfig().enabled)) {
+                            return null;
+                        }
                         const fresh = { ...typed, freshAuthority: true, strictTargetUserIds: [...targets] };
                         if (personalRefs.length > 0) {
                             const result = parseMemoryRetrievalResultV2(await recallSource.recall({ ...fresh, dependencyCheck: personalRefs }, signal));
@@ -653,13 +713,26 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                             if (result.status !== 'completed')
                                 return null;
                         }
-                        // Group policy generations make an administrator's close/reopen invalidate prior derivatives.
+                        const canonicalRefs = [...personalRefs, ...groupRefs];
                         const policy = groupRefs.length === 0 ? null : groupMemory.policy(typed.event);
                         if (groupRefs.length > 0 && policy === null)
                             return null;
-                        return canonicalMemoryAuthorityStamp(boundaryDatabase, refs, {
-                            mode: options.deploymentMode(), groupPolicy: policy
-                        });
+                        const canonicalStamp = canonicalRefs.length === 0
+                            ? 'cognition-only'
+                            : canonicalMemoryAuthorityStamp(boundaryDatabase, canonicalRefs, {
+                                mode: options.deploymentMode(), groupPolicy: policy
+                            });
+                        if (canonicalStamp === null)
+                            return null;
+                        if (cognitionRefs.length === 0)
+                            return canonicalStamp;
+                        const cogHash = createHash('sha256')
+                            .update(JSON.stringify({
+                            canonicalStamp,
+                            cognitionRefs: cognitionRefs.map(r => `${r.namespaceRef}:${r.memoryId}:${r.revisionHash}`)
+                        }))
+                            .digest('hex');
+                        return `cognition:${cogHash}`;
                     }
                     catch {
                         return null;
@@ -678,19 +751,52 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                         throw error;
                     }
                     noteMemoryActivity(sink, 'personal', recallOutcome(personal));
-                    if (typed.event.isGroup !== true)
+                    const isGroup = typed.event?.isGroup === true;
+                    const group = isGroup ? await groupMemory.recall(typed, signal, sink) : null;
+                    const accountId = String(typed.event?.self_id ?? typed.event?.bot?.uin ?? '');
+                    const groupId = isGroup ? String(typed.event?.group_id ?? '') : '';
+                    const userId = String(typed.event?.user_id ?? '');
+                    const personalOptedOut = isUserOptedOut(accountId, userId);
+                    const groupEnabled = isGroup ? isGroupMemoryEnabled(accountId, groupId) : false;
+                    const rawEvent = typed.event;
+                    const rawGroupName = rawEvent?.group_name;
+                    const cognitionCandidates = (typed.dependencyCheck || cognition === undefined || options.deploymentMode() === 'off')
+                        ? []
+                        : cognition.buildRetrievalCandidates({
+                            accountId,
+                            isGroup,
+                            groupId,
+                            groupName: typeof rawGroupName === 'string' ? rawGroupName : null,
+                            userId,
+                            displayName: typeof typed.event?.sender?.card === 'string' && typed.event.sender.card.trim() !== ''
+                                ? typed.event.sender.card.trim()
+                                : (typeof typed.event?.sender?.nickname === 'string' ? typed.event.sender.nickname.trim() : null),
+                            queryText: typeof typed.queryText === 'string' ? typed.queryText : '',
+                            groupEnabled,
+                            personalOptedOut
+                        });
+                    const groupCandidates = group !== null && group.status === 'completed' ? group.candidates : [];
+                    const personalCandidates = personal.status === 'completed' ? personal.candidates : [];
+                    if (cognitionCandidates.length === 0 && groupCandidates.length === 0) {
+                        if (personal.status === 'unavailable' && personal.reason === 'not_opted_in' &&
+                            options.deploymentMode() === 'automatic' && !personalOptedOut &&
+                            typed.dependencyCheck === undefined && isGroup && groupEnabled) {
+                            return parseMemoryRetrievalResultV2({
+                                schemaVersion: 2,
+                                status: 'completed',
+                                mode: 'lexical',
+                                candidates: [],
+                                index: { lexical: 'fresh', vector: 'disabled', watermark: null }
+                            });
+                        }
                         return personal;
-                    const group = await groupMemory.recall(typed, signal, sink);
-                    if (group.status !== 'completed' || group.candidates.length === 0)
-                        return personal;
-                    if (personal.status !== 'completed')
-                        return group;
+                    }
                     const candidates = [];
                     let tokens = 0;
                     let bytes = 0;
                     const maxItems = boundedInteger(options.recallMaxItems, DEFAULT_RECALL_ITEMS, MAX_RECALL_ITEMS);
                     const maxTokens = boundedInteger(options.recallMaxTokens, DEFAULT_RECALL_TOKENS, MAX_RECALL_TOKENS);
-                    for (const candidate of [...group.candidates, ...personal.candidates]) {
+                    for (const candidate of [...cognitionCandidates, ...groupCandidates, ...personalCandidates]) {
                         const size = Buffer.byteLength(JSON.stringify(candidate));
                         if (candidates.length >= maxItems || tokens + candidate.estimatedTokens > maxTokens || bytes + size > 32768)
                             continue;
@@ -699,14 +805,20 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                         bytes += size;
                     }
                     if (sink) {
-                        // A path can be dropped entirely by the combined item, byte or token limit.
-                        if (personal.candidates.length && !candidates.some(item => personal.candidates.includes(item))) {
+                        if (personalCandidates.length && !candidates.some(item => personalCandidates.includes(item))) {
                             noteMemoryActivity(sink, 'personal', 'omitted');
                         }
-                        if (!candidates.some(item => group.candidates.includes(item)))
+                        if (groupCandidates.length && !candidates.some(item => groupCandidates.includes(item))) {
                             noteMemoryActivity(sink, 'group', 'omitted');
+                        }
                     }
-                    return parseMemoryRetrievalResultV2({ ...personal, candidates });
+                    return parseMemoryRetrievalResultV2({
+                        schemaVersion: 2,
+                        status: 'completed',
+                        mode: 'lexical',
+                        candidates,
+                        index: { lexical: 'fresh', vector: 'disabled', watermark: null }
+                    });
                 }
             }),
             operations: Object.freeze({
@@ -720,16 +832,130 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                 execute: async (request, signal) => await operations.execute(request, signal)
             }),
             commands: Object.freeze({
-                handle: async (request) => /^#群(?:记忆|文化)(?:\s|$)/u.test(request.text)
-                    ? await groupMemory.commands.handle(request) : await commands.handle(request)
+                handle: async (request) => {
+                    const raw = request.text.trim();
+                    const ev = (request.event !== null && typeof request.event === 'object' ? request.event : {});
+                    const groupId = ev.isGroup === true ? String(ev.group_id ?? '') : '';
+                    const userId = String(ev.user_id ?? '');
+                    const accountId = String(ev.self_id ?? ev.bot?.uin ?? '');
+                    if (cognition !== undefined && /^#群(?:记忆|文化)\s+档案$/u.test(raw)) {
+                        if (groupId === '') {
+                            await request.replyText('请在群聊中查看群认知档案。');
+                            return true;
+                        }
+                        await request.replyText(cognition.formatGroupProfileSummary(groupId));
+                        return true;
+                    }
+                    if (cognition !== undefined && /^#群(?:记忆|文化)\s+立即归纳$/u.test(raw)) {
+                        if (groupId === '') {
+                            await request.replyText('请在群聊中使用该命令。');
+                            return true;
+                        }
+                        const masters = options.getMasterIds !== undefined ? await options.getMasterIds() : [];
+                        const isMaster = userId !== '' && masters.includes(userId);
+                        let isAdmin = isMaster;
+                        if (!isAdmin && ev.bot !== undefined) {
+                            const member = await currentGroupMember(ev.bot, groupId, userId, AbortSignal.timeout(5_000));
+                            isAdmin = member?.role === 'owner' || member?.role === 'admin';
+                        }
+                        if (!isAdmin) {
+                            await request.replyText('仅群主、群管理员或机器人主人可手动触发群认知归纳。');
+                            return true;
+                        }
+                        let bootstrapped = 0;
+                        if (cognition.store.countNewBuffered(groupId) === 0 && typeof ev.group?.getChatHistory === 'function') {
+                            try {
+                                const cursorCandidate = ev.seq ?? ev.message_id;
+                                const cursor = typeof cursorCandidate === 'number' && Number.isSafeInteger(cursorCandidate) && cursorCandidate >= 0
+                                    ? cursorCandidate
+                                    : (typeof cursorCandidate === 'string' && cursorCandidate.trim() !== '' && !/^-\d+$/.test(cursorCandidate.trim())
+                                        ? cursorCandidate.trim()
+                                        : 0);
+                                const history = await ev.group.getChatHistory(cursor, 80);
+                                if (Array.isArray(history) && history.length > 0) {
+                                    bootstrapped = cognition.seedHistoryMessages(groupId, accountId, history.slice(-80));
+                                }
+                            }
+                            catch { }
+                        }
+                        const ok = await cognition.digestGroup(groupId, accountId);
+                        const sourceNote = bootstrapped > 0 ? `（冷启动拉取最近 ${bootstrapped} 条群聊记录）` : '';
+                        await request.replyText(ok
+                            ? `已完成本群认知归纳${sourceNote}。\n${cognition.formatGroupProfileSummary(groupId)}`
+                            : '当前缓冲消息及近期历史均为空，或归纳未成功，请稍后再试。');
+                        return true;
+                    }
+                    const groupDelNoteMatch = cognition !== undefined ? /^#群(?:记忆|文化)\s+删笔记\s+#?(\d+)$/u.exec(raw) : null;
+                    if (cognition !== undefined && groupDelNoteMatch !== null) {
+                        if (groupId === '') {
+                            await request.replyText('请在群聊中使用该命令。');
+                            return true;
+                        }
+                        const masters = options.getMasterIds !== undefined ? await options.getMasterIds() : [];
+                        const isMaster = userId !== '' && masters.includes(userId);
+                        let isAdmin = isMaster;
+                        if (!isAdmin && ev.bot !== undefined) {
+                            const member = await currentGroupMember(ev.bot, groupId, userId, AbortSignal.timeout(5_000));
+                            isAdmin = member?.role === 'owner' || member?.role === 'admin';
+                        }
+                        if (!isAdmin) {
+                            await request.replyText('仅群主、群管理员或机器人主人可删除群笔记。');
+                            return true;
+                        }
+                        const res = cognition.deleteNote({
+                            scope: 'group',
+                            groupId,
+                            userId: '',
+                            noteId: Number(groupDelNoteMatch[1])
+                        });
+                        await request.replyText(res.message);
+                        return true;
+                    }
+                    if (cognition !== undefined && /^#长期记忆\s+档案$/u.test(raw)) {
+                        await request.replyText(cognition.formatPersonalProfileSummary(groupId, userId));
+                        return true;
+                    }
+                    const personalDelNoteMatch = cognition !== undefined ? /^#长期记忆\s+删笔记\s+#?(\d+)$/u.exec(raw) : null;
+                    if (cognition !== undefined && personalDelNoteMatch !== null) {
+                        const res = cognition.deleteNote({
+                            scope: 'personal',
+                            groupId: '',
+                            userId,
+                            noteId: Number(personalDelNoteMatch[1])
+                        });
+                        await request.replyText(res.message);
+                        return true;
+                    }
+                    const handled = /^#群(?:记忆|文化)(?:\s|$)/u.test(raw)
+                        ? await groupMemory.commands.handle(request)
+                        : await commands.handle(request);
+                    if (cognition !== undefined && handled) {
+                        if (/^#群(?:记忆|文化)\s+删除全部\s+确认$/u.test(raw) && groupId !== '') {
+                            cognition.clearGroup(groupId);
+                        }
+                        else if (/^#长期记忆\s+删除全部\s+确认$/u.test(raw) && userId !== '') {
+                            cognition.clearUser(userId);
+                        }
+                    }
+                    return handled;
+                }
             }),
             ...(shadow === undefined ? {} : {
                 postReplyCandidate: shadow.postReplyCandidate, waitForCandidateIdle: shadow.waitForIdle
             }),
-            ...(groupLearning === undefined ? {} : {
-                groupObservation: Object.freeze({ observe: groupLearning.observe }),
-                waitForGroupLearningIdle: groupLearning.waitForIdle
+            ...(groupLearning === undefined && cognition === undefined ? {} : {
+                groupObservation: Object.freeze({
+                    observe: (event) => {
+                        groupLearning?.observe(event);
+                        cognition?.observeGroupEvent(event);
+                    }
+                }),
+                waitForGroupLearningIdle: async () => {
+                    await groupLearning?.waitForIdle();
+                    await cognition?.waitForIdle();
+                }
             }),
+            cognition,
             close: async () => {
                 if (closed)
                     return;
@@ -738,6 +964,7 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                 await retention?.close();
                 await groupLearning?.close();
                 await shadow?.close();
+                cognition?.close();
                 await projector.waitForIdle().catch(() => undefined);
                 exportDeliveryRuntime.close();
                 groupPolicy?.close();
@@ -757,6 +984,10 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
         catch { /* construction already failed; report the original error */ }
         try {
             await shadow?.close();
+        }
+        catch { }
+        try {
+            cognition?.close();
         }
         catch { }
         try {

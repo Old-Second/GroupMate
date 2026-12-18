@@ -1,0 +1,670 @@
+import { createHash } from 'node:crypto'
+import type { MemoryRetrievalCandidateV2 } from '../../agent/memory/memory-retrieval.js'
+import {
+  resolveCognitionRuntimeConfig,
+  type CognitionRuntimeConfig
+} from './cognition-config.js'
+import {
+  isSensitiveCognitionText,
+  runCognitionDigest,
+  type CognitionDigestModelPort
+} from './cognition-digester.js'
+import {
+  CognitionStore,
+  type ExplicitNoteScope,
+  type GroupProfileRecord,
+  type MemberProfileRecord
+} from './cognition-store.js'
+
+export interface CognitionServiceOptions {
+  readonly store: CognitionStore
+  readonly config: () => Readonly<Record<string, unknown>>
+  readonly digestModel?: CognitionDigestModelPort
+  readonly isGroupMemoryEnabled?: (accountId: string, groupId: string) => boolean
+  readonly isUserOptedOut?: (accountId: string, userId: string) => boolean
+  readonly now?: () => number
+  readonly enableNightlyTimer?: boolean
+  readonly quietGapMs?: number
+  readonly overlapMessages?: number
+  readonly onDiagnostic?: (entry: Readonly<Record<string, unknown>>) => void
+}
+
+export interface SaveExplicitNoteResult {
+  readonly ok: boolean
+  readonly message: string
+  readonly noteId?: number
+  readonly deduplicated?: boolean
+}
+
+const BEIJING_OFFSET_MS = 8 * 3_600_000
+const NIGHTLY_CHECK_INTERVAL_MS = 15 * 60_000
+const DEFAULT_QUIET_GAP_MS = 10 * 60_000
+const DEFAULT_OVERLAP_MESSAGES = 20
+const HARD_OVERFLOW_EXTRA_MESSAGES = 150
+const CANDIDATE_TTL_MS = 30 * 86_400_000
+
+function sha256Hex (value: string): string {
+  return createHash('sha256').update(value).digest('hex')
+}
+
+function beijingParts (ms: number): { readonly day: string; readonly hour: number; readonly minute: number } {
+  const d = new Date(ms + BEIJING_OFFSET_MS)
+  return Object.freeze({
+    day: d.toISOString().slice(0, 10),
+    hour: d.getUTCHours(),
+    minute: d.getUTCMinutes()
+  })
+}
+
+function normalizeId (value: unknown): string {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value)
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (/^\d{1,20}$/.test(trimmed)) return trimmed
+  }
+  return ''
+}
+
+function extractPlainMessageText (event: Record<string, unknown>): string {
+  if (typeof event.raw_message === 'string' && event.raw_message.trim() !== '') {
+    return event.raw_message.replace(/\[CQ:[^\]]+\]/g, ' ').replace(/\s+/gu, ' ').trim()
+  }
+  if (Array.isArray(event.message)) {
+    const parts: string[] = []
+    for (const seg of event.message) {
+      if (seg !== null && typeof seg === 'object' && (seg as Record<string, unknown>).type === 'text') {
+        const text = (seg as Record<string, unknown>).text ?? ((seg as Record<string, unknown>).data as Record<string, unknown> | undefined)?.text
+        if (typeof text === 'string' && text.trim() !== '') parts.push(text.trim())
+      }
+    }
+    return parts.join(' ').replace(/\s+/gu, ' ').trim()
+  }
+  if (typeof event.msg === 'string') return event.msg.replace(/\s+/gu, ' ').trim()
+  return ''
+}
+
+function extractSpeakerName (event: Record<string, unknown>): string {
+  const sender = event.sender !== null && typeof event.sender === 'object'
+    ? event.sender as Record<string, unknown>
+    : {}
+  const candidate = [sender.card, sender.nickname, event.nickname]
+    .find(v => typeof v === 'string' && v.trim() !== '') as string | undefined
+  if (candidate === undefined) return ''
+  return [...candidate.trim()].slice(0, 24).join('')
+}
+
+function estimateTokens (text: string): number {
+  return Math.max(1, Math.min(2_400, Math.ceil(Buffer.byteLength(text, 'utf8') / 2.5)))
+}
+
+export class CognitionService {
+  readonly #store: CognitionStore
+  readonly #config: () => Readonly<Record<string, unknown>>
+  readonly #digestModel: CognitionDigestModelPort | undefined
+  readonly #isGroupMemoryEnabled: ((accountId: string, groupId: string) => boolean) | undefined
+  readonly #isUserOptedOut: ((accountId: string, userId: string) => boolean) | undefined
+  readonly #now: () => number
+  readonly #quietGapMs: number
+  readonly #overlapMessages: number
+  readonly #onDiagnostic: ((entry: Readonly<Record<string, unknown>>) => void) | undefined
+  #nightlyTimer: ReturnType<typeof setInterval> | null = null
+  #quietTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  #inFlightGroups = new Set<string>()
+  #activeTasks = new Set<Promise<void>>()
+  #closed = false
+
+  constructor (options: CognitionServiceOptions) {
+    this.#store = options.store
+    this.#config = options.config
+    this.#digestModel = options.digestModel
+    this.#isGroupMemoryEnabled = options.isGroupMemoryEnabled
+    this.#isUserOptedOut = options.isUserOptedOut
+    this.#now = options.now ?? (() => Date.now())
+    this.#quietGapMs = options.quietGapMs ?? DEFAULT_QUIET_GAP_MS
+    this.#overlapMessages = options.overlapMessages ?? DEFAULT_OVERLAP_MESSAGES
+    this.#onDiagnostic = options.onDiagnostic
+
+    if (options.enableNightlyTimer !== false && options.digestModel !== undefined) {
+      this.#nightlyTimer = setInterval(() => {
+        if (this.#closed) return
+        void this.runNightlyDigestIfDue().catch(() => undefined)
+      }, NIGHTLY_CHECK_INTERVAL_MS)
+      if (typeof this.#nightlyTimer.unref === 'function') {
+        this.#nightlyTimer.unref()
+      }
+    }
+  }
+
+  get store (): CognitionStore {
+    return this.#store
+  }
+
+  currentConfig (): CognitionRuntimeConfig {
+    return resolveCognitionRuntimeConfig(this.#config())
+  }
+
+  close (): void {
+    if (this.#closed) return
+    this.#closed = true
+    if (this.#nightlyTimer !== null) {
+      clearInterval(this.#nightlyTimer)
+      this.#nightlyTimer = null
+    }
+    for (const timer of this.#quietTimers.values()) clearTimeout(timer)
+    this.#quietTimers.clear()
+    this.#store.close()
+  }
+
+  #clearQuietTimer (groupId: string): void {
+    const existing = this.#quietTimers.get(groupId)
+    if (existing !== undefined) {
+      clearTimeout(existing)
+      this.#quietTimers.delete(groupId)
+    }
+  }
+
+  #scheduleQuietDigest (groupId: string, accountId: string): void {
+    if (this.#closed || this.#digestModel === undefined) return
+    this.#clearQuietTimer(groupId)
+    const timer = setTimeout(() => {
+      this.#quietTimers.delete(groupId)
+      if (this.#closed || this.#inFlightGroups.has(groupId)) return
+      this.#trackTask(this.digestGroup(groupId, accountId).then(() => undefined))
+    }, this.#quietGapMs)
+    if (typeof timer.unref === 'function') timer.unref()
+    this.#quietTimers.set(groupId, timer)
+  }
+
+  async waitForIdle (): Promise<void> {
+    if (this.#activeTasks.size === 0) return
+    await Promise.allSettled([...this.#activeTasks])
+  }
+
+  observeGroupEvent (event: unknown): void {
+    if (this.#closed || event === null || typeof event !== 'object') return
+    const cfg = this.currentConfig()
+    if (!cfg.enabled) return
+    const ev = event as Record<string, unknown>
+    const groupId = normalizeId(ev.group_id)
+    const userId = normalizeId(ev.user_id)
+    const accountId = normalizeId(ev.self_id ?? (ev.bot as Record<string, unknown> | undefined)?.uin)
+    if (groupId === '' || userId === '') return
+    if (accountId !== '' && userId === accountId) return
+    if (this.#isGroupMemoryEnabled !== undefined && !this.#isGroupMemoryEnabled(accountId, groupId)) return
+
+    const text = extractPlainMessageText(ev)
+    if (text === '' || text.startsWith('#') || text.length < 2) return
+    const clipped = [...text].slice(0, 180).join('')
+    if (isSensitiveCognitionText(clipped)) return
+
+    const newCount = this.#store.appendMessage({
+      groupId,
+      userId,
+      speakerName: extractSpeakerName(ev),
+      text: clipped,
+      observedAtMs: this.#now(),
+      maxBufferPerGroup: cfg.maxMessages
+    })
+
+    if (this.#digestModel !== undefined && !this.#inFlightGroups.has(groupId)) {
+      if (newCount >= cfg.maxMessages + HARD_OVERFLOW_EXTRA_MESSAGES) {
+        // Hard cap reached during nonstop chat: flush immediately (tail overlap keeps continuity)
+        this.#clearQuietTimer(groupId)
+        this.#trackTask(this.digestGroup(groupId, accountId).then(() => undefined))
+      } else if (newCount >= cfg.maxMessages) {
+        // Wait for a brief quiet gap so active conversations finish cleanly before cutting
+        this.#scheduleQuietDigest(groupId, accountId)
+      }
+    }
+  }
+
+  #trackTask (promise: Promise<void>): void {
+    const tracked = promise.catch(() => undefined).finally(() => {
+      this.#activeTasks.delete(tracked)
+    })
+    this.#activeTasks.add(tracked)
+  }
+
+  async runNightlyDigestIfDue (accountId = ''): Promise<number> {
+    if (this.#closed || this.#digestModel === undefined) return 0
+    const cfg = this.currentConfig()
+    if (!cfg.enabled) return 0
+    const nowMs = this.#now()
+    const bj = beijingParts(nowMs)
+    if (bj.hour !== cfg.nightlyHour || bj.minute < 25) return 0
+
+    const groups = this.#store.listGroupsWithBuffer(cfg.minMessages)
+    let digested = 0
+    for (const groupId of groups) {
+      if (this.#closed) break
+      const state = this.#store.getDigestState(groupId)
+      if (state?.lastDigestDay === bj.day) continue
+      // Avoid cutting off late-night active chat unless nearing the end of the nightly hour
+      const latestMs = this.#store.latestMessageObservedAtMs(groupId)
+      if (latestMs !== null && nowMs - latestMs < this.#quietGapMs && bj.minute < 50) continue
+      if (this.#isGroupMemoryEnabled !== undefined && accountId !== '' &&
+        !this.#isGroupMemoryEnabled(accountId, groupId)) continue
+      const ok = await this.digestGroup(groupId, accountId)
+      if (ok) digested += 1
+    }
+    return digested
+  }
+
+  async digestGroup (groupId: string, accountId = ''): Promise<boolean> {
+    if (this.#closed || this.#digestModel === undefined || groupId === '') return false
+    if (this.#inFlightGroups.has(groupId)) return false
+    const cfg = this.currentConfig()
+    if (!cfg.enabled) return false
+    if (this.#isGroupMemoryEnabled !== undefined && accountId !== '' &&
+      !this.#isGroupMemoryEnabled(accountId, groupId)) return false
+
+    this.#clearQuietTimer(groupId)
+    this.#inFlightGroups.add(groupId)
+    try {
+      const lastDigestedId = this.#store.getDigestState(groupId)?.lastDigestedMessageId ?? 0
+      const allBuffered = this.#store.takeBufferedMessages(
+        groupId,
+        cfg.maxMessages + HARD_OVERFLOW_EXTRA_MESSAGES + this.#overlapMessages
+      )
+      const contextMessages = allBuffered.filter(m => m.id <= lastDigestedId).slice(-this.#overlapMessages)
+      const messages = allBuffered.filter(m => m.id > lastDigestedId)
+      if (messages.length === 0) return false
+
+      const excludedUserIds = new Set<string>()
+      if (this.#isUserOptedOut !== undefined) {
+        for (const msg of [...contextMessages, ...messages]) {
+          if (this.#isUserOptedOut(accountId, msg.userId)) {
+            excludedUserIds.add(msg.userId)
+          }
+        }
+      }
+
+      const existingGroupProfile = this.#store.getGroupProfile(groupId)
+      const existingMemberProfiles = this.#store.listMemberProfiles(groupId, 40)
+
+      const result = await runCognitionDigest({
+        contextMessages,
+        messages,
+        existingGroupProfile,
+        existingMemberProfiles,
+        excludedUserIds,
+        groupProfileMaxChars: cfg.groupProfileMaxChars,
+        memberProfileMaxChars: cfg.memberProfileMaxChars,
+        port: this.#digestModel
+      })
+      if (result === null || this.#closed) {
+        this.#onDiagnostic?.(Object.freeze({ action: 'digest_failed', messageCount: messages.length }))
+        return false
+      }
+
+      const nowMs = this.#now()
+      if (result.groupProfile !== null) {
+        this.#store.upsertGroupProfile({
+          groupId,
+          summary: result.groupProfile.summary,
+          culture: result.groupProfile.culture,
+          topics: result.groupProfile.topics,
+          updatedAtMs: nowMs,
+          addedMessages: messages.length
+        })
+      }
+      for (const mp of result.memberProfiles) {
+        if (excludedUserIds.has(mp.userId)) continue
+        this.#store.upsertMemberProfile({
+          groupId,
+          userId: mp.userId,
+          displayName: mp.displayName,
+          summary: mp.summary,
+          updatedAtMs: nowMs
+        })
+      }
+
+      const lastId = messages.at(-1)!.id
+      this.#store.markDigested(groupId, beijingParts(nowMs).day, nowMs, lastId)
+      this.#store.pruneKeepingOverlap(groupId, lastId, this.#overlapMessages)
+      this.#onDiagnostic?.(Object.freeze({
+        action: 'digest_completed',
+        messageCount: messages.length,
+        contextOverlapCount: contextMessages.length,
+        updatedGroupProfile: result.groupProfile !== null,
+        updatedMembers: result.memberProfiles.length
+      }))
+      return true
+    } finally {
+      this.#inFlightGroups.delete(groupId)
+    }
+  }
+
+  seedHistoryMessages (
+    groupId: string,
+    accountId: string,
+    history: readonly unknown[]
+  ): number {
+    if (this.#closed || groupId === '' || history.length === 0) return 0
+    const cfg = this.currentConfig()
+    if (!cfg.enabled) return 0
+    if (this.#isGroupMemoryEnabled !== undefined && accountId !== '' &&
+      !this.#isGroupMemoryEnabled(accountId, groupId)) return 0
+
+    let added = 0
+    const fallbackNow = this.#now()
+    for (const raw of history) {
+      if (raw === null || typeof raw !== 'object') continue
+      const item = raw as Record<string, unknown>
+      const userId = normalizeId(item.user_id ?? (item.sender as Record<string, unknown> | undefined)?.user_id)
+      if (userId === '' || (accountId !== '' && userId === accountId)) continue
+      const text = extractPlainMessageText(item)
+      if (text === '' || text.startsWith('#') || text.length < 2) continue
+      const clipped = [...text].slice(0, 180).join('')
+      if (isSensitiveCognitionText(clipped)) continue
+      const rawTime = Number(item.time)
+      const observedAtMs = Number.isFinite(rawTime) && rawTime > 0
+        ? (rawTime < 1e12 ? Math.floor(rawTime * 1000) : Math.floor(rawTime))
+        : fallbackNow
+      this.#store.appendMessage({
+        groupId,
+        userId,
+        speakerName: extractSpeakerName(item),
+        text: clipped,
+        observedAtMs,
+        maxBufferPerGroup: cfg.maxMessages
+      })
+      added += 1
+    }
+    return added
+  }
+
+  deleteNote (input: Readonly<{
+    readonly scope: ExplicitNoteScope
+    readonly groupId: string
+    readonly userId: string
+    readonly noteId: number
+  }>): { readonly ok: boolean; readonly message: string } {
+    if (this.#closed) return Object.freeze({ ok: false, message: '笔记服务未运行。' })
+    if (!Number.isSafeInteger(input.noteId) || input.noteId <= 0) {
+      return Object.freeze({ ok: false, message: '请提供有效的笔记编号（正整数）。' })
+    }
+    const deleted = this.#store.deleteExplicitNote(input.noteId, input.scope, input.groupId, input.userId)
+    return deleted
+      ? Object.freeze({ ok: true, message: `已删除${input.scope === 'group' ? '群' : '个人'}笔记 #${input.noteId}。` })
+      : Object.freeze({ ok: false, message: `未找到编号 #${input.noteId} 的${input.scope === 'group' ? '群' : '个人'}笔记。` })
+  }
+
+  saveNote (input: Readonly<{
+    readonly scope: ExplicitNoteScope
+    readonly accountId: string
+    readonly groupId: string
+    readonly userId: string
+    readonly content: string
+  }>): SaveExplicitNoteResult {
+    if (this.#closed) return Object.freeze({ ok: false, message: '笔记服务未运行。' })
+    const cfg = this.currentConfig()
+    if (!cfg.enabled) return Object.freeze({ ok: false, message: '认知与笔记功能当前已关闭。' })
+    const cleaned = input.content.replace(/\s+/gu, ' ').trim()
+    if (cleaned === '') return Object.freeze({ ok: false, message: '要记住的内容不能为空。' })
+    if ([...cleaned].length > 200) {
+      return Object.freeze({ ok: false, message: '单条笔记不能超过 200 字，请精简后再保存。' })
+    }
+    if (isSensitiveCognitionText(cleaned)) {
+      return Object.freeze({ ok: false, message: '包含敏感隐私或凭据信息，已拒绝保存。' })
+    }
+    if (input.scope === 'group') {
+      if (input.groupId === '') return Object.freeze({ ok: false, message: '群笔记仅支持在群聊中保存。' })
+      if (this.#isGroupMemoryEnabled !== undefined && !this.#isGroupMemoryEnabled(input.accountId, input.groupId)) {
+        return Object.freeze({ ok: false, message: '本群已关闭群记忆，无法保存群笔记。' })
+      }
+    } else {
+      if (input.userId === '') return Object.freeze({ ok: false, message: '无法识别当前发言人身份。' })
+      if (this.#isUserOptedOut !== undefined && this.#isUserOptedOut(input.accountId, input.userId)) {
+        return Object.freeze({ ok: false, message: '你已关闭个人长期记忆，如需保存请先发送「#长期记忆 开启」。' })
+      }
+    }
+    const saved = this.#store.saveExplicitNote({
+      scopeKind: input.scope,
+      groupId: input.groupId,
+      userId: input.userId,
+      content: cleaned,
+      maxNotes: cfg.maxNotesPerScope,
+      nowMs: this.#now()
+    })
+    return Object.freeze({
+      ok: true,
+      noteId: saved.record.id,
+      deduplicated: saved.deduplicated,
+      message: saved.deduplicated
+        ? `已更新已有${input.scope === 'group' ? '群' : '个人'}笔记 #${saved.record.id}。`
+        : `已记下${input.scope === 'group' ? '群' : '个人'}笔记 #${saved.record.id}。`
+    })
+  }
+
+  /**
+   * Projects Core Memory (group cognition profile + active speaker profile) and
+   * matched/recent explicit notes into standard `MemoryRetrievalCandidateV2` items
+   * so they flow through the existing untrusted memory projection seam.
+   */
+  buildRetrievalCandidates (input: Readonly<{
+    readonly accountId: string
+    readonly isGroup: boolean
+    readonly groupId: string
+    readonly groupName: string | null
+    readonly userId: string
+    readonly displayName: string | null
+    readonly queryText: string
+    readonly groupEnabled: boolean
+    readonly personalOptedOut: boolean
+  }>): readonly MemoryRetrievalCandidateV2[] {
+    if (this.#closed) return Object.freeze([])
+    const cfg = this.currentConfig()
+    if (!cfg.enabled) return Object.freeze([])
+    const nowMs = this.#now()
+    const actorUserId = normalizeId(input.userId) || normalizeId(input.accountId) || '10000'
+    const validGroupId = normalizeId(input.groupId)
+    const scene = input.isGroup && validGroupId !== ''
+      ? Object.freeze({
+          kind: 'group' as const,
+          groupId: validGroupId,
+          groupLifecycleId: `cognition-group-${validGroupId}`,
+          groupName: input.groupName
+        })
+      : Object.freeze({ kind: 'private' as const })
+
+    const candidates: MemoryRetrievalCandidateV2[] = []
+    let rank = 1
+
+    const pushCandidate = (spec: Readonly<{
+      readonly idSeed: string
+      readonly namespaceSeed: string
+      readonly kind: MemoryRetrievalCandidateV2['kind']
+      readonly sensitivity: 'group' | 'personal'
+      readonly consent: 'group_policy' | 'owner_policy' | 'explicit'
+      readonly text: string
+      readonly updatedAtMs: number
+      readonly sourceKind: 'group_history' | 'manual_user_input'
+    }>): void => {
+      const cleaned = spec.text.trim()
+      if (cleaned === '') return
+      // Anchor timestamps solely to spec.updatedAtMs (never per-turn nowMs) so the
+      // rendered memory JSON stays byte-identical across turns and preserves prompt prefix cache.
+      const tsMs = Math.max(1, spec.updatedAtMs)
+      const tsIso = new Date(tsMs).toISOString()
+      const baseValidUntilMs = tsMs + CANDIDATE_TTL_MS
+      const stableValidUntilMs = baseValidUntilMs > nowMs
+        ? baseValidUntilMs
+        : Math.ceil((nowMs + 1) / CANDIDATE_TTL_MS) * CANDIDATE_TTL_MS
+      const validUntilIso = new Date(stableValidUntilMs).toISOString()
+      const revisionHash = sha256Hex(`${spec.idSeed}\0${cleaned}\0${tsMs}`)
+      candidates.push(Object.freeze({
+        schemaVersion: 2 as const,
+        memoryId: `memory:${sha256Hex(spec.idSeed)}`,
+        revision: 1,
+        revisionHash,
+        namespaceRef: sha256Hex(spec.namespaceSeed) as MemoryRetrievalCandidateV2['namespaceRef'],
+        kind: spec.kind,
+        text: cleaned,
+        createdAt: tsIso,
+        observedAt: tsIso,
+        updatedAt: tsIso,
+        validUntil: validUntilIso,
+        confidence: 0.85,
+        sensitivity: spec.sensitivity,
+        conflict: 'none' as const,
+        consent: spec.consent,
+        estimatedTokens: estimateTokens(cleaned),
+        sources: Object.freeze([Object.freeze({
+          schemaVersion: 1 as const,
+          sourceId: `cognition:${revisionHash.slice(0, 24)}`,
+          sourceKind: spec.sourceKind,
+          messageId: null,
+          actor: Object.freeze({ userId: actorUserId, displayName: input.displayName }),
+          scene,
+          observedAt: tsIso
+        })]),
+        ranking: Object.freeze({
+          exactMatch: spec.sourceKind === 'manual_user_input',
+          lexicalRank: null,
+          vectorRank: null,
+          rerankRank: null,
+          fusedRank: rank++
+        })
+      }))
+    }
+
+    // 1. Core Group Cognition Profile (always available in enabled groups)
+    if (input.isGroup && validGroupId !== '' && input.groupEnabled) {
+      const gp = this.#store.getGroupProfile(validGroupId)
+      if (gp !== null) {
+        const parts: string[] = []
+        if (gp.summary !== '') parts.push(`群概况：${gp.summary}`)
+        if (gp.culture !== '') parts.push(`群文化与梗：${gp.culture}`)
+        if (gp.topics !== '') parts.push(`近期高频话题：${gp.topics}`)
+        if (parts.length > 0) {
+          pushCandidate({
+            idSeed: `cognition:group_profile:${validGroupId}`,
+            namespaceSeed: `cognition:group:${validGroupId}`,
+            kind: 'group_culture',
+            sensitivity: 'group',
+            consent: 'group_policy',
+            text: `【本群认知档案】${parts.join('；')}`,
+            updatedAtMs: gp.updatedAtMs,
+            sourceKind: 'group_history'
+          })
+        }
+      }
+    }
+
+    // 2. Core Member Profile (strictly scoped to current group + active speaker)
+    if (input.isGroup && validGroupId !== '' && input.groupEnabled && !input.personalOptedOut && actorUserId !== '') {
+      const mp = this.#store.getMemberProfile(validGroupId, actorUserId)
+      if (mp !== null && mp.summary !== '') {
+        pushCandidate({
+          idSeed: `cognition:member_profile:${validGroupId}:${actorUserId}`,
+          namespaceSeed: `cognition:member:${validGroupId}:${actorUserId}`,
+          kind: 'profile_fact',
+          sensitivity: 'personal',
+          consent: 'owner_policy',
+          text: `【当前发言成员画像（${mp.displayName || '该成员'}）】${mp.summary}`,
+          updatedAtMs: mp.updatedAtMs,
+          sourceKind: 'group_history'
+        })
+      }
+    }
+
+    // 3. Explicit Notes (personal + current group)
+    if (!input.personalOptedOut && actorUserId !== '') {
+      const pNotes = this.#store.searchExplicitNotes({
+        scopeKind: 'personal',
+        groupId: '',
+        userId: actorUserId,
+        query: input.queryText,
+        limit: 2
+      })
+      for (const note of pNotes) {
+        pushCandidate({
+          idSeed: `cognition:personal_note:${actorUserId}:${note.id}`,
+          namespaceSeed: `cognition:personal:${actorUserId}`,
+          kind: 'preference',
+          sensitivity: 'personal',
+          consent: 'explicit',
+          text: `【用户明确交代】${note.content}`,
+          updatedAtMs: note.updatedAtMs,
+          sourceKind: 'manual_user_input'
+        })
+      }
+    }
+
+    if (input.isGroup && validGroupId !== '' && input.groupEnabled) {
+      const gNotes = this.#store.searchExplicitNotes({
+        scopeKind: 'group',
+        groupId: validGroupId,
+        userId: '',
+        query: input.queryText,
+        limit: 2
+      })
+      for (const note of gNotes) {
+        pushCandidate({
+          idSeed: `cognition:group_note:${validGroupId}:${note.id}`,
+          namespaceSeed: `cognition:group:${validGroupId}`,
+          kind: 'group_rule',
+          sensitivity: 'group',
+          consent: 'group_policy',
+          text: `【本群明确记事】${note.content}`,
+          updatedAtMs: note.updatedAtMs,
+          sourceKind: 'manual_user_input'
+        })
+      }
+    }
+
+    return Object.freeze(candidates)
+  }
+
+  formatGroupProfileSummary (groupId: string): string {
+    const cfg = this.currentConfig()
+    const stats = this.#store.getGroupStats(groupId)
+    const gp: GroupProfileRecord | null = this.#store.getGroupProfile(groupId)
+    const notes = this.#store.listExplicitNotes({ scopeKind: 'group', groupId, userId: '', limit: 10 })
+    const lines = [
+      `本群认知档案（缓冲消息 ${stats.bufferedMessages}/${cfg.maxMessages} 条；夜间 ${String(cfg.nightlyHour).padStart(2, '0')}:30 自动归纳；已沉淀成员画像 ${stats.memberProfileCount} 人）`
+    ]
+    if (gp !== null && (gp.summary !== '' || gp.culture !== '' || gp.topics !== '')) {
+      if (gp.summary !== '') lines.push(`- 群概况：${gp.summary}`)
+      if (gp.culture !== '') lines.push(`- 群文化/梗：${gp.culture}`)
+      if (gp.topics !== '') lines.push(`- 近期话题：${gp.topics}`)
+    } else {
+      lines.push('- 群档案尚未生成（可等夜间自动归纳，或管理员发送「#群记忆 立即归纳」）。')
+    }
+    if (notes.length > 0) {
+      lines.push('群记事：')
+      for (const n of notes) lines.push(`  #${n.id} ${n.content}`)
+    }
+    return lines.join('\n')
+  }
+
+  formatPersonalProfileSummary (groupId: string, userId: string): string {
+    const mp: MemberProfileRecord | null = groupId !== '' ? this.#store.getMemberProfile(groupId, userId) : null
+    const notes = this.#store.listExplicitNotes({ scopeKind: 'personal', groupId: '', userId, limit: 10 })
+    const lines = ['你的个人认知画像与笔记：']
+    if (mp !== null && mp.summary !== '') {
+      lines.push(`- 本群画像：${mp.summary}`)
+    } else {
+      lines.push('- 本群画像：暂无')
+    }
+    if (notes.length > 0) {
+      lines.push('- 明确记事：')
+      for (const n of notes) lines.push(`  #${n.id} ${n.content}`)
+    } else {
+      lines.push('- 明确记事：暂无')
+    }
+    return lines.join('\n')
+  }
+
+  clearGroup (groupId: string): void {
+    if (groupId !== '') {
+      this.#clearQuietTimer(groupId)
+      this.#store.deleteGroupData(groupId)
+    }
+  }
+
+  clearUser (userId: string): void {
+    if (userId !== '') this.#store.deleteAllUserData(userId)
+  }
+}

@@ -96,6 +96,11 @@ interface GroupMemoryLearningOptionsV1 {
    * be delivered, candidates keep requiring an administrator's explicit approval.
    */
   readonly implicitApprovalEnabled?: () => boolean
+  /**
+   * When enabled alongside `implicitApprovalEnabled`, non-conflicting automatic
+   * candidates are approved silently right away without posting a 24h group notice.
+   */
+  readonly silentAutoApproval?: () => boolean
   /** Posts one group notice listing the pending candidates and how to review them. */
   readonly notify?: (bot: unknown, groupId: string, text: string) => Promise<unknown>
   readonly limits?: Partial<GroupMemoryLearningLimitsV1>
@@ -474,7 +479,7 @@ export function createGroupMemoryLearningV1 (options: GroupMemoryLearningOptions
    * still wins.
    */
   const approveAnnounced = async (group: GroupRef, scene: Scene, candidate: GroupMemoryCandidateRowV1,
-    signal: AbortSignal): Promise<boolean> => {
+    signal: AbortSignal, skipWindow = false): Promise<boolean> => {
     const row = options.database.prepare(`SELECT proposal_wire FROM proposals WHERE namespace_ref = ?
       AND namespace_generation = ? AND proposal_id = ? AND state = 'pending'`)
       .get(scene.namespaceRef, scene.generation, candidate.proposalId)
@@ -490,7 +495,7 @@ export function createGroupMemoryLearningV1 (options: GroupMemoryLearningOptions
       proposal.consentPolicyGeneration !== consentPolicyGeneration(policy) ||
       !policyOpen(group.accountId, group.groupId, cultureKindV1(proposal.text) !== null) ||
       !matchesGroupCandidate(candidate, proposal) || proposal.conflict.state !== 'none' ||
-      !tracked.get(group.key)?.window.ready(candidate, Date.parse(now)) ||
+      (!skipWindow && !tracked.get(group.key)?.window.ready(candidate, Date.parse(now))) ||
       Date.parse(now) - Date.parse(proposal.proposedAt) >= MEMORY_PROPOSAL_DEADLINE_DAYS_V2 * DAY_MS) return false
     // Earlier candidates (including another item in this sweep) may already have
     // created a matching fact since the model generated this proposal.
@@ -506,7 +511,7 @@ export function createGroupMemoryLearningV1 (options: GroupMemoryLearningOptions
     const approval = buildMemoryProposalApprovalBundleV1({ commandRef, operation: 'proposal.approve',
       namespaceRef: scene.namespaceRef, namespaceGeneration: scene.generation, proposal,
       approvedByActorRef: actorRef, freshNow: now, evidenceSource: null,
-      reason: '公示期内无群管理员处理，按主人设置默示通过' })
+      reason: skipWindow ? '按主人设置静默自动生效，群管理员可随时查看或遗忘' : '公示期内无群管理员处理，按主人设置默示通过' })
     const result = await options.lifecycle.execute({ schemaVersion: 1, access,
       authority: { kind: 'policy', capability: issueGroupMemoryPolicyApprovalCapabilityV1(root, {
         proposal, namespace: scene.namespace, namespaceRef: scene.namespaceRef, generation: scene.generation,
@@ -561,6 +566,43 @@ export function createGroupMemoryLearningV1 (options: GroupMemoryLearningOptions
     }
     report({ stage: 'approval', outcome: approved === 0 ? 'skipped' : 'accepted', candidates: approved })
   }
+  const silentAutoOpen = (): boolean => {
+    try { return implicitApprovalOpen() && options.silentAutoApproval?.() === true } catch { return false }
+  }
+  const approvePendingSilently = async (group: GroupRef, scene: Scene, signal: AbortSignal): Promise<void> => {
+    if (!enabled() || !silentAutoOpen() || signal.aborted) return
+    const nowMs = Date.parse(options.now())
+    const pending = listGroupMemoryCandidateRowsV1(options.database, scene.namespaceRef, scene.generation, nowMs)
+      .filter(row => row.automatic && !row.conflicting)
+      .slice(0, limits.pendingAutoCandidatesPerGroup)
+    if (pending.length === 0) return
+    let approved = 0
+    for (const row of pending) {
+      if (signal.aborted) break
+      try {
+        if (await approveAnnounced(group, scene, row, signal, true)) {
+          approved += 1
+          note('saved')
+        }
+      } catch {
+        note('notSaved')
+        report({ stage: 'approval', outcome: signal.aborted ? 'timeout' : 'failed' })
+      }
+    }
+    if (approved > 0) {
+      implicitApprovals += approved
+      try {
+        if (options.rebuildLexical !== undefined) {
+          await options.rebuildLexical()
+          note('indexReady')
+        }
+      } catch {
+        note('indexFailed')
+        try { options.onDerivedIndexFailure?.('group_candidate.silent_approval') } catch {}
+      }
+    }
+    report({ stage: 'approval', outcome: approved === 0 ? 'skipped' : 'accepted', candidates: approved })
+  }
   const handleBatch = async (batch: GroupBatch, signal: AbortSignal): Promise<void> => {
     if (!enabled() || !policyOpen(batch.accountId, batch.groupId, false)) {
       note('policyChanged')
@@ -595,9 +637,15 @@ export function createGroupMemoryLearningV1 (options: GroupMemoryLearningOptions
       }
     }
     report({ stage: 'submission', outcome: stored === 0 ? 'skipped' : 'accepted', candidates: stored })
-    // One notice per batch that stored something: at most three per group per day, because
-    // extraction itself is capped at three. Administrators are never polled for a quiet group.
-    if (stored > 0 && !signal.aborted) await notice(batch, scene, signal)
+    if (!signal.aborted) {
+      if (silentAutoOpen()) {
+        await approvePendingSilently(batch, scene, signal)
+      } else if (stored > 0) {
+        // One notice per batch that stored something: at most three per group per day, because
+        // extraction itself is capped at three. Administrators are never polled for a quiet group.
+        await notice(batch, scene, signal)
+      }
+    }
   }
   const kick = (): void => {
     if (active !== null || closed) return

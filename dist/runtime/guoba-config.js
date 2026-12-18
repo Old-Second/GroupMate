@@ -300,6 +300,28 @@ export function normalizeGuobaConfigValue(key, value) {
         }
         return value;
     }
+    if (key === 'cognitionDigestEnabled') {
+        if (typeof value !== 'boolean') {
+            throw new TypeError('群认知档案开关配置无效。');
+        }
+        return value;
+    }
+    const cognitionNumericBounds = {
+        cognitionDigestMaxMessages: [20, 2_000, '单群攒批触发归纳消息数'],
+        cognitionDigestNightlyHour: [0, 23, '每日夜间归纳时间'],
+        cognitionDigestMinMessages: [1, 200, '夜间归纳最少消息门槛'],
+        cognitionGroupProfileMaxChars: [100, 800, '单群认知档案字数上限'],
+        cognitionMemberProfileMaxChars: [80, 500, '单人画像字数上限'],
+        cognitionMaxNotesPerScope: [5, 200, '单作用域显式笔记上限']
+    };
+    const cognitionBound = cognitionNumericBounds[key];
+    if (cognitionBound !== undefined) {
+        const [min, max, label] = cognitionBound;
+        if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) {
+            throw new TypeError(`${label}配置无效。`);
+        }
+        return value;
+    }
     if (key === 'hostImageLinkRefresh') {
         if (typeof value !== 'boolean') {
             throw new TypeError('历史图片链接续签配置无效。');

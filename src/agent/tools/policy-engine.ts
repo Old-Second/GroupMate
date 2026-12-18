@@ -259,9 +259,21 @@ export class ToolPolicyEngine {
       if (input.profile === 'strict') return approval(input.definition.name)
       return allowed()
     }
+    if (input.definition.name === 'saveNote') {
+      if (!currentTarget(input.target, input.facts) || !input.facts.targetExists) return deny('target_invalid')
+      if (input.profile === 'strict') return approval(input.definition.name)
+      return allowed()
+    }
     if (input.definition.permission === 'current_channel') {
       if (!currentTarget(input.target, input.facts)) return deny('target_invalid')
-      if (action === null || !input.intent.actions.includes(action)) return deny('explicit_intent_required')
+      const compatibleGroupSearchPicture = input.definition.name === 'sendPicture' &&
+        input.profile === 'compatible' &&
+        input.facts.channel.kind === 'group' &&
+        input.pictureSource === 'image_search' &&
+        input.intent.imageSuppressed !== true
+      if (!compatibleGroupSearchPicture && (action === null || !input.intent.actions.includes(action))) {
+        return deny('explicit_intent_required')
+      }
       if (action === 'poll_vote' && input.intent.pollVote !== undefined) {
         const { id, choice } = input.intent.pollVote
         const choices = input.input.choices

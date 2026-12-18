@@ -27,6 +27,7 @@ export interface IntentEvidence {
   readonly trustedSources: readonly ['current_request']
   readonly actions: readonly IntentAction[]
   readonly pollVote?: Readonly<{ id: string; choice: number }>
+  readonly imageSuppressed?: boolean
   readonly mentionUserIds: readonly string[]
   readonly explicitTargetIds: readonly string[]
   readonly replyMessageId: string | null
@@ -71,8 +72,8 @@ const actionRules: readonly [IntentAction, RegExp][] = [
   ['unset_essence', /取消.{0,4}精华|移除.{0,4}精华/],
   ['set_essence', /设为.{0,4}精华|设置.{0,4}精华|加精/],
   ['recall', /撤回|\brecall\b|delete message/i],
-  ['image', /(?:发|发送|贴|甩|生成|处理|看看|看一下|看下|来|找|搜).{0,12}(?:图|图片|图像|照片|头像|壁纸|表情包)|(?:图|照片|头像|壁纸|表情包).{0,12}(?:发给|发到|发送到|发来|发出来|贴出来|给我看看)|画(?!蛇添足)|绘制/],
-  ['video', /(?:发|发送|分享|播放|找|搜).{0,12}(?:视频|短片)|(?:视频|短片).{0,20}(?:发给|发到|发送到|发来|分享给|分享到)/],
+  ['image', /(?:发|发送|贴|甩|生成|处理|看看|看一下|看下|来|找|搜).{0,48}(?:图|图片|图像|照片|头像|壁纸|表情包)|(?:图|照片|头像|壁纸|表情包).{0,48}(?:发给|发到|发送到|发来|发出来|贴出来|给我看看)|画(?!蛇添足)|绘制/],
+  ['video', /(?:发|发送|分享|播放|找|搜).{0,48}(?:视频|短片)|(?:视频|短片).{0,48}(?:发给|发到|发送到|发来|分享给|分享到)/],
   ['audio', /语音|朗读|\baudio\b|\bvoice\b/i],
   ['music', /音乐|歌曲|唱一首|播放一首/],
   ['dice', /骰子|掷骰|摇骰/],
@@ -88,8 +89,8 @@ const negatedActionRules: Partial<Readonly<Record<IntentAction, RegExp>>> = Obje
   mute: /(?:不要|别|禁止|不许).{0,6}(?:禁言|闭嘴)|\b(?:do not|don't)\s+(?:mute|ban)\b/i,
   kick: /(?:不要|别|禁止|不许).{0,6}(?:踢出|踢走|移出群)|\b(?:do not|don't)\s+kick\b/i,
   recall: /(?:不要|别|禁止|不许).{0,6}撤回|\b(?:do not|don't)\s+(?:recall|delete)\b/i,
-  image: /(?:不要|别|禁止|不许|无需).{0,6}(?:画|绘制|生成|发送|发|贴|甩|来|找|搜|看).{0,12}(?:图|图片|图像|照片|头像|壁纸|表情包)?/,
-  video: /(?:不要|别|禁止|不许|无需).{0,6}(?:发|发送|分享|播放|找|搜).{0,12}(?:视频|短片)/,
+  image: /(?:不要|别|禁止|不许|无需).{0,6}(?:画|绘制|生成|发送|发|贴|甩|来|找|搜|看).{0,48}(?:图|图片|图像|照片|头像|壁纸|表情包)?/,
+  video: /(?:不要|别|禁止|不许|无需).{0,6}(?:发|发送|分享|播放|找|搜).{0,48}(?:视频|短片)/,
   audio: /(?:不要|别|禁止|不许|无需).{0,6}(?:发|发送|生成|用|语音|朗读)/,
   music: /(?:不要|别|禁止|不许|无需).{0,6}(?:发|发送|分享|播放|唱).{0,12}(?:音乐|歌曲|一首)/,
   dice: /(?:不要|别|禁止|不许|无需).{0,6}(?:掷|摇|扔|发|发送).{0,6}(?:骰子|骰)/,
@@ -116,11 +117,14 @@ export function extractIntentEvidence (input: IntentEvidenceInput): IntentEviden
     throw new TypeError('intent evidence input is invalid')
   }
   const pollVote = numberedVote(input.text)
+  const imageSuppressed = imageDiscussion.test(input.text) ||
+    imageLinksOnly.test(input.text) ||
+    (negatedActionRules.image?.test(input.text) ?? false)
   const actions = actionRules
     .filter(([action, pattern]) => (pattern.test(input.text) || (action === 'poll_vote' && pollVote !== undefined)) &&
       !(action === 'mute' && /解除.{0,6}禁言|取消.{0,6}禁言|解禁|\bunmute\b/i.test(input.text)) &&
       !(action === 'schedule_create' && (scheduleCancellation.test(input.text) || scheduleDiscussion.test(input.text))) &&
-      !(action === 'image' && (imageDiscussion.test(input.text) || imageLinksOnly.test(input.text))) &&
+      !(action === 'image' && imageSuppressed) &&
       !(negatedActionRules[action]?.test(input.text) ?? false))
     .map(([action]) => action)
   const mentionUserIds = [...new Set(input.mentions.map(mentionId))].slice(0, 32)
@@ -134,6 +138,7 @@ export function extractIntentEvidence (input: IntentEvidenceInput): IntentEviden
     trustedSources: Object.freeze(['current_request'] as const),
     actions: Object.freeze(actions),
     ...(pollVote === undefined ? {} : { pollVote }),
+    ...(imageSuppressed ? { imageSuppressed: true } : {}),
     mentionUserIds: Object.freeze(mentionUserIds),
     explicitTargetIds: Object.freeze(explicitTargetIds),
     replyMessageId: input.reply === null ? null : identifier(input.reply.messageId, 'reply message ID'),

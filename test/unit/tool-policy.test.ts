@@ -226,6 +226,7 @@ test('intent evidence recognizes only action-specific current-request evidence',
     ['帮我画图', 'image'],
     ['画一只猫', 'image'],
     ['找一张蓝天照片发给我', 'image'],
+    ['来个pixiv上高赞的蓝色星原二创图片', 'image'],
     ['来张猫咪图片', 'image'],
     ['搜一张风景壁纸给我看看', 'image'],
     ['把这张照片发给我', 'image'],
@@ -336,6 +337,18 @@ test('read-only, visible and cross-channel policy rows are fail closed', () => {
     definition: tools.picture, pictureSource: 'current_request',
     target: { kind: 'group', groupId: '9' }, intent: intent('发一张图片')
   }).kind, 'allow')
+  assert.equal(decide({
+    profile: 'compatible', definition: tools.picture, pictureSource: 'image_search',
+    target: { kind: 'group', groupId: '9' }, intent: intent('来个pixiv上高赞的蓝色星原二创')
+  }).kind, 'allow')
+  assert.equal(decide({
+    profile: 'compatible', definition: tools.picture, pictureSource: 'image_search',
+    target: { kind: 'group', groupId: '9' }, intent: intent('找一张猫咪图片，只要链接')
+  }).kind, 'deny')
+  assert.equal(decide({
+    profile: 'safe', definition: tools.picture, pictureSource: 'image_search',
+    target: { kind: 'group', groupId: '9' }, intent: intent('来个pixiv上高赞的蓝色星原二创')
+  }).kind, 'deny')
   assert.equal(decide({
     profile: 'strict', definition: tools.picture, pictureSource: 'image_search',
     target: { kind: 'group', groupId: '9' }, intent: intent('发一张图片')

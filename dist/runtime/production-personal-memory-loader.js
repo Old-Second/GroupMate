@@ -45,6 +45,12 @@ export async function initializeProductionPersonalMemoryRuntimeV1(options) {
         ...(options.groupLearningImplicitApproval === undefined
             ? {}
             : { groupLearningImplicitApproval: options.groupLearningImplicitApproval }),
-        ...(options.groupLearningDiagnostic === undefined ? {} : { groupLearningDiagnostic: options.groupLearningDiagnostic })
+        ...(options.groupLearningSilentApproval === undefined
+            ? {}
+            : { groupLearningSilentApproval: options.groupLearningSilentApproval }),
+        ...(options.groupLearningDiagnostic === undefined ? {} : { groupLearningDiagnostic: options.groupLearningDiagnostic }),
+        ...(options.cognitionConfig === undefined ? {} : { cognitionConfig: options.cognitionConfig }),
+        ...(options.cognitionDiagnostic === undefined ? {} : { cognitionDiagnostic: options.cognitionDiagnostic }),
+        ...(options.getMasterIds === undefined ? {} : { getMasterIds: options.getMasterIds })
     }));
 }

@@ -42,8 +42,10 @@ import { createDateTimeTool } from '../../tools/DateTimeTool.js'
 import { createUnitConvertTool } from '../../tools/UnitConvertTool.js'
 import { createGroupPollTool, createScheduledTaskTool } from '../../tools/GroupActivityTool.js'
 import { createSearchStickersTool, createSendStickerTool } from '../../tools/StickerTool.js'
+import { createSaveNoteTool } from '../../tools/NoteTool.js'
 import type { ActivityRecipientLookup, GroupActivityService } from '../activities/GroupActivityService.js'
 import type { StickerService } from '../stickers/sticker-service.js'
+import type { CognitionService } from '../cognition/cognition-service.js'
 import type { QqManagementCapabilities } from '../../tools/management-tool-support.js'
 
 export interface QueryToolRuntimeConfig {
@@ -126,6 +128,14 @@ export function createStickerDefinitions (
   return Object.freeze([
     createSearchStickersTool(stickerService),
     createSendStickerTool(services, stickerService)
+  ])
+}
+
+export function createNoteDefinitions (
+  cognitionService?: CognitionService
+): readonly ToolDefinition[] {
+  return Object.freeze([
+    createSaveNoteTool(cognitionService)
   ])
 }
 

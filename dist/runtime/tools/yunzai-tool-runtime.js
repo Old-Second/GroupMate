@@ -11,7 +11,7 @@ import { RedisIdempotencyStore } from './redis-idempotency-store.js';
 import { resolveToolRuntimeFacts } from './runtime-facts.js';
 import { resolveCrossChannelAccess } from './cross-channel-policy.js';
 import { selectedTtsConfigured, toolAvailableInScene } from './tool-availability.js';
-import { createManagementToolDefinitions, createGroupActivityDefinitions, createQueryToolRuntime, createStickerDefinitions, createToolRuntimeRegistry, createVisibleToolDefinitions } from './tool-runtime-factory.js';
+import { createManagementToolDefinitions, createGroupActivityDefinitions, createNoteDefinitions, createQueryToolRuntime, createStickerDefinitions, createToolRuntimeRegistry, createVisibleToolDefinitions } from './tool-runtime-factory.js';
 import { sessionAddressForTarget } from '../../tools/visible-tool-support.js';
 import { createYunzaiOutboundPortFactory } from '../presentation/yunzai-outbound-port.js';
 import { materializeYunzaiForwardMessage } from '../presentation/yunzai-forward-message.js';
@@ -975,7 +975,7 @@ export function createYunzaiToolRuntimeBridge(options) {
                 ? await currentMembers(event, facts.channel.groupId, signal) : new Map(),
             current: async (userId, signal) => facts.channel.kind === 'group'
                 ? await currentGroupMember(event.bot, facts.channel.groupId, userId, signal) : null
-        })), createStickerDefinitions(visibleToolServices, options.stickerService));
+        })), createStickerDefinitions(visibleToolServices, options.stickerService), createNoteDefinitions(options.cognitionService));
         const enabledTools = definitions
             .filter(definition => {
             if (!toolAvailableInScene(definition, initialFacts, options.config.disabledTools))
@@ -986,6 +986,10 @@ export function createYunzaiToolRuntimeBridge(options) {
                 return options.stickerService !== undefined &&
                     initialFacts.channel.kind === 'group' &&
                     options.stickerService.isAvailableForGroup(initialFacts.channel.groupId);
+            }
+            if (definition.name === 'saveNote') {
+                return options.cognitionService !== undefined &&
+                    options.cognitionService.currentConfig().enabled;
             }
             if (definition.name === 'draw')
                 return visibleToolServices.drawingAvailable;

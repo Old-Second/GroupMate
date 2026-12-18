@@ -680,9 +680,15 @@ try {
     })),
     groupLearningEnabled: () => Config.groupMemoryLearningEnabled !== false,
     groupLearningImplicitApproval: () => Config.groupMemoryAutoApprovalEnabled !== false,
+    groupLearningSilentApproval: () => Config.groupMemoryAutoApprovalEnabled !== false,
     groupLearningDiagnostic: diagnostic => runtimeLogger.info(Object.freeze({
       event: 'groupmate.group_memory.learning', ...diagnostic
     })),
+    cognitionConfig: () => Config,
+    cognitionDiagnostic: diagnostic => runtimeLogger.info(Object.freeze({
+      event: 'groupmate.cognition', ...diagnostic
+    })),
+    getMasterIds: async () => (await masterIds()).map(id => String(id)),
     candidateModel: Object.freeze({
       adapter: modelPort,
       model: () => normalizedText(Config.model, 128),
@@ -762,6 +768,7 @@ const productionAgent = initializeProductionYunzaiAgent({
     config: Config,
     redis: redisClient,
     ...(stickerService === null ? {} : { stickerService }),
+    ...(personalMemoryRuntime?.cognition === undefined ? {} : { cognitionService: personalMemoryRuntime.cognition }),
     getMasterIds: masterIds,
     getBotId: configuredBotId,
     getImages: async event => collectEventImageUrls(event),

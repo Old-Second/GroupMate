@@ -12,6 +12,7 @@ import type { PolicyFetch } from '../../src/runtime/tools/policy-fetch.js'
 import {
   createManagementToolDefinitions,
   createGroupActivityDefinitions,
+  createNoteDefinitions,
   createQueryToolRuntime,
   createStickerDefinitions,
   createVisibleToolDefinitions
@@ -85,6 +86,7 @@ function productionDefinitions () {
     ...createManagementToolDefinitions(management),
     ...createGroupActivityDefinitions(),
     ...createStickerDefinitions(visibleServices),
+    ...createNoteDefinitions(),
     ...query
   ])
 }
@@ -118,7 +120,8 @@ const validInputs: Readonly<Record<string, Readonly<Record<string, unknown>>>> =
   scheduledTask: { operation: 'list' },
   randomChoice: { items: ['A', 'B'], mode: 'pick', count: 1 },
   searchStickers: { query: '猫猫 疑惑', emotion: '', limit: 3 },
-  sendSticker: { stickerId: 1 }
+  sendSticker: { stickerId: 1 },
+  saveNote: { scope: 'personal', content: '以后叫我老王' }
 })
 
 function byName (name: string) {
@@ -129,7 +132,7 @@ function byName (name: string) {
 
 test('every production tool has explicit bounded scheduling metadata', () => {
   const definitions = productionDefinitions()
-  assert.equal(definitions.length, 33)
+  assert.equal(definitions.length, 34)
   for (const definition of definitions) {
     assert.ok(['read_only', 'visible_output', 'side_effect'].includes(definition.executionClass))
     assert.equal(typeof definition.retrySafe, 'boolean')

@@ -1,0 +1,349 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import type { ModelRequest, ModelTurn } from '../../src/agent/model/model-adapter.js'
+import { parseMemoryRetrievalResultV2 } from '../../src/agent/memory/memory-retrieval.js'
+import { projectMemoryRetrievalContextOutcomeV2 } from '../../src/agent/memory/memory-context-projection.js'
+import { ToolPolicyEngine } from '../../src/agent/tools/policy-engine.js'
+import { ToolRegistry } from '../../src/agent/tools/tool-registry.js'
+import type { AuthorizedToolContext, ToolRuntimeFacts } from '../../src/agent/tools/tool-context.js'
+import { extractIntentEvidence } from '../../src/runtime/tools/intent-evidence.js'
+import {
+  DEFAULT_COGNITION_RUNTIME_CONFIG,
+  resolveCognitionRuntimeConfig
+} from '../../src/runtime/cognition/cognition-config.js'
+import { CognitionStore } from '../../src/runtime/cognition/cognition-store.js'
+import { CognitionService } from '../../src/runtime/cognition/cognition-service.js'
+import { createSaveNoteTool } from '../../src/tools/NoteTool.js'
+
+function makeFacts (groupId = '90001', userId = '70001'): ToolRuntimeFacts {
+  return {
+    botId: '10000',
+    actor: { userId, role: 'member', isBotMaster: false },
+    channel: { kind: 'group', botId: '10000', groupId },
+    scope: { kind: 'group', groupId },
+    botGroupRole: 'member',
+    actorGroupRole: 'member',
+    targetRole: 'none',
+    targetIsBotMaster: false,
+    targetExists: true
+  }
+}
+
+function makeToolContext (facts: ToolRuntimeFacts): AuthorizedToolContext {
+  return {
+    runId: 'run-cognition-1',
+    callId: 'call-cognition-1',
+    snapshotId: 'snap-cognition-1',
+    facts,
+    target: facts.channel.kind === 'group'
+      ? { kind: 'group', groupId: facts.channel.groupId }
+      : { kind: 'private', userId: facts.actor.userId },
+    signal: new AbortController().signal
+  }
+}
+
+test('cognition config resolves defaults (500 msgs / 03:30 nightly) and clamps bounds', () => {
+  const defaults = resolveCognitionRuntimeConfig({})
+  assert.deepEqual(defaults, DEFAULT_COGNITION_RUNTIME_CONFIG)
+  assert.equal(defaults.maxMessages, 500)
+  assert.equal(defaults.nightlyHour, 3)
+  assert.equal(defaults.minMessages, 15)
+  assert.equal(defaults.groupProfileMaxChars, 300)
+  assert.equal(defaults.memberProfileMaxChars, 220)
+
+  const clamped = resolveCognitionRuntimeConfig({
+    cognitionDigestEnabled: false,
+    cognitionDigestMaxMessages: 99999,
+    cognitionDigestNightlyHour: 99,
+    cognitionDigestMinMessages: 0,
+    cognitionMaxNotesPerScope: 500
+  })
+  assert.equal(clamped.enabled, false)
+  assert.equal(clamped.maxMessages, 2_000)
+  assert.equal(clamped.nightlyHour, 23)
+  assert.equal(clamped.minMessages, 1)
+  assert.equal(clamped.maxNotesPerScope, 200)
+})
+
+test('high-water mark and nightly digest build core profiles, respect opt-outs, and project valid untrusted candidates', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'groupmate-cognition-'))
+  const store = new CognitionStore(path.join(dir, 'cognition.sqlite'))
+  const optedOutUsers = new Set<string>(['70002'])
+  let disabledGroup = ''
+  // Start at Beijing 2026-12-19 03:35:00 => UTC 2026-12-18 19:35:00
+  let nowMs = Date.parse('2026-12-18T19:35:00.000Z')
+  const digestCalls: ModelRequest[] = []
+
+  const service = new CognitionService({
+    store,
+    config: () => ({
+      cognitionDigestMaxMessages: 25,
+      cognitionDigestNightlyHour: 3,
+      cognitionDigestMinMessages: 5
+    }),
+    isGroupMemoryEnabled: (_acc, gid) => gid !== disabledGroup,
+    isUserOptedOut: (_acc, uid) => optedOutUsers.has(uid),
+    now: () => nowMs,
+    enableNightlyTimer: false,
+    digestModel: {
+      model: () => 'digest-model',
+      adapter: {
+        async complete (req: ModelRequest): Promise<ModelTurn> {
+          digestCalls.push(req)
+          return {
+            text: JSON.stringify({
+              groupProfile: {
+                summary: '这是一个偏二次元与硬件装机的熟人技术吹水群，氛围轻松。',
+                culture: '常刷抄底显卡梗和熬夜开组会梗。',
+                topics: '9800X3D 装机、蓝色星原二创、AI 折腾'
+              },
+              memberProfiles: [
+                { alias: 'u1', summary: '常用称呼老王，爱玩米游与硬件折腾，偏爱简短吐槽回复。' },
+                { alias: 'u2', summary: '应当被忽略的已关闭记忆成员' }
+              ]
+            }),
+            toolCalls: [],
+            finishReason: 'stop',
+            usage: { inputTokens: 300, outputTokens: 120, totalTokens: 420 }
+          }
+        }
+      }
+    }
+  })
+
+  try {
+    // Empty buffer at nightly hour makes 0 model calls
+    assert.equal(await service.runNightlyDigestIfDue('10000'), 0)
+    assert.equal(digestCalls.length, 0)
+
+    // Observe 6 messages across 2 speakers (70001 active, 70002 opted-out)
+    for (let i = 1; i <= 4; i += 1) {
+      service.observeGroupEvent({
+        group_id: '90001', user_id: '70001', self_id: '10000',
+        sender: { card: '老王' }, raw_message: `今天又研究了一下 9800X3D 装机配置第${i}版`
+      })
+    }
+    service.observeGroupEvent({
+      group_id: '90001', user_id: '70002', self_id: '10000',
+      sender: { nickname: '路人乙' }, raw_message: '我最近也在看主板行情'
+    })
+    service.observeGroupEvent({
+      group_id: '90001', user_id: '70001', self_id: '10000',
+      sender: { card: '老王' }, raw_message: '#长期记忆 状态' // commands ignored
+    })
+    assert.equal(store.countNewBuffered('90001'), 5)
+    assert.equal(digestCalls.length, 0)
+
+    // Still chatting right now (0 min quiet gap) -> nightly digest defers to avoid cutting active chat
+    assert.equal(await service.runNightlyDigestIfDue('10000'), 0)
+    assert.equal(digestCalls.length, 0)
+
+    // After 11 minutes of quiet (Beijing 03:46) -> nightly digest runs once and keeps overlap without re-counting
+    nowMs += 11 * 60_000
+    assert.equal(await service.runNightlyDigestIfDue('10000'), 1)
+    assert.equal(digestCalls.length, 1)
+    assert.equal(store.countNewBuffered('90001'), 0)
+    assert.equal(store.countBuffered('90001'), 5) // retained as overlap context for next batch
+    assert.equal(await service.runNightlyDigestIfDue('10000'), 0)
+    assert.equal(digestCalls.length, 1)
+
+    // Opted-out user 70002 must NOT have a member profile stored, and their nickname is anonymized in prompt
+    const userPrompt = String(digestCalls[0]!.messages.find(m => m.role === 'user')?.content ?? '')
+    assert.equal(userPrompt.includes('路人乙'), false)
+    assert.equal(store.getMemberProfile('90001', '70002'), null)
+    assert.ok(store.getMemberProfile('90001', '70001')?.summary.includes('老王'))
+
+    // saveNote tool validates via strict ToolRegistry, works for personal & group, blocks sensitive & opted-out
+    const noteTool = createSaveNoteTool(service)
+    new ToolRegistry([noteTool])
+    const engine = new ToolPolicyEngine()
+    const facts = makeFacts('90001', '70001')
+    assert.equal(engine.decide({
+      profile: 'compatible',
+      definition: noteTool,
+      input: { scope: 'personal', content: '以后叫我老王' },
+      target: { kind: 'group', groupId: '90001' },
+      facts,
+      intent: extractIntentEvidence({ text: '以后叫我老王吧', mentions: [], reply: null })
+    }).kind, 'allow')
+
+    const savedPersonal = await noteTool.execute({ scope: 'personal', content: '以后叫我老王，下周三考六级' }, makeToolContext(facts))
+    assert.equal(savedPersonal.status, 'success')
+    const savedGroup = await noteTool.execute({ scope: 'group', content: '本群每周六晚八点联机开黑' }, makeToolContext(facts))
+    assert.equal(savedGroup.status, 'success')
+    const syntheticKey = ['sk', '1234567890abcdef1234567890'].join('-')
+    const blockedSecret = await noteTool.execute({ scope: 'personal', content: `我的密码是 ${syntheticKey}` }, makeToolContext(facts))
+    assert.equal(blockedSecret.status, 'denied')
+    const blockedOptOut = await noteTool.execute({ scope: 'personal', content: '我喜欢喝美式' }, makeToolContext(makeFacts('90001', '70002')))
+    assert.equal(blockedOptOut.status, 'denied')
+
+    // Recall builds valid MemoryRetrievalCandidateV2 items that pass strict parser & untrusted projection
+    const candidates = service.buildRetrievalCandidates({
+      accountId: '10000',
+      isGroup: true,
+      groupId: '90001',
+      groupName: '装机吹水群',
+      userId: '70001',
+      displayName: '老王',
+      queryText: '晚上玩什么',
+      groupEnabled: true,
+      personalOptedOut: false
+    })
+    assert.equal(candidates.length, 4) // group profile + member profile + personal note + group note
+    const validated = parseMemoryRetrievalResultV2({
+      schemaVersion: 2,
+      status: 'completed',
+      mode: 'lexical',
+      candidates,
+      index: { lexical: 'fresh', vector: 'disabled', watermark: null }
+    })
+    const projected = projectMemoryRetrievalContextOutcomeV2(validated)
+    assert.equal(projected.items.length, 4)
+    assert.ok(projected.items.every(item => item.message.provenance.trust === 'untrusted'))
+
+    // Prefix cache stability: advancing wall-clock by 1 hour keeps rendered memory JSON byte-identical
+    nowMs += 3_600_000
+    const laterCandidates = service.buildRetrievalCandidates({
+      accountId: '10000',
+      isGroup: true,
+      groupId: '90001',
+      groupName: '装机吹水群',
+      userId: '70001',
+      displayName: '老王',
+      queryText: '晚上玩什么',
+      groupEnabled: true,
+      personalOptedOut: false
+    })
+    assert.equal(JSON.stringify(laterCandidates), JSON.stringify(candidates))
+
+    // Single-note deletion removes only the targeted note
+    const pNotesBefore = store.listExplicitNotes({ scopeKind: 'personal', groupId: '', userId: '70001' })
+    assert.equal(pNotesBefore.length, 1)
+    assert.equal(service.deleteNote({ scope: 'personal', groupId: '', userId: '70001', noteId: pNotesBefore[0]!.id }).ok, true)
+    assert.equal(store.listExplicitNotes({ scopeKind: 'personal', groupId: '', userId: '70001' }).length, 0)
+    // Re-save for downstream isolation assertions
+    await noteTool.execute({ scope: 'personal', content: '以后叫我老王，下周三考六级' }, makeToolContext(facts))
+
+    // Group isolation: group 90002 sees NO group 90001 profile/member/group-note, ONLY 70001's personal note
+    const otherGroup = service.buildRetrievalCandidates({
+      accountId: '10000',
+      isGroup: true,
+      groupId: '90002',
+      groupName: '另一个群',
+      userId: '70001',
+      displayName: '老王',
+      queryText: '晚上玩什么',
+      groupEnabled: true,
+      personalOptedOut: false
+    })
+    assert.equal(otherGroup.length, 1)
+    assert.match(otherGroup[0]!.text, /老王/)
+
+    // Disabled group returns 0 group candidates
+    disabledGroup = '90001'
+    const disabledRecall = service.buildRetrievalCandidates({
+      accountId: '10000',
+      isGroup: true,
+      groupId: '90001',
+      groupName: '装机吹水群',
+      userId: '70001',
+      displayName: '老王',
+      queryText: '晚上玩什么',
+      groupEnabled: false,
+      personalOptedOut: false
+    })
+    assert.equal(disabledRecall.length, 1) // personal note only
+
+    // Clearing group wipes group profile, member profiles, and group notes
+    service.clearGroup('90001')
+    assert.equal(store.getGroupProfile('90001'), null)
+    assert.equal(store.getMemberProfile('90001', '70001'), null)
+    assert.equal(store.listExplicitNotes({ scopeKind: 'group', groupId: '90001', userId: '' }).length, 0)
+  } finally {
+    service.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('quiet-gap debounce avoids cutting active chat and tail overlap carries context to the next batch', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'groupmate-cognition-overlap-'))
+  const store = new CognitionStore(path.join(dir, 'cognition.sqlite'))
+  const prompts: string[] = []
+  let nowMs = Date.parse('2026-12-18T10:00:00.000Z')
+
+  const service = new CognitionService({
+    store,
+    config: () => ({ cognitionDigestMaxMessages: 20 }),
+    now: () => nowMs,
+    enableNightlyTimer: false,
+    quietGapMs: 60,
+    overlapMessages: 3,
+    digestModel: {
+      model: () => 'digest-model',
+      adapter: {
+        async complete (req: ModelRequest): Promise<ModelTurn> {
+          prompts.push(String(req.messages.find(m => m.role === 'user')?.content ?? ''))
+          return {
+            text: JSON.stringify({
+              groupProfile: { summary: '技术群', culture: '爱玩梗', topics: '架构讨论' },
+              memberProfiles: []
+            }),
+            toolCalls: [],
+            finishReason: 'stop',
+            usage: { inputTokens: 100, outputTokens: 40, totalTokens: 140 }
+          }
+        }
+      }
+    }
+  })
+
+  try {
+    // 20 messages arrive rapidly: does NOT cut immediately (quiet-gap debounce pending)
+    for (let i = 1; i <= 20; i += 1) {
+      service.observeGroupEvent({
+        group_id: '91001', user_id: '70001', self_id: '10000',
+        sender: { card: '老王' }, raw_message: `第一批讨论消息第${i}条`
+      })
+    }
+    assert.equal(prompts.length, 0)
+
+    // Once chat pauses past quietGapMs (60ms), batch #1 flushes cleanly and keeps last 3 messages as overlap
+    await new Promise(resolve => setTimeout(resolve, 120))
+    await service.waitForIdle()
+    assert.equal(prompts.length, 1)
+    assert.equal(store.countNewBuffered('91001'), 0)
+    assert.equal(store.countBuffered('91001'), 3)
+
+    // Next batch arrives and digests: prompt #2 includes messages 18..20 as 【上批衔接上下文】!
+    nowMs += 60_000
+    service.observeGroupEvent({
+      group_id: '91001', user_id: '70001', self_id: '10000',
+      sender: { card: '老王' }, raw_message: '承接刚才话题的最终结论是选方案B'
+    })
+    assert.equal(await service.digestGroup('91001', '10000'), true)
+    assert.equal(prompts.length, 2)
+    assert.match(prompts[1]!, /上批衔接上下文（共 3 条/)
+    assert.match(prompts[1]!, /第一批讨论消息第18条/)
+    assert.match(prompts[1]!, /第一批讨论消息第20条/)
+    assert.match(prompts[1]!, /本批新增群聊记录（共 1 条）/)
+    assert.match(prompts[1]!, /选方案B/)
+
+    // Cold-start history seeding filters bot echo / commands / secrets and populates fresh group
+    const seeded = service.seedHistoryMessages('92002', '10000', [
+      { user_id: '10000', raw_message: '机器人自己的回复应忽略', time: 1766050000 },
+      { user_id: '70001', raw_message: '#群记忆 档案', time: 1766050010 },
+      { user_id: '70001', raw_message: `密码 ${['sk', '1234567890abcdef1234567890'].join('-')}`, time: 1766050020 },
+      { user_id: '70001', sender: { card: '老王' }, raw_message: '周末一起打副本吧', time: 1766050030 },
+      { user_id: '70003', sender: { nickname: '阿明' }, raw_message: '行啊我带奶妈号', time: 1766050040 }
+    ])
+    assert.equal(seeded, 2)
+    assert.equal(await service.digestGroup('92002', '10000'), true)
+    assert.notEqual(store.getGroupProfile('92002'), null)
+  } finally {
+    service.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

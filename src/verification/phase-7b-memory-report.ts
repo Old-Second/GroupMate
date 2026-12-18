@@ -7,6 +7,7 @@ import ts from 'typescript'
 import {
   createManagementToolDefinitions,
   createGroupActivityDefinitions,
+  createNoteDefinitions,
   createQueryToolRuntime,
   createStickerDefinitions,
   createVisibleToolDefinitions
@@ -111,6 +112,7 @@ export const PHASE_7B_PRODUCTION_TOOL_FACTORIES = Object.freeze([
   'createScheduledTaskTool',
   'createSearchStickersTool',
   'createSendStickerTool',
+  'createSaveNoteTool',
   'createSearchTool',
   'createRandomChoiceTool',
   'createDateTimeTool',
@@ -147,6 +149,7 @@ export const PHASE_7B_PRODUCTION_TOOL_NAMES = Object.freeze([
   'scheduledTask',
   'searchStickers',
   'sendSticker',
+  'saveNote',
   'search',
   'randomChoice',
   'dateTime',
@@ -474,6 +477,7 @@ export function collectPhase7bProductionToolNames (): readonly string[] {
     ...management,
     ...createGroupActivityDefinitions(),
     ...createStickerDefinitions(visibleServices),
+    ...createNoteDefinitions(),
     ...query
   ].map(definition => definition.name))
 }

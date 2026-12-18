@@ -1,0 +1,465 @@
+import { chmodSync, existsSync, mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+const SCHEMA_STATEMENTS = [
+    `CREATE TABLE IF NOT EXISTS cognition_buffer(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    speaker_name TEXT NOT NULL,
+    text TEXT NOT NULL,
+    observed_at_ms INTEGER NOT NULL
+  ) STRICT`,
+    'CREATE INDEX IF NOT EXISTS idx_cognition_buffer_group ON cognition_buffer(group_id, id)',
+    `CREATE TABLE IF NOT EXISTS group_profiles(
+    group_id TEXT PRIMARY KEY,
+    summary TEXT NOT NULL DEFAULT '',
+    culture TEXT NOT NULL DEFAULT '',
+    topics TEXT NOT NULL DEFAULT '',
+    updated_at_ms INTEGER NOT NULL,
+    digested_messages INTEGER NOT NULL DEFAULT 0
+  ) STRICT`,
+    `CREATE TABLE IF NOT EXISTS member_profiles(
+    group_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY(group_id, user_id)
+  ) STRICT`,
+    'CREATE INDEX IF NOT EXISTS idx_member_profiles_user ON member_profiles(user_id)',
+    `CREATE TABLE IF NOT EXISTS explicit_notes(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope_kind TEXT NOT NULL CHECK(scope_kind IN ('group', 'personal')),
+    group_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+  ) STRICT`,
+    'CREATE INDEX IF NOT EXISTS idx_explicit_notes_scope ON explicit_notes(scope_kind, group_id, user_id, updated_at_ms DESC)',
+    `CREATE VIRTUAL TABLE IF NOT EXISTS explicit_notes_fts USING fts5(
+    content,
+    tokenize='unicode61 remove_diacritics 2'
+  )`,
+    `CREATE TABLE IF NOT EXISTS cognition_digest_state(
+    group_id TEXT PRIMARY KEY,
+    last_digest_at_ms INTEGER NOT NULL,
+    last_digest_day TEXT NOT NULL,
+    last_digested_message_id INTEGER NOT NULL DEFAULT 0
+  ) STRICT`
+];
+function buildFtsQuery(raw) {
+    const cleaned = raw.replace(/[^\p{L}\p{N}\s]+/gu, ' ').trim();
+    if (cleaned === '')
+        return null;
+    const tokens = cleaned.split(/\s+/u).filter(t => t.length > 0).slice(0, 8);
+    if (tokens.length === 0)
+        return null;
+    return tokens.map(t => `"${t.replace(/"/g, '')}"`).join(' OR ');
+}
+function normalizeNoteKey(value) {
+    return value.trim().replace(/\s+/gu, ' ').replace(/[。.!！]+$/u, '').toLowerCase();
+}
+export class CognitionStore {
+    #db;
+    #closed = false;
+    constructor(dbPath) {
+        mkdirSync(path.dirname(dbPath), { recursive: true });
+        this.#db = new DatabaseSync(dbPath);
+        this.#db.exec('PRAGMA journal_mode = WAL');
+        this.#db.exec('PRAGMA synchronous = NORMAL');
+        this.#db.exec('PRAGMA busy_timeout = 3000');
+        this.#db.exec('PRAGMA cache_size = -64');
+        for (const stmt of SCHEMA_STATEMENTS) {
+            this.#db.exec(stmt);
+        }
+        const digestCols = this.#db.prepare('PRAGMA table_info(cognition_digest_state)').all()
+            .map(c => c.name);
+        if (!digestCols.includes('last_digested_message_id')) {
+            this.#db.exec('ALTER TABLE cognition_digest_state ADD COLUMN last_digested_message_id INTEGER NOT NULL DEFAULT 0');
+        }
+        if (existsSync(dbPath)) {
+            try {
+                chmodSync(dbPath, 0o600);
+            }
+            catch { }
+        }
+    }
+    close() {
+        if (this.#closed)
+            return;
+        this.#closed = true;
+        try {
+            this.#db.close();
+        }
+        catch { }
+    }
+    appendMessage(input) {
+        if (this.#closed)
+            return 0;
+        this.#db.prepare('INSERT INTO cognition_buffer(group_id, user_id, speaker_name, text, observed_at_ms) VALUES (?, ?, ?, ?, ?)').run(input.groupId, input.userId, input.speakerName, input.text, input.observedAtMs);
+        const countRow = this.#db.prepare('SELECT COUNT(*) AS cnt FROM cognition_buffer WHERE group_id = ?').get(input.groupId);
+        const cap = Math.max(input.maxBufferPerGroup + 200, 150);
+        if (countRow.cnt > cap) {
+            const drop = countRow.cnt - (input.maxBufferPerGroup + 150);
+            this.#db.prepare('DELETE FROM cognition_buffer WHERE id IN (SELECT id FROM cognition_buffer WHERE group_id = ? ORDER BY id ASC LIMIT ?)').run(input.groupId, drop);
+        }
+        return this.countNewBuffered(input.groupId);
+    }
+    countBuffered(groupId) {
+        if (this.#closed)
+            return 0;
+        const row = this.#db.prepare('SELECT COUNT(*) AS cnt FROM cognition_buffer WHERE group_id = ?').get(groupId);
+        return row.cnt;
+    }
+    countNewBuffered(groupId) {
+        if (this.#closed)
+            return 0;
+        const lastId = this.getDigestState(groupId)?.lastDigestedMessageId ?? 0;
+        const row = this.#db.prepare('SELECT COUNT(*) AS cnt FROM cognition_buffer WHERE group_id = ? AND id > ?').get(groupId, lastId);
+        return row.cnt;
+    }
+    latestMessageObservedAtMs(groupId) {
+        if (this.#closed)
+            return null;
+        const row = this.#db.prepare('SELECT MAX(observed_at_ms) AS max_ts FROM cognition_buffer WHERE group_id = ?').get(groupId);
+        return typeof row.max_ts === 'number' ? row.max_ts : null;
+    }
+    listGroupsWithBuffer(minNewMessages) {
+        if (this.#closed)
+            return Object.freeze([]);
+        const rows = this.#db.prepare(`
+      SELECT b.group_id
+      FROM cognition_buffer b
+      LEFT JOIN cognition_digest_state s ON s.group_id = b.group_id
+      WHERE b.id > COALESCE(s.last_digested_message_id, 0)
+      GROUP BY b.group_id
+      HAVING COUNT(*) >= ?
+      ORDER BY COUNT(*) DESC
+      LIMIT 64
+    `).all(minNewMessages);
+        return Object.freeze(rows.map(r => r.group_id));
+    }
+    takeBufferedMessages(groupId, limit) {
+        if (this.#closed)
+            return Object.freeze([]);
+        const rows = this.#db.prepare('SELECT id, group_id, user_id, speaker_name, text, observed_at_ms FROM cognition_buffer WHERE group_id = ? ORDER BY id ASC LIMIT ?').all(groupId, limit);
+        return Object.freeze(rows.map(r => Object.freeze({
+            id: r.id,
+            groupId: r.group_id,
+            userId: r.user_id,
+            speakerName: r.speaker_name,
+            text: r.text,
+            observedAtMs: r.observed_at_ms
+        })));
+    }
+    pruneKeepingOverlap(groupId, maxDigestedId, overlapCount) {
+        if (this.#closed)
+            return;
+        if (overlapCount <= 0) {
+            this.#db.prepare('DELETE FROM cognition_buffer WHERE group_id = ? AND id <= ?').run(groupId, maxDigestedId);
+            return;
+        }
+        const keepRows = this.#db.prepare('SELECT id FROM cognition_buffer WHERE group_id = ? AND id <= ? ORDER BY id DESC LIMIT ?').all(groupId, maxDigestedId, overlapCount);
+        if (keepRows.length === 0)
+            return;
+        const minKeepId = keepRows.at(-1).id;
+        this.#db.prepare('DELETE FROM cognition_buffer WHERE group_id = ? AND id < ?').run(groupId, minKeepId);
+    }
+    getGroupProfile(groupId) {
+        if (this.#closed)
+            return null;
+        const row = this.#db.prepare('SELECT group_id, summary, culture, topics, updated_at_ms, digested_messages FROM group_profiles WHERE group_id = ?').get(groupId);
+        if (row === undefined)
+            return null;
+        return Object.freeze({
+            groupId: row.group_id,
+            summary: row.summary,
+            culture: row.culture,
+            topics: row.topics,
+            updatedAtMs: row.updated_at_ms,
+            digestedMessages: row.digested_messages
+        });
+    }
+    upsertGroupProfile(input) {
+        const existing = this.getGroupProfile(input.groupId);
+        const digestedMessages = (existing?.digestedMessages ?? 0) + Math.max(0, input.addedMessages);
+        this.#db.prepare(`
+      INSERT INTO group_profiles(group_id, summary, culture, topics, updated_at_ms, digested_messages)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET
+        summary = excluded.summary,
+        culture = excluded.culture,
+        topics = excluded.topics,
+        updated_at_ms = excluded.updated_at_ms,
+        digested_messages = excluded.digested_messages
+    `).run(input.groupId, input.summary, input.culture, input.topics, input.updatedAtMs, digestedMessages);
+        return Object.freeze({
+            groupId: input.groupId,
+            summary: input.summary,
+            culture: input.culture,
+            topics: input.topics,
+            updatedAtMs: input.updatedAtMs,
+            digestedMessages
+        });
+    }
+    getMemberProfile(groupId, userId) {
+        if (this.#closed)
+            return null;
+        const row = this.#db.prepare('SELECT group_id, user_id, display_name, summary, updated_at_ms FROM member_profiles WHERE group_id = ? AND user_id = ?').get(groupId, userId);
+        if (row === undefined)
+            return null;
+        return Object.freeze({
+            groupId: row.group_id,
+            userId: row.user_id,
+            displayName: row.display_name,
+            summary: row.summary,
+            updatedAtMs: row.updated_at_ms
+        });
+    }
+    listMemberProfiles(groupId, limit = 30) {
+        if (this.#closed)
+            return Object.freeze([]);
+        const rows = this.#db.prepare('SELECT group_id, user_id, display_name, summary, updated_at_ms FROM member_profiles WHERE group_id = ? ORDER BY updated_at_ms DESC LIMIT ?').all(groupId, limit);
+        return Object.freeze(rows.map(r => Object.freeze({
+            groupId: r.group_id,
+            userId: r.user_id,
+            displayName: r.display_name,
+            summary: r.summary,
+            updatedAtMs: r.updated_at_ms
+        })));
+    }
+    upsertMemberProfile(input) {
+        this.#db.prepare(`
+      INSERT INTO member_profiles(group_id, user_id, display_name, summary, updated_at_ms)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(group_id, user_id) DO UPDATE SET
+        display_name = excluded.display_name,
+        summary = excluded.summary,
+        updated_at_ms = excluded.updated_at_ms
+    `).run(input.groupId, input.userId, input.displayName, input.summary, input.updatedAtMs);
+        return Object.freeze({
+            groupId: input.groupId,
+            userId: input.userId,
+            displayName: input.displayName,
+            summary: input.summary,
+            updatedAtMs: input.updatedAtMs
+        });
+    }
+    saveExplicitNote(input) {
+        const scopeGroupId = input.scopeKind === 'group' ? input.groupId : '';
+        const scopeUserId = input.scopeKind === 'personal' ? input.userId : '';
+        const existing = this.listExplicitNotes({
+            scopeKind: input.scopeKind,
+            groupId: scopeGroupId,
+            userId: scopeUserId,
+            limit: input.maxNotes + 10
+        });
+        const key = normalizeNoteKey(input.content);
+        const match = existing.find(item => normalizeNoteKey(item.content) === key);
+        if (match !== undefined) {
+            this.#db.prepare('UPDATE explicit_notes SET content = ?, updated_at_ms = ? WHERE id = ?')
+                .run(input.content, input.nowMs, match.id);
+            this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(match.id);
+            this.#db.prepare('INSERT INTO explicit_notes_fts(rowid, content) VALUES (?, ?)').run(match.id, input.content);
+            return Object.freeze({
+                record: Object.freeze({ ...match, content: input.content, updatedAtMs: input.nowMs }),
+                deduplicated: true
+            });
+        }
+        const res = this.#db.prepare('INSERT INTO explicit_notes(scope_kind, group_id, user_id, content, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)').run(input.scopeKind, scopeGroupId, scopeUserId, input.content, input.nowMs, input.nowMs);
+        const id = Number(res.lastInsertRowid);
+        this.#db.prepare('INSERT INTO explicit_notes_fts(rowid, content) VALUES (?, ?)').run(id, input.content);
+        if (existing.length + 1 > input.maxNotes) {
+            const excess = existing.length + 1 - input.maxNotes;
+            const toRemove = this.#db.prepare('SELECT id FROM explicit_notes WHERE scope_kind = ? AND group_id = ? AND user_id = ? ORDER BY updated_at_ms ASC LIMIT ?').all(input.scopeKind, scopeGroupId, scopeUserId, excess);
+            for (const row of toRemove) {
+                this.#db.prepare('DELETE FROM explicit_notes WHERE id = ?').run(row.id);
+                this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(row.id);
+            }
+        }
+        return Object.freeze({
+            record: Object.freeze({
+                id,
+                scopeKind: input.scopeKind,
+                groupId: scopeGroupId,
+                userId: scopeUserId,
+                content: input.content,
+                createdAtMs: input.nowMs,
+                updatedAtMs: input.nowMs
+            }),
+            deduplicated: false
+        });
+    }
+    listExplicitNotes(input) {
+        if (this.#closed)
+            return Object.freeze([]);
+        const scopeGroupId = input.scopeKind === 'group' ? input.groupId : '';
+        const scopeUserId = input.scopeKind === 'personal' ? input.userId : '';
+        const limit = input.limit ?? 20;
+        const rows = this.#db.prepare('SELECT id, scope_kind, group_id, user_id, content, created_at_ms, updated_at_ms FROM explicit_notes WHERE scope_kind = ? AND group_id = ? AND user_id = ? ORDER BY updated_at_ms DESC LIMIT ?').all(input.scopeKind, scopeGroupId, scopeUserId, limit);
+        return Object.freeze(rows.map(r => Object.freeze({
+            id: r.id,
+            scopeKind: r.scope_kind,
+            groupId: r.group_id,
+            userId: r.user_id,
+            content: r.content,
+            createdAtMs: r.created_at_ms,
+            updatedAtMs: r.updated_at_ms
+        })));
+    }
+    searchExplicitNotes(input) {
+        if (this.#closed || input.limit <= 0)
+            return Object.freeze([]);
+        const scopeGroupId = input.scopeKind === 'group' ? input.groupId : '';
+        const scopeUserId = input.scopeKind === 'personal' ? input.userId : '';
+        const results = [];
+        const seen = new Set();
+        const ftsQuery = buildFtsQuery(input.query);
+        if (ftsQuery !== null) {
+            try {
+                const rows = this.#db.prepare(`
+          SELECT n.id, n.scope_kind, n.group_id, n.user_id, n.content, n.created_at_ms, n.updated_at_ms
+          FROM explicit_notes_fts f
+          JOIN explicit_notes n ON n.id = f.rowid
+          WHERE explicit_notes_fts MATCH ?
+            AND n.scope_kind = ? AND n.group_id = ? AND n.user_id = ?
+          ORDER BY bm25(explicit_notes_fts) ASC, n.updated_at_ms DESC
+          LIMIT ?
+        `).all(ftsQuery, input.scopeKind, scopeGroupId, scopeUserId, input.limit);
+                for (const r of rows) {
+                    if (seen.has(r.id))
+                        continue;
+                    seen.add(r.id);
+                    results.push(Object.freeze({
+                        id: r.id,
+                        scopeKind: r.scope_kind,
+                        groupId: r.group_id,
+                        userId: r.user_id,
+                        content: r.content,
+                        createdAtMs: r.created_at_ms,
+                        updatedAtMs: r.updated_at_ms
+                    }));
+                }
+            }
+            catch { /* fall back to substring/recent scan */ }
+        }
+        // CJK substring fallback + recent explicit notes (explicit notes are high-signal, user-requested)
+        if (results.length < input.limit) {
+            const all = this.listExplicitNotes({
+                scopeKind: input.scopeKind,
+                groupId: scopeGroupId,
+                userId: scopeUserId,
+                limit: 40
+            });
+            const needle = input.query.trim().toLowerCase();
+            const cjkSubstrings = needle.length >= 2
+                ? all.filter(item => !seen.has(item.id) && (item.content.toLowerCase().includes(needle) ||
+                    needle.split(/\s+/u).some(part => part.length >= 2 && item.content.toLowerCase().includes(part))))
+                : [];
+            for (const item of cjkSubstrings) {
+                if (results.length >= input.limit)
+                    break;
+                seen.add(item.id);
+                results.push(item);
+            }
+            // Include most recent explicit notes so user instructions like "以后叫我老王" are always remembered
+            for (const item of all) {
+                if (results.length >= input.limit)
+                    break;
+                if (seen.has(item.id))
+                    continue;
+                seen.add(item.id);
+                results.push(item);
+            }
+        }
+        return Object.freeze(results);
+    }
+    deleteExplicitNote(id, scopeKind, groupId, userId) {
+        if (this.#closed)
+            return false;
+        const scopeGroupId = scopeKind === 'group' ? groupId : '';
+        const scopeUserId = scopeKind === 'personal' ? userId : '';
+        const res = this.#db.prepare('DELETE FROM explicit_notes WHERE id = ? AND scope_kind = ? AND group_id = ? AND user_id = ?').run(id, scopeKind, scopeGroupId, scopeUserId);
+        if (res.changes > 0) {
+            this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(id);
+            return true;
+        }
+        return false;
+    }
+    deleteGroupData(groupId) {
+        if (this.#closed)
+            return;
+        this.#db.prepare('DELETE FROM cognition_buffer WHERE group_id = ?').run(groupId);
+        this.#db.prepare('DELETE FROM group_profiles WHERE group_id = ?').run(groupId);
+        this.#db.prepare('DELETE FROM member_profiles WHERE group_id = ?').run(groupId);
+        this.#db.prepare('DELETE FROM cognition_digest_state WHERE group_id = ?').run(groupId);
+        const noteIds = this.#db.prepare("SELECT id FROM explicit_notes WHERE scope_kind = 'group' AND group_id = ?").all(groupId);
+        for (const row of noteIds) {
+            this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(row.id);
+        }
+        this.#db.prepare("DELETE FROM explicit_notes WHERE scope_kind = 'group' AND group_id = ?").run(groupId);
+    }
+    deleteAllUserData(userId) {
+        if (this.#closed)
+            return;
+        this.#db.prepare('DELETE FROM cognition_buffer WHERE user_id = ?').run(userId);
+        this.#db.prepare('DELETE FROM member_profiles WHERE user_id = ?').run(userId);
+        const noteIds = this.#db.prepare("SELECT id FROM explicit_notes WHERE scope_kind = 'personal' AND user_id = ?").all(userId);
+        for (const row of noteIds) {
+            this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(row.id);
+        }
+        this.#db.prepare("DELETE FROM explicit_notes WHERE scope_kind = 'personal' AND user_id = ?").run(userId);
+    }
+    getDigestState(groupId) {
+        if (this.#closed)
+            return null;
+        const row = this.#db.prepare('SELECT group_id, last_digest_at_ms, last_digest_day, last_digested_message_id FROM cognition_digest_state WHERE group_id = ?').get(groupId);
+        if (row === undefined)
+            return null;
+        return Object.freeze({
+            groupId: row.group_id,
+            lastDigestAtMs: row.last_digest_at_ms,
+            lastDigestDay: row.last_digest_day,
+            lastDigestedMessageId: row.last_digested_message_id
+        });
+    }
+    markDigested(groupId, day, nowMs, lastDigestedMessageId) {
+        if (this.#closed)
+            return;
+        this.#db.prepare(`
+      INSERT INTO cognition_digest_state(group_id, last_digest_at_ms, last_digest_day, last_digested_message_id)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET
+        last_digest_at_ms = excluded.last_digest_at_ms,
+        last_digest_day = excluded.last_digest_day,
+        last_digested_message_id = excluded.last_digested_message_id
+    `).run(groupId, nowMs, day, lastDigestedMessageId);
+    }
+    getGroupStats(groupId) {
+        if (this.#closed) {
+            return Object.freeze({
+                bufferedMessages: 0,
+                hasGroupProfile: false,
+                memberProfileCount: 0,
+                groupNoteCount: 0,
+                lastDigestAtMs: null,
+                lastDigestDay: null
+            });
+        }
+        const buffered = this.countNewBuffered(groupId);
+        const gp = this.getGroupProfile(groupId);
+        const mp = this.#db.prepare('SELECT COUNT(*) AS cnt FROM member_profiles WHERE group_id = ?').get(groupId).cnt;
+        const gn = this.#db.prepare("SELECT COUNT(*) AS cnt FROM explicit_notes WHERE scope_kind = 'group' AND group_id = ?").get(groupId).cnt;
+        const st = this.getDigestState(groupId);
+        return Object.freeze({
+            bufferedMessages: buffered,
+            hasGroupProfile: gp !== null && (gp.summary !== '' || gp.culture !== '' || gp.topics !== ''),
+            memberProfileCount: mp,
+            groupNoteCount: gn,
+            lastDigestAtMs: st?.lastDigestAtMs ?? null,
+            lastDigestDay: st?.lastDigestDay ?? null
+        });
+    }
+}

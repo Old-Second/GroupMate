@@ -169,6 +169,13 @@ const requiredGuobaFields = [
   'conversationPreferencesEnabled',
   'groupMemoryLearningEnabled',
   'groupMemoryAutoApprovalEnabled',
+  'cognitionDigestEnabled',
+  'cognitionDigestMaxMessages',
+  'cognitionDigestNightlyHour',
+  'cognitionDigestMinMessages',
+  'cognitionGroupProfileMaxChars',
+  'cognitionMemberProfileMaxChars',
+  'cognitionMaxNotesPerScope',
   'stickerLearningEnabled',
   'stickerPoolScope',
   'stickerMaxFileSizeMiB',
@@ -320,6 +327,18 @@ const expectedGuobaGroups = [
       'personalMemoryRecallTimeoutMs', 'personalMemoryOperationsStatus',
       'personalMemoryMaintenanceAction', 'conversationPreferencesEnabled', 'groupMemoryLearningEnabled',
       'groupMemoryAutoApprovalEnabled'
+    ]
+  },
+  {
+    label: '群认知档案与笔记',
+    fields: [
+      'cognitionDigestEnabled',
+      'cognitionDigestMaxMessages',
+      'cognitionDigestNightlyHour',
+      'cognitionDigestMinMessages',
+      'cognitionGroupProfileMaxChars',
+      'cognitionMemberProfileMaxChars',
+      'cognitionMaxNotesPerScope'
     ]
   },
   {
@@ -664,7 +683,7 @@ test('Guoba external service fields provide actionable setup references', () => 
   assert.match(serpOptions.find(option => option.value === 'azure')?.label ?? '', /退役/)
 })
 
-test('Guoba groups supported settings into twelve functional sections', () => {
+test('Guoba groups supported settings into thirteen functional sections', () => {
   const schemas = buildGuobaSchemas({
     vitsRoleOptions: [],
     voicevoxRoleOptions: [],

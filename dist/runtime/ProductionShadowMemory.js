@@ -272,7 +272,7 @@ export function createProductionShadowMemoryV1(options) {
             return;
         }
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 1_000);
+        const timeout = setTimeout(() => controller.abort(), 5_000);
         let stage = 'participant';
         try {
             const instant = options.now();

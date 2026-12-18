@@ -46,12 +46,14 @@ import { selectedTtsConfigured, toolAvailableInScene } from './tool-availability
 import {
   createManagementToolDefinitions,
   createGroupActivityDefinitions,
+  createNoteDefinitions,
   createQueryToolRuntime,
   createStickerDefinitions,
   createToolRuntimeRegistry,
   createVisibleToolDefinitions,
   type QueryToolRuntimeConfig
 } from './tool-runtime-factory.js'
+import type { CognitionService } from '../cognition/cognition-service.js'
 import type { GameQueryInput } from '../../tools/game-query-support.js'
 import type { QqManagementCapabilities } from '../../tools/management-tool-support.js'
 import type {
@@ -83,6 +85,7 @@ export interface YunzaiToolRuntimeBridgeOptions {
   readonly redis: RedisToolClient
   readonly groupActivities?: GroupActivityService
   readonly stickerService?: StickerService
+  readonly cognitionService?: CognitionService
   readonly policyFetch?: PolicyFetch
   readonly getMasterIds: () => Promise<readonly YunzaiValue[]>
   readonly getBotId: (event: unknown) => YunzaiValue
@@ -1203,7 +1206,8 @@ export function createYunzaiToolRuntimeBridge (
         current: async (userId, signal) => facts.channel.kind === 'group'
           ? await currentGroupMember(event.bot, facts.channel.groupId, userId, signal) : null
       })),
-      createStickerDefinitions(visibleToolServices, options.stickerService)
+      createStickerDefinitions(visibleToolServices, options.stickerService),
+      createNoteDefinitions(options.cognitionService)
     )
     const enabledTools = definitions
       .filter(definition => {
@@ -1213,6 +1217,10 @@ export function createYunzaiToolRuntimeBridge (
           return options.stickerService !== undefined &&
             initialFacts.channel.kind === 'group' &&
             options.stickerService.isAvailableForGroup(initialFacts.channel.groupId)
+        }
+        if (definition.name === 'saveNote') {
+          return options.cognitionService !== undefined &&
+            options.cognitionService.currentConfig().enabled
         }
         if (definition.name === 'draw') return visibleToolServices.drawingAvailable
         if (definition.name === 'processPicture') return visibleToolServices.pictureProcessingAvailable

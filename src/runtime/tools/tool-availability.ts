@@ -6,7 +6,7 @@ export const CONFIGURABLE_TOOL_NAMES = Object.freeze([
   'searchImage', 'searchVideo', 'searchMusic', 'imageCaption', 'draw', 'processPicture',
   'sendPicture', 'sendVideo', 'sendAvatar', 'sendMusic', 'sendAudioMessage', 'sendDice',
   'sendRPS', 'sendMessage', 'editCard', 'jinyan', 'kickOut', 'setTitle', 'handleMsg', 'randomChoice',
-  'dateTime', 'unitConvert', 'groupPoll', 'scheduledTask', 'searchStickers', 'sendSticker'
+  'dateTime', 'unitConvert', 'groupPoll', 'scheduledTask', 'searchStickers', 'sendSticker', 'saveNote'
 ])
 
 export function selectedTtsConfigured (config: Readonly<Record<string, unknown>>): boolean {

@@ -202,6 +202,13 @@ const defaultConfig = {
   stickerSendCooldownSeconds: 180,
   stickerSendDailyLimitPerGroup: 50,
   stickerSearchLimit: 5,
+  cognitionDigestEnabled: true,
+  cognitionDigestMaxMessages: 500,
+  cognitionDigestNightlyHour: 3,
+  cognitionDigestMinMessages: 15,
+  cognitionGroupProfileMaxChars: 300,
+  cognitionMemberProfileMaxChars: 220,
+  cognitionMaxNotesPerScope: 40,
   toolPrivateSendPolicy: 'master', // 工具发起私聊：disabled/master/everyone。
   toolCrossGroupSendPolicy: 'disabled', // 工具跨群发送：disabled/master/everyone。
   enableToolVideoDownload: false, // 是否允许智能模式下载并发送视频文件。默认只发链接和信息。
