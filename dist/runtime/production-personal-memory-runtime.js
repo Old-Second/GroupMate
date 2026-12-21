@@ -794,14 +794,19 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                         return personal;
                     }
                     const candidates = [];
+                    const seenTexts = new Set();
                     let tokens = 0;
                     let bytes = 0;
                     const maxItems = boundedInteger(options.recallMaxItems, DEFAULT_RECALL_ITEMS, MAX_RECALL_ITEMS);
                     const maxTokens = boundedInteger(options.recallMaxTokens, DEFAULT_RECALL_TOKENS, MAX_RECALL_TOKENS);
                     for (const candidate of [...cognitionCandidates, ...groupCandidates, ...personalCandidates]) {
+                        const normalizedText = candidate.text.replace(/\s+/gu, ' ').trim();
+                        if (normalizedText === '' || seenTexts.has(normalizedText))
+                            continue;
                         const size = Buffer.byteLength(JSON.stringify(candidate));
                         if (candidates.length >= maxItems || tokens + candidate.estimatedTokens > maxTokens || bytes + size > 32768)
                             continue;
+                        seenTexts.add(normalizedText);
                         candidates.push(candidate);
                         tokens += candidate.estimatedTokens;
                         bytes += size;
@@ -984,8 +989,41 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                     return handled;
                 }
             }),
-            ...(shadow === undefined ? {} : {
-                postReplyCandidate: shadow.postReplyCandidate, waitForCandidateIdle: shadow.waitForIdle
+            ...(shadow === undefined && cognition === undefined ? {} : {
+                postReplyCandidate: Object.freeze({
+                    enqueue: async (input) => {
+                        if (shadow !== undefined) {
+                            await shadow.postReplyCandidate.enqueue(input);
+                        }
+                        if (cognition !== undefined && input.event?.isGroup === false) {
+                            try {
+                                const ev = input.event;
+                                const evidence = input.prepared?.evidence;
+                                const text = typeof evidence?.speakerText === 'string' && evidence.speakerText.trim() !== ''
+                                    ? evidence.speakerText
+                                    : (typeof evidence?.currentRequestText === 'string' && evidence.currentRequestText.trim() !== ''
+                                        ? evidence.currentRequestText
+                                        : (typeof ev.msg === 'string' ? ev.msg : ''));
+                                const displayName = typeof ev.sender?.card === 'string' && ev.sender.card.trim() !== ''
+                                    ? ev.sender.card.trim()
+                                    : (typeof ev.sender?.nickname === 'string' ? ev.sender.nickname.trim() : '');
+                                cognition.observePrivateTurn({
+                                    accountId: String(ev.self_id ?? ev.bot?.uin ?? ''),
+                                    userId: String(ev.user_id ?? ''),
+                                    displayName,
+                                    text
+                                });
+                            }
+                            catch {
+                                // Private auto-cognition observation is best-effort and must never break chat or shadow memory.
+                            }
+                        }
+                    }
+                }),
+                waitForCandidateIdle: async () => {
+                    await shadow?.waitForIdle();
+                    await cognition?.waitForIdle();
+                }
             }),
             ...(groupLearning === undefined && cognition === undefined ? {} : {
                 groupObservation: Object.freeze({

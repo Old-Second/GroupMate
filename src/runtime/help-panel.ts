@@ -73,17 +73,17 @@ export function buildHelpPanelData (toggleMode?: string): readonly HelpPanelGrou
         Object.freeze({
           icon: 'list',
           title: '#群记忆 状态 / 档案 / 列表',
-          desc: '查看本群认知档案、成员画像与群笔记（管理员可开启/关闭，主人可立即归纳）'
+          desc: '默认自动采集与夜间归纳本群概况、热梗与成员画像，无需手动添加（管理员可关闭/遗忘）'
         }),
         Object.freeze({
           icon: 'list',
-          title: '#长期记忆 状态 / 档案 / 开启 / 关闭',
-          desc: '管理本人长期记忆与显式笔记，支持单条删除或忘记全部'
+          title: '#长期记忆 状态 / 档案 / 关闭',
+          desc: '群聊与私聊自动归纳个人画像，无需手动添加；可随时查看、关闭或删除全部'
         }),
         Object.freeze({
           icon: 'eye',
-          title: '#群文化 状态 / 列表 / 提议',
-          desc: '查看或提议本群话题偏好、语言约定与梗说明'
+          title: '#群文化 状态 / 列表',
+          desc: '查看本群自动沉淀的文化/梗与开关状态（也兼容手动提议与管理员审核）'
         })
       ])
     }),
@@ -93,7 +93,7 @@ export function buildHelpPanelData (toggleMode?: string): readonly HelpPanelGrou
         Object.freeze({
           icon: 'smiley-wink',
           title: '#群表情 状态 / 开启 / 关闭',
-          desc: '查看或开关本群 AI 表情包采集与发图（管理员/主人）'
+          desc: '自动收集群内高频表情并视觉打标入池，无需手动添加（管理员/主人可开关）'
         }),
         Object.freeze({
           icon: 'destroy',

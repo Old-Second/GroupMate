@@ -464,7 +464,9 @@ export class CognitionStore {
     deleteAllUserData(userId) {
         if (this.#closed)
             return;
-        this.#db.prepare('DELETE FROM cognition_buffer WHERE user_id = ?').run(userId);
+        const privateKey = `private:${userId}`;
+        this.#db.prepare('DELETE FROM cognition_buffer WHERE user_id = ? OR group_id = ?').run(userId, privateKey);
+        this.#db.prepare('DELETE FROM cognition_digest_state WHERE group_id = ?').run(privateKey);
         this.#db.prepare('DELETE FROM member_profiles WHERE user_id = ?').run(userId);
         const noteIds = this.#db.prepare("SELECT id FROM explicit_notes WHERE scope_kind = 'personal' AND user_id = ?").all(userId);
         for (const row of noteIds) {

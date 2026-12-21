@@ -1,13 +1,21 @@
 import { createHash } from 'node:crypto';
 import { formatGroupWhitelistStatus, isGroupAllowedForAiFeature } from '../ai-feature-whitelist.js';
 import { resolveCognitionRuntimeConfig } from './cognition-config.js';
-import { isSensitiveCognitionText, runCognitionDigest } from './cognition-digester.js';
+import { isSensitiveCognitionText, runCognitionDigest, runPrivateCognitionDigest } from './cognition-digester.js';
 const BEIJING_OFFSET_MS = 8 * 3_600_000;
 const NIGHTLY_CHECK_INTERVAL_MS = 15 * 60_000;
 const DEFAULT_QUIET_GAP_MS = 10 * 60_000;
 const DEFAULT_OVERLAP_MESSAGES = 20;
 const HARD_OVERFLOW_EXTRA_MESSAGES = 150;
 const CANDIDATE_TTL_MS = 30 * 86_400_000;
+const PRIVATE_PROFILE_GROUP_KEY = 'private';
+const PRIVATE_MAX_BUFFER = 25;
+const PRIVATE_HARD_EXTRA = 15;
+const PRIVATE_MIN_NIGHTLY = 6;
+const PRIVATE_OVERLAP = 6;
+function privateBufferKey(userId) {
+    return `${PRIVATE_PROFILE_GROUP_KEY}:${userId}`;
+}
 function sha256Hex(value) {
     return createHash('sha256').update(value).digest('hex');
 }
@@ -246,6 +254,21 @@ export class CognitionService {
             timer.unref();
         this.#quietTimers.set(groupId, timer);
     }
+    #schedulePrivateQuietDigest(userId, accountId) {
+        const scopeKey = privateBufferKey(userId);
+        if (this.#closed || this.#digestModel === undefined)
+            return;
+        this.#clearQuietTimer(scopeKey);
+        const timer = setTimeout(() => {
+            this.#quietTimers.delete(scopeKey);
+            if (this.#closed || this.#inFlightGroups.has(scopeKey))
+                return;
+            this.#trackTask(this.digestPrivateUser(userId, accountId).then(() => undefined));
+        }, this.#quietGapMs);
+        if (typeof timer.unref === 'function')
+            timer.unref();
+        this.#quietTimers.set(scopeKey, timer);
+    }
     async waitForIdle() {
         if (this.#activeTasks.size === 0)
             return;
@@ -304,6 +327,119 @@ export class CognitionService {
         });
         this.#activeTasks.add(tracked);
     }
+    observePrivateTurn(input) {
+        if (this.#closed)
+            return;
+        const cfg = this.currentConfig();
+        if (!cfg.enabled)
+            return;
+        const userId = normalizeId(input.userId);
+        const accountId = normalizeId(input.accountId);
+        if (userId === '')
+            return;
+        if (accountId !== '' && userId === accountId)
+            return;
+        if (this.#isUserOptedOut !== undefined && this.#isUserOptedOut(accountId, userId))
+            return;
+        const cleaned = input.text.replace(/\s+/gu, ' ').trim();
+        if (cleaned === '' || cleaned.startsWith('#') || cleaned.length < 2)
+            return;
+        const clipped = [...cleaned].slice(0, 180).join('');
+        if (isSensitiveCognitionText(clipped))
+            return;
+        const scopeKey = privateBufferKey(userId);
+        const triggerAt = Math.min(cfg.maxMessages, PRIVATE_MAX_BUFFER);
+        const speakerName = typeof input.displayName === 'string'
+            ? [...input.displayName.trim()].slice(0, 24).join('')
+            : '';
+        const newCount = this.#store.appendMessage({
+            groupId: scopeKey,
+            userId,
+            speakerName,
+            text: clipped,
+            observedAtMs: this.#now(),
+            maxBufferPerGroup: triggerAt
+        });
+        if (this.#digestModel !== undefined && !this.#inFlightGroups.has(scopeKey)) {
+            if (newCount >= triggerAt + PRIVATE_HARD_EXTRA) {
+                this.#clearQuietTimer(scopeKey);
+                this.#trackTask(this.digestPrivateUser(userId, accountId).then(() => undefined));
+            }
+            else if (newCount >= triggerAt) {
+                this.#schedulePrivateQuietDigest(userId, accountId);
+            }
+        }
+    }
+    async digestPrivateUser(userIdRaw, accountId = '') {
+        const userId = normalizeId(userIdRaw);
+        if (this.#closed || this.#digestModel === undefined || userId === '')
+            return false;
+        const scopeKey = privateBufferKey(userId);
+        if (this.#inFlightGroups.has(scopeKey))
+            return false;
+        const cfg = this.currentConfig();
+        if (!cfg.enabled)
+            return false;
+        if (this.#isUserOptedOut !== undefined && this.#isUserOptedOut(accountId, userId))
+            return false;
+        this.#clearQuietTimer(scopeKey);
+        this.#inFlightGroups.add(scopeKey);
+        try {
+            const overlap = Math.min(this.#overlapMessages, PRIVATE_OVERLAP);
+            const lastDigestedId = this.#store.getDigestState(scopeKey)?.lastDigestedMessageId ?? 0;
+            const allBuffered = this.#store.takeBufferedMessages(scopeKey, Math.min(cfg.maxMessages, PRIVATE_MAX_BUFFER) + PRIVATE_HARD_EXTRA + overlap);
+            const contextMessages = allBuffered.filter(m => m.id <= lastDigestedId).slice(-overlap);
+            const messages = allBuffered.filter(m => m.id > lastDigestedId);
+            if (messages.length === 0)
+                return false;
+            const existing = this.#store.getMemberProfile(PRIVATE_PROFILE_GROUP_KEY, userId);
+            const latestSpeakerName = [...messages].reverse().find(m => m.speakerName !== '')?.speakerName ??
+                existing?.displayName ?? '';
+            let failureReason = null;
+            const result = await runPrivateCognitionDigest({
+                contextMessages,
+                messages,
+                existingSummary: existing?.summary ?? '',
+                displayName: latestSpeakerName,
+                maxChars: cfg.memberProfileMaxChars,
+                port: Object.freeze({
+                    ...this.#digestModel,
+                    onFailure: (reason) => {
+                        failureReason = reason;
+                        this.#digestModel?.onFailure?.(reason);
+                    }
+                })
+            });
+            if (result === null || this.#closed) {
+                this.#onDiagnostic?.(Object.freeze({
+                    action: 'private_digest_failed',
+                    messageCount: messages.length,
+                    failureReason: failureReason ?? (this.#closed ? 'closed' : 'unknown')
+                }));
+                return false;
+            }
+            const nowMs = this.#now();
+            this.#store.upsertMemberProfile({
+                groupId: PRIVATE_PROFILE_GROUP_KEY,
+                userId,
+                displayName: latestSpeakerName || '本人',
+                summary: result.summary,
+                updatedAtMs: nowMs
+            });
+            const lastId = messages.at(-1).id;
+            this.#store.markDigested(scopeKey, beijingParts(nowMs).day, nowMs, lastId);
+            this.#store.pruneKeepingOverlap(scopeKey, lastId, overlap);
+            this.#onDiagnostic?.(Object.freeze({
+                action: 'private_digest_completed',
+                messageCount: messages.length,
+                contextOverlapCount: contextMessages.length
+            }));
+            return true;
+        }
+        finally {
+            this.#inFlightGroups.delete(scopeKey);
+        }
+    }
     async runNightlyDigestIfDue(accountId = '') {
         if (this.#closed || this.#digestModel === undefined)
             return 0;
@@ -314,24 +450,39 @@ export class CognitionService {
         const bj = beijingParts(nowMs);
         if (bj.hour !== cfg.nightlyHour || bj.minute < 25)
             return 0;
-        const groups = this.#store.listGroupsWithBuffer(cfg.minMessages);
+        const privateThreshold = Math.min(cfg.minMessages, PRIVATE_MIN_NIGHTLY);
+        const scopes = this.#store.listGroupsWithBuffer(privateThreshold);
         let digested = 0;
-        for (const groupId of groups) {
+        for (const scopeKey of scopes) {
             if (this.#closed)
                 break;
-            const state = this.#store.getDigestState(groupId);
+            const state = this.#store.getDigestState(scopeKey);
             if (state?.lastDigestDay === bj.day)
                 continue;
-            // Avoid cutting off late-night active chat unless nearing the end of the nightly hour
-            const latestMs = this.#store.latestMessageObservedAtMs(groupId);
+            const latestMs = this.#store.latestMessageObservedAtMs(scopeKey);
             if (latestMs !== null && nowMs - latestMs < this.#quietGapMs && bj.minute < 50)
                 continue;
-            if (!this.isGroupAllowedByWhitelist(groupId))
+            if (scopeKey.startsWith(`${PRIVATE_PROFILE_GROUP_KEY}:`)) {
+                const userId = normalizeId(scopeKey.slice(PRIVATE_PROFILE_GROUP_KEY.length + 1));
+                if (userId === '')
+                    continue;
+                if (this.#store.countNewBuffered(scopeKey) < privateThreshold)
+                    continue;
+                if (this.#isUserOptedOut !== undefined && this.#isUserOptedOut(accountId, userId))
+                    continue;
+                const ok = await this.digestPrivateUser(userId, accountId);
+                if (ok)
+                    digested += 1;
+                continue;
+            }
+            if (this.#store.countNewBuffered(scopeKey) < cfg.minMessages)
+                continue;
+            if (!this.isGroupAllowedByWhitelist(scopeKey))
                 continue;
             if (this.#isGroupMemoryEnabled !== undefined && accountId !== '' &&
-                !this.#isGroupMemoryEnabled(accountId, groupId))
+                !this.#isGroupMemoryEnabled(accountId, scopeKey))
                 continue;
-            const ok = await this.digestGroup(groupId, accountId);
+            const ok = await this.digestGroup(scopeKey, accountId);
             if (ok)
                 digested += 1;
         }
@@ -639,7 +790,23 @@ export class CognitionService {
                 }
             }
         }
-        // 2. Core Member Profile (strictly bound to current group + speaker QQ userId; resilient to group card changes)
+        // 2a. Personal cross-scene profile auto-summarized from private chats
+        if (!input.personalOptedOut && actorUserId !== '') {
+            const pp = this.#store.getMemberProfile(PRIVATE_PROFILE_GROUP_KEY, actorUserId);
+            if (pp !== null && pp.summary !== '') {
+                pushCandidate({
+                    idSeed: `cognition:personal_profile:${actorUserId}`,
+                    namespaceSeed: `cognition:personal:${actorUserId}`,
+                    kind: 'profile_fact',
+                    sensitivity: 'personal',
+                    consent: 'owner_policy',
+                    text: input.isGroup ? `【当前发言人个人画像】${pp.summary}` : `【本人长期个人画像】${pp.summary}`,
+                    updatedAtMs: pp.updatedAtMs,
+                    sourceKind: 'manual_user_input'
+                });
+            }
+        }
+        // 2b. Core Member Profile (strictly bound to current group + speaker QQ userId; resilient to group card changes)
         if (input.isGroup && validGroupId !== '' && groupWhitelisted && input.groupEnabled && !input.personalOptedOut && actorUserId !== '') {
             const mp = this.#store.getMemberProfile(validGroupId, actorUserId);
             if (mp !== null && mp.summary !== '') {
@@ -759,9 +926,16 @@ export class CognitionService {
         return lines.join('\n');
     }
     formatPersonalProfileSummary(groupId, userId) {
+        const privateProfile = this.#store.getMemberProfile(PRIVATE_PROFILE_GROUP_KEY, userId);
         const mp = groupId !== '' ? this.#store.getMemberProfile(groupId, userId) : null;
         const notes = this.#store.listExplicitNotes({ scopeKind: 'personal', groupId: '', userId, limit: 10 });
-        const lines = ['你的个人认知画像与笔记：'];
+        const lines = ['你的个人认知画像与笔记（均由对话自动归纳，无需手动添加）：'];
+        if (privateProfile !== null && privateProfile.summary !== '') {
+            lines.push(`- 跨群个人画像：${privateProfile.summary}`);
+        }
+        else {
+            lines.push('- 跨群个人画像：暂无（私聊积累后自动生成）');
+        }
         if (mp !== null && mp.summary !== '') {
             lines.push(`- 本群画像：${mp.summary}`);
         }
@@ -785,7 +959,9 @@ export class CognitionService {
         }
     }
     clearUser(userId) {
-        if (userId !== '')
+        if (userId !== '') {
+            this.#clearQuietTimer(privateBufferKey(userId));
             this.#store.deleteAllUserData(userId);
+        }
     }
 }

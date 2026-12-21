@@ -791,3 +791,196 @@ test('manual #群记忆 立即归纳 is strictly master-only and AI-heavy group 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('private-chat personal profile auto-digests, injects across scenes without cross-group leakage, respects opt-out, and clears cleanly', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'groupmate-private-cognition-'))
+  const store = new CognitionStore(path.join(dir, 'cognition.sqlite'))
+  const optedOut = new Set<string>()
+  const digestCalls: ModelRequest[] = []
+  let nowMs = Date.parse('2026-12-21T19:35:00.000Z') // Beijing 2026-12-22 03:35
+
+  const service = new CognitionService({
+    store,
+    config: () => ({
+      cognitionDigestEnabled: true,
+      cognitionDigestMaxMessages: 500,
+      cognitionDigestNightlyHour: 3,
+      cognitionDigestMinMessages: 15
+    }),
+    isUserOptedOut: (_acc, uid) => optedOut.has(uid),
+    now: () => nowMs,
+    enableNightlyTimer: false,
+    digestModel: {
+      model: () => 'digest-model',
+      adapter: {
+        async complete (req: ModelRequest): Promise<ModelTurn> {
+          digestCalls.push(req)
+          return {
+            text: JSON.stringify({
+              summary: '喜欢简洁回答，常聊 TypeScript 工程与夜间咖啡，不喜欢寒暄。'
+            }),
+            toolCalls: [],
+            finishReason: 'stop',
+            usage: { inputTokens: 80, outputTokens: 25, totalTokens: 105 }
+          }
+        }
+      }
+    }
+  })
+
+  try {
+    // Seed a group-specific member profile for group 91001 to assert it never leaks into 91002
+    store.upsertMemberProfile({
+      groupId: '91001',
+      userId: '70001',
+      displayName: '阿杰',
+      summary: '只在 91001 讨论的群内人设秘密',
+      updatedAtMs: nowMs
+    })
+
+    // Observe 6 normal private turns + 1 command + 1 credential message (last two ignored)
+    const turns = [
+      '以后回答我尽量简洁一点，不用客套',
+      '我晚上写 TypeScript 的时候喜欢喝美式',
+      '最近在折腾 SQLite FTS5 trigram 检索',
+      '我不喜欢太长的开头寒暄',
+      '周末通常看看科幻小说休息',
+      '平时更偏好直接给代码和结论',
+      '#长期记忆 状态',
+      `我的 api_key 是 ${['sk', '1234567890abcdefghijklmnop'].join('-')}`
+    ]
+    for (const text of turns) {
+      service.observePrivateTurn({ accountId: '10000', userId: '70001', displayName: '阿杰', text })
+    }
+    assert.equal(store.countNewBuffered('private:70001'), 6)
+
+    // Opted-out users are never buffered or digested
+    optedOut.add('70002')
+    service.observePrivateTurn({ accountId: '10000', userId: '70002', displayName: '关闭用户', text: '不应该被记录的私聊内容' })
+    assert.equal(store.countNewBuffered('private:70002'), 0)
+    assert.equal(await service.digestPrivateUser('70002', '10000'), false)
+
+    // Nightly digest picks up private:70001 at 6 messages (after quiet gap) while group threshold remains 15
+    nowMs += 11 * 60_000
+    const digested = await service.runNightlyDigestIfDue('10000')
+    assert.equal(digested, 1)
+    assert.equal(digestCalls.length, 1)
+    assert.equal(store.getMemberProfile('private', '70001')?.summary, '喜欢简洁回答，常聊 TypeScript 工程与夜间咖啡，不喜欢寒暄。')
+
+    // Private recall includes personal profile
+    const privateRecall = service.buildRetrievalCandidates({
+      accountId: '10000',
+      isGroup: false,
+      groupId: '',
+      groupName: null,
+      userId: '70001',
+      displayName: '阿杰',
+      queryText: '晚上喝什么',
+      groupEnabled: false,
+      personalOptedOut: false
+    })
+    assert.ok(privateRecall.some(c => c.text.includes('【本人长期个人画像】') && c.text.includes('TypeScript')))
+    assert.ok(!privateRecall.some(c => c.text.includes('91001 讨论的群内人设秘密')))
+
+    // Group 91002 recall includes cross-scene private profile but NEVER leaks Group 91001's member profile
+    const groupBRecall = service.buildRetrievalCandidates({
+      accountId: '10000',
+      isGroup: true,
+      groupId: '91002',
+      groupName: 'B群',
+      userId: '70001',
+      displayName: '阿杰',
+      queryText: '写代码',
+      groupEnabled: true,
+      personalOptedOut: false
+    })
+    assert.ok(groupBRecall.some(c => c.text.includes('【当前发言人个人画像】') && c.text.includes('TypeScript')))
+    assert.ok(!groupBRecall.some(c => c.text.includes('91001 讨论的群内人设秘密')))
+
+    // Opt-out blocks personal profile injection
+    const optedOutRecall = service.buildRetrievalCandidates({
+      accountId: '10000',
+      isGroup: false,
+      groupId: '',
+      groupName: null,
+      userId: '70001',
+      displayName: '阿杰',
+      queryText: '写代码',
+      groupEnabled: false,
+      personalOptedOut: true
+    })
+    assert.equal(optedOutRecall.length, 0)
+
+    // Summary shows both private profile and current group profile
+    const summary = service.formatPersonalProfileSummary('91001', '70001')
+    assert.match(summary, /跨群个人画像：.*TypeScript/)
+    assert.match(summary, /本群画像：.*91001 讨论的群内人设秘密/)
+    assert.match(summary, /无需手动添加/)
+
+    // clearUser wipes private buffer, digest state, private profile, group member profile, and personal notes
+    service.saveNote({ scope: 'personal', accountId: '10000', groupId: '', userId: '70001', content: '个人测试笔记' })
+    service.clearUser('70001')
+    assert.equal(store.countBuffered('private:70001'), 0)
+    assert.equal(store.getDigestState('private:70001'), null)
+    assert.equal(store.getMemberProfile('private', '70001'), null)
+    assert.equal(store.getMemberProfile('91001', '70001'), null)
+    assert.equal(store.listExplicitNotes({ scopeKind: 'personal', groupId: '', userId: '70001', limit: 10 }).length, 0)
+  } finally {
+    service.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('production runtime deduplicates identical memory text across cognition and canonical recall layers', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'groupmate-recall-dedup-'))
+  const runtime = await createProductionPersonalMemoryRuntimeV1({
+    botInstanceId: 'groupmate-production',
+    storageDirectory: dir,
+    deploymentMode: () => 'explicit',
+    recallMaxItems: () => 6,
+    recallMaxTokens: () => 1_200,
+    recallTimeoutMs: () => 150,
+    cognitionConfig: () => ({ cognitionDigestEnabled: true })
+  })
+  try {
+    const send = async (text: string) => {
+      const replies: string[] = []
+      await runtime.commands.handle({
+        event: {
+          isPrivate: true, isGroup: false, self_id: '10001', user_id: '20002',
+          message_id: `dedup-${Math.random().toString(36).slice(2, 8)}`,
+          sender: { user_id: '20002', nickname: '测试用户' }
+        },
+        text,
+        replyText: async value => { replies.push(value) },
+        sendPrivateFile: async () => undefined
+      })
+      return replies
+    }
+    await send('#长期记忆 开启')
+    await send('#长期记忆 记住 【本人长期个人画像】喜欢简洁回复')
+    runtime.cognition!.store.upsertMemberProfile({
+      groupId: 'private',
+      userId: '20002',
+      displayName: '测试用户',
+      summary: '喜欢简洁回复',
+      updatedAtMs: Date.now()
+    })
+    const result = parseMemoryRetrievalResultV2(await runtime.recallSource.recall({
+      request: { createdAt: new Date().toISOString(), sessionAddress: { botId: '10001' } },
+      event: { isGroup: false, self_id: '10001', user_id: '20002', sender: { user_id: '20002', nickname: '测试用户' } },
+      queryText: '简洁回复',
+      messageEvidence: {
+        schemaVersion: 1, prompt: '简洁回复', currentRequestText: '简洁回复', speakerText: '简洁回复',
+        imageUrls: [], currentMessageId: 'dedup-q', quotedMessageId: null,
+        hasReply: false, replyResolved: true, currentSegmentCount: 1, replySegmentCount: 0, ocrTexts: []
+      }
+    }))
+    assert.equal(result.status, 'completed')
+    const matching = result.candidates.filter(c => c.text.replace(/\s+/gu, ' ').trim() === '【本人长期个人画像】喜欢简洁回复')
+    assert.equal(matching.length, 1)
+  } finally {
+    await runtime.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
