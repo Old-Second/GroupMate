@@ -11,7 +11,7 @@ import { RedisIdempotencyStore } from './redis-idempotency-store.js';
 import { resolveToolRuntimeFacts } from './runtime-facts.js';
 import { resolveCrossChannelAccess } from './cross-channel-policy.js';
 import { selectedTtsConfigured, toolAvailableInScene } from './tool-availability.js';
-import { createManagementToolDefinitions, createGroupActivityDefinitions, createNoteDefinitions, createQueryToolRuntime, createStickerDefinitions, createToolRuntimeRegistry, createVisibleToolDefinitions } from './tool-runtime-factory.js';
+import { createManagementToolDefinitions, createGroupActivityDefinitions, createInteractionDefinitions, createNoteDefinitions, createQueryToolRuntime, createStickerDefinitions, createToolRuntimeRegistry, createVisibleToolDefinitions } from './tool-runtime-factory.js';
 import { sessionAddressForTarget } from '../../tools/visible-tool-support.js';
 import { createYunzaiOutboundPortFactory } from '../presentation/yunzai-outbound-port.js';
 import { materializeYunzaiForwardMessage } from '../presentation/yunzai-forward-message.js';
@@ -310,7 +310,8 @@ function queryConfig(config) {
         imageSearchSource: imageBackend(config),
         braveSearchApiKey: configText(config, 'braveSearchApiKey'),
         extraUrl: configText(config, 'extraUrl'),
-        preferDeepSeekFetch: configBoolean(config, 'preferDeepSeekFetch')
+        preferDeepSeekFetch: configBoolean(config, 'preferDeepSeekFetch'),
+        maxVisionImageDimension: finiteInteger(config.maxVisionImageDimension, 2_048, 512, 4_096)
     };
 }
 function throwIfAborted(signal) {
@@ -1022,7 +1023,29 @@ export function createYunzaiToolRuntimeBridge(options) {
                 ? await currentMembers(event, facts.channel.groupId, signal) : new Map(),
             current: async (userId, signal) => facts.channel.kind === 'group'
                 ? await currentGroupMember(event.bot, facts.channel.groupId, userId, signal) : null
-        })), createStickerDefinitions(visibleToolServices, options.stickerService), createNoteDefinitions(options.cognitionService));
+        })), createStickerDefinitions(visibleToolServices, options.stickerService), createNoteDefinitions(options.cognitionService), createInteractionDefinitions(async ({ target, emojiId }) => {
+            const bot = event.bot;
+            const sendApi = typeof bot?.sendApi === 'function'
+                ? bot.sendApi
+                : undefined;
+            if (sendApi === undefined)
+                return false;
+            const targetId = target === 'quoted'
+                ? ((input.messageEvidence !== undefined ? input.messageEvidence.quotedMessageId : await replyMessageId(event)) ?? '')
+                : String(event.message_id ?? '');
+            if (targetId === '')
+                return false;
+            try {
+                await sendApi.call(bot, 'set_msg_emoji_like', {
+                    message_id: Number(targetId) || targetId,
+                    emoji_id: Number(emojiId) || emojiId
+                });
+                return true;
+            }
+            catch {
+                return false;
+            }
+        }));
         const enabledTools = definitions
             .filter(definition => {
             if (!toolAvailableInScene(definition, initialFacts, options.config.disabledTools))

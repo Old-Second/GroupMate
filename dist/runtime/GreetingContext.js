@@ -1,4 +1,5 @@
 import { completeAuxiliaryText } from './auxiliary-completion-service.js';
+import { resolveQqFaceName } from './qq-face-table.js';
 /**
  * Bounded, context-aware prompts for the scheduled proactive greeting.
  *
@@ -67,8 +68,12 @@ function segmentText(segment) {
     }
     if (type === 'image')
         return '[图片]';
-    if (type === 'face')
-        return '[表情]';
+    if (type === 'face') {
+        const data = recordOf(ownValue(record, 'data'));
+        const id = data === null ? ownValue(record, 'id') : (ownValue(data, 'id') ?? ownValue(record, 'id'));
+        const name = resolveQqFaceName(id);
+        return name !== null ? `[表情:${name}]` : '[表情]';
+    }
     if (type === 'record')
         return '[语音]';
     if (type === 'video')

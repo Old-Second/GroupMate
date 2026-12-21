@@ -83,6 +83,9 @@ export function buildGuobaSchemas({ vitsRoleOptions, voicevoxRoleOptions, azureR
         field('groupMerge', '群会话合并', '开启后同一群成员共享模型会话；关闭后按群和用户隔离。', 'Switch'),
         field('hostImageLinkRefresh', '历史图片链接续签', '重放会话历史里的图片时，用宿主当前的签名参数换掉捕获时那一份。QQ 图片链接的签名约 57 分钟轮换一次，不续签会让整条请求被模型服务判为格式错误。关闭后历史图片按捕获时的链接原样重放，超过 10 分钟的会只保留文字。修改后需重启。', 'Switch'),
         field('lazyHistoryImages', '历史图片懒加载（省流稳缓存）', '开启后仅当轮直接发送图片给模型，历史轮次图片只保留轻量文字标记，显著降低视觉 Token 消耗、避免旧图链接过期并稳住前缀缓存；需要时模型可按需调用 imageCaption 识图。修改后需重启。', 'Switch'),
+        field('maxVisionImageDimension', '视觉识别图片边长上限（px）', '内置视觉识图与表情包本地编码的宽高上限（默认 2048，范围 512–4096），避免 4K 超长截图撑爆 Token 或被上游拒收。', 'InputNumber', { min: 512, max: 4096, step: 64 }),
+        field('messageDebounceMs', '连续消息防抖聚合毫秒', '同会话同用户在窗口内连发多条非命令普通消息时自动合并为一轮回复（默认 2000，设为 0 关闭）。', 'InputNumber', { min: 0, max: 8000, step: 200 }),
+        field('naturalBubbleSplit', '短聊自然分段气泡', '开启后对短口语回复（24～240 字，无代码块/列表/链接）按句安全拆成 2～3 条短气泡发出，保护成对括号和引号；长回复保持单条。', 'Switch'),
         field('hostImageLinkProbeBudgetMs', '历史图片存活探测预算', '续签后仍可能遇到宿主已经删除的图片文件，这类链接会一直让请求失败。这里是每次请求用于确认历史图片是否还在的总时间预算，范围 0 到 3000 毫秒；默认 500，0 表示不探测。超出预算就按可用处理，不影响回复。修改后需重启。', 'InputNumber', { min: 0, max: 3_000, step: 50 }),
         field('conversationPreserveTime', '会话保留秒数', 'Redis 会话过期时间；大于 0 时按秒过期，0 表示不设置自动过期。', 'InputNumber', { min: 0 }),
         divider('上下文压缩'),
@@ -115,6 +118,9 @@ export function buildGuobaSchemas({ vitsRoleOptions, voicevoxRoleOptions, azureR
         field('bymFuckPrompt', '反击行为设定', '命中反击触发词时附加的系统设定；内容会直接影响模型语气。', 'InputTextArea'),
         field('bymFuckRecall', '自动撤回反击回复', '开启后只撤回随机参与产生的反击回复，不撤回用户消息或普通错误提示。', 'Switch'),
         field('bymFuckRecallTime', '反击回复撤回秒数', '反击回复成功发送后等待多少秒撤回。', 'InputNumber', { min: 1, max: 3600 }),
+        field('enablePokeReply', '响应群内戳一戳', '开启后被群友戳一戳时短句回应（受群静音与冷却限制）。', 'Switch'),
+        field('pokeCooldownSeconds', '戳一戳回应冷却（秒）', '同一群两次戳一戳回应的最小间隔（默认 30，范围 5–600）。', 'InputNumber', { min: 5, max: 600 }),
+        field('pokeBackProbability', '戳一戳反戳概率（%）', '回应戳一戳后顺手反戳对方的概率（默认 30，0–100）。', 'InputNumber', { min: 0, max: 100 }),
         divider('长期记忆'),
         field('personalMemoryMode', '长期记忆模式', '默认自动：私聊和所有群默认注入个人记忆与群记忆，普通回复成功后记录可信的稳定本人事实，不需要用户审批。用户发送“#长期记忆 关闭”停止本人参与；群管理员发送“#群记忆 关闭”或“#群文化 关闭”停止当前群，关闭状态跨重启保留。显式模式只处理主动管理命令；影子候选不用于回答；完全关闭停用全部长期记忆。抽取产生独立模型用量，修改后需重启。', 'Select', {
             options: [

@@ -234,6 +234,7 @@ export function createHostChatPolicy (
         blacklist: normalizedStringList(config.blacklist),
         imgOcr: config.imgOcr === true,
         ...(config.enableVoiceAsr === undefined ? {} : { enableVoiceAsr: config.enableVoiceAsr !== false }),
+        ...(typeof config.messageDebounceMs === 'number' ? { messageDebounceMs: finiteInteger(config.messageDebounceMs, 2000, 0, 8000) } : {}),
         groupMerge: config.groupMerge === true,
         enableGroupContext: config.enableGroupContext === true,
         thinkingMode: configuredThinkingMode(config.apiThinkingMode),

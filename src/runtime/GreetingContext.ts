@@ -1,5 +1,6 @@
 import type { ModelMessage } from '../agent/model/model-adapter.js'
 import { completeAuxiliaryText } from './auxiliary-completion-service.js'
+import { resolveQqFaceName } from './qq-face-table.js'
 
 /**
  * Bounded, context-aware prompts for the scheduled proactive greeting.
@@ -115,7 +116,12 @@ function segmentText (segment: unknown): string {
     return typeof target === 'string' || typeof target === 'number' ? `@${target}` : '@'
   }
   if (type === 'image') return '[图片]'
-  if (type === 'face') return '[表情]'
+  if (type === 'face') {
+    const data = recordOf(ownValue(record, 'data'))
+    const id = data === null ? ownValue(record, 'id') : (ownValue(data, 'id') ?? ownValue(record, 'id'))
+    const name = resolveQqFaceName(id)
+    return name !== null ? `[表情:${name}]` : '[表情]'
+  }
   if (type === 'record') return '[语音]'
   if (type === 'video') return '[视频]'
   if (type === 'file') return '[文件]'

@@ -1,8 +1,7 @@
+import { bilibiliHeaders, createBuvidCookieCache } from '../runtime/tools/bilibili-http.js';
 import { readResourceKeys } from '../agent/tools/resource-key.js';
 import { httpUrl } from './search-result-support.js';
 import { boundedJson, boundedText, clampInteger, fixedOriginPolicy, invalidArguments, isToolResult, parseJsonResponse, readOnlyDefinition, request, textResult, upstreamFailure } from './query-tool-support.js';
-const BILIBILI_BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-const BUVID_TTL_MS = 6 * 60 * 60 * 1_000;
 export function bilibiliVideoId(value) {
     try {
         const url = new URL(value);
@@ -33,50 +32,12 @@ export function createSearchVideoTool(options) {
         '/x/web-interface/search/type',
         '/x/frontend/finger/spi'
     ]);
-    let cachedCookie = '';
-    let cachedCookieExpiresAt = 0;
-    const fetchBuvidCookie = async (signal) => {
-        const spi = await request(options.policyFetch, {
-            url: `${api.origin}/x/frontend/finger/spi`,
-            policy: api.policy, timeoutMs: 4_000, signal,
-            headers: {
-                referer: 'https://www.bilibili.com',
-                'user-agent': BILIBILI_BROWSER_UA,
-                accept: 'application/json, text/plain, */*'
-            }
-        });
-        if (isToolResult(spi))
-            return '';
-        const spiJson = parseJsonResponse(spi);
-        if (isToolResult(spiJson) || spiJson === null || typeof spiJson !== 'object')
-            return '';
-        const data = spiJson.data;
-        if (data === null || typeof data !== 'object')
-            return '';
-        const b3 = typeof data.b_3 === 'string' ? data.b_3 : '';
-        const b4 = typeof data.b_4 === 'string' ? data.b_4 : '';
-        const parts = [];
-        if (b3 !== '' && /^[\w.~=-]{8,256}$/.test(b3))
-            parts.push(`buvid3=${b3}`);
-        if (b4 !== '' && /^[\w.~=-]{8,256}$/.test(b4))
-            parts.push(`buvid4=${b4}`);
-        const cookie = parts.join('; ');
-        if (cookie !== '') {
-            cachedCookie = cookie;
-            cachedCookieExpiresAt = Date.now() + BUVID_TTL_MS;
-        }
-        return cookie;
-    };
+    const cookies = createBuvidCookieCache(options.policyFetch, api.origin, api.policy);
     const queryBilibiliSearch = async (keyword, signal, cookie) => {
         return await request(options.policyFetch, {
             url: `${api.origin}/x/web-interface/search/type?keyword=${encodeURIComponent(keyword)}&search_type=video`,
             policy: api.policy, timeoutMs: 5_000, signal,
-            headers: {
-                referer: 'https://www.bilibili.com',
-                'user-agent': BILIBILI_BROWSER_UA,
-                accept: 'application/json, text/plain, */*',
-                ...(cookie !== '' ? { cookie } : {})
-            }
+            headers: bilibiliHeaders(cookie)
         });
     };
     return readOnlyDefinition({
@@ -88,14 +49,14 @@ export function createSearchVideoTool(options) {
             const limit = clampInteger(input.limit, 1, 5, 5);
             if (keyword === '')
                 return invalidArguments('视频搜索关键词不能为空。');
-            const activeCookie = Date.now() < cachedCookieExpiresAt ? cachedCookie : '';
+            const activeCookie = await cookies.get(context.signal);
             let response = await queryBilibiliSearch(keyword, context.signal, activeCookie);
             let parsed = isToolResult(response) ? response : parseJsonResponse(response);
             const needsBuvidRetry = !context.signal.aborted && ((!isToolResult(response) && response.status === 412) ||
                 (!isToolResult(parsed) && parsed !== null && typeof parsed === 'object' &&
                     parsed.code === -412));
             if (needsBuvidRetry) {
-                const freshCookie = await fetchBuvidCookie(context.signal);
+                const freshCookie = await cookies.refresh(context.signal);
                 if (freshCookie !== '' && !context.signal.aborted) {
                     response = await queryBilibiliSearch(keyword, context.signal, freshCookie);
                     parsed = isToolResult(response) ? response : parseJsonResponse(response);

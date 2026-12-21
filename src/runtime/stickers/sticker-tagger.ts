@@ -6,6 +6,7 @@ import {
   type ModelUsage
 } from '../../agent/model/model-adapter.js'
 import { detectImageMagic } from './sticker-ingestor.js'
+import { inspectImageDimensions } from '../image-dimensions.js'
 import type { StickerRecord, StickerTagUpdate } from './sticker-store.js'
 
 export interface StickerTagModelPort {
@@ -117,7 +118,11 @@ function prepareStickerMedia (
         const bytes = readFileSync(blobPath)
         const detected = detectImageMagic(bytes)
         const mime = detected?.mimeType ?? record.mimeType
-        if (INLINE_MIME_TYPES.has(mime)) {
+        const dims = inspectImageDimensions(bytes)
+        const maxDim = 2_048
+        if (dims !== null && dims.format !== 'gif' && (dims.width > maxDim || dims.height > maxDim)) {
+          // Skip excessively large static images in inline tagging to protect vision budgets.
+        } else if (INLINE_MIME_TYPES.has(mime)) {
           return Object.freeze({
             record,
             transport: 'data_url' as const,

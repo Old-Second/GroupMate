@@ -1,5 +1,6 @@
 import { noteMemoryActivity } from './observability/memory-activity.js';
 import { getChatErrorPresentation } from './chat-error-presentation.js';
+import { MessageDebouncer } from './message-debounce.js';
 import { endAllConversations, endConversation, joinConversation, listConversations, resolveConversationCommandAddress } from './conversation-manager.js';
 import { ordinaryProfile } from './presentation/presentation-profile.js';
 import { normalizeSuggestions } from './presentation/reply-content.js';
@@ -458,6 +459,10 @@ function roleField(mode) {
 }
 export function createYunzaiChatController(options, conversationModePrefixes) {
     const rules = buildYunzaiChatRules(options.policy.entryMode(), conversationModePrefixes);
+    const debouncer = new MessageDebouncer({
+        windowMs: () => lastDebounceMs
+    });
+    let lastDebounceMs = 0;
     const controller = {
         rules,
         hostRules() {
@@ -477,6 +482,17 @@ export function createYunzaiChatController(options, conversationModePrefixes) {
                 : commandPrompt(event, /#(图片)?chat/);
             if (parsed === null)
                 return false;
+            const debounceMs = typeof current.messageDebounceMs === 'number' ? current.messageDebounceMs : 0;
+            const hasReply = Boolean(event.source || event.reply_id);
+            if (debounceMs > 0 && !hasReply && !parsed.forcePicture && !parsed.prompt.startsWith('#') && !parsed.prompt.startsWith('/')) {
+                lastDebounceMs = debounceMs;
+                const key = `${eventIsGroup(event) ? scalarId(event.group_id) : 'dm'}:${actorId(event)}`;
+                const debounced = await debouncer.enqueue(key, parsed.prompt);
+                if (debounced.merged)
+                    return;
+                await runOrdinaryChat(options, event, current, debounced.prompt, parsed.forcePicture);
+                return;
+            }
             await runOrdinaryChat(options, event, current, parsed.prompt, parsed.forcePicture);
         },
         async chatgpt1(event) {

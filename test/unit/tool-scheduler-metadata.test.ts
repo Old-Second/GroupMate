@@ -12,6 +12,7 @@ import type { PolicyFetch } from '../../src/runtime/tools/policy-fetch.js'
 import {
   createManagementToolDefinitions,
   createGroupActivityDefinitions,
+  createInteractionDefinitions,
   createNoteDefinitions,
   createQueryToolRuntime,
   createStickerDefinitions,
@@ -87,6 +88,7 @@ function productionDefinitions () {
     ...createGroupActivityDefinitions(),
     ...createStickerDefinitions(visibleServices),
     ...createNoteDefinitions(),
+    ...createInteractionDefinitions(),
     ...query
   ])
 }
@@ -113,6 +115,8 @@ const validInputs: Readonly<Record<string, Readonly<Record<string, unknown>>>> =
   queryStarRail: { userId: '70002', uid: '', character: '' },
   searchImage: { q: 'private image query', limit: 2 },
   searchVideo: { keyword: 'private video query', limit: 2 },
+  readBilibiliVideo: { urlOrBvid: 'BV1xx411c7mD' },
+  reactToMessage: { emoji: '赞', target: 'current' },
   searchMusic: { keyword: 'private music query', limit: 2 },
   imageCaption: { imageUrl: 'https://image.example/private.png', userId: '', question: 'secret?' },
   dateTime: { operation: 'now', value: '', other: '', timeZone: 'UTC', targetTimeZone: 'UTC', seconds: 0 },
@@ -133,7 +137,7 @@ function byName (name: string) {
 
 test('every production tool has explicit bounded scheduling metadata', () => {
   const definitions = productionDefinitions()
-  assert.equal(definitions.length, 35)
+  assert.equal(definitions.length, 37)
   for (const definition of definitions) {
     assert.ok(['read_only', 'visible_output', 'side_effect'].includes(definition.executionClass))
     assert.equal(typeof definition.retrySafe, 'boolean')

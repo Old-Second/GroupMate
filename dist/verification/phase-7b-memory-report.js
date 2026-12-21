@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import ts from 'typescript';
-import { createManagementToolDefinitions, createGroupActivityDefinitions, createNoteDefinitions, createQueryToolRuntime, createStickerDefinitions, createVisibleToolDefinitions } from '../runtime/tools/tool-runtime-factory.js';
+import { createManagementToolDefinitions, createGroupActivityDefinitions, createInteractionDefinitions, createNoteDefinitions, createQueryToolRuntime, createStickerDefinitions, createVisibleToolDefinitions } from '../runtime/tools/tool-runtime-factory.js';
 import { PolicyFetch } from '../runtime/tools/policy-fetch.js';
 import { buildGuobaSchemas } from '../runtime/guoba-schema.js';
 import { MEMORY_HOT_CACHE_STATIC_BYTES } from '../agent/memory/redis-memory-hot-cache.js';
@@ -89,6 +89,7 @@ export const PHASE_7B_PRODUCTION_TOOL_FACTORIES = Object.freeze([
     'createSearchStickersTool',
     'createSendStickerTool',
     'createSaveNoteTool',
+    'createReactMessageTool',
     'createSearchTool',
     'createRandomChoiceTool',
     'createDateTimeTool',
@@ -102,6 +103,7 @@ export const PHASE_7B_PRODUCTION_TOOL_FACTORIES = Object.freeze([
     'createQueryStarRailTool',
     'createSearchImageTool',
     'createSearchVideoTool',
+    'createBilibiliVideoTool',
     'createSearchMusicTool',
     'createImageCaptionTool'
 ]);
@@ -126,6 +128,7 @@ export const PHASE_7B_PRODUCTION_TOOL_NAMES = Object.freeze([
     'searchStickers',
     'sendSticker',
     'saveNote',
+    'reactToMessage',
     'search',
     'randomChoice',
     'dateTime',
@@ -139,6 +142,7 @@ export const PHASE_7B_PRODUCTION_TOOL_NAMES = Object.freeze([
     'queryStarRail',
     'searchImage',
     'searchVideo',
+    'readBilibiliVideo',
     'searchMusic',
     'imageCaption'
 ]);
@@ -283,6 +287,7 @@ export function collectPhase7bProductionToolNames() {
         ...createGroupActivityDefinitions(),
         ...createStickerDefinitions(visibleServices),
         ...createNoteDefinitions(),
+        ...createInteractionDefinitions(),
         ...query
     ].map(definition => definition.name));
 }

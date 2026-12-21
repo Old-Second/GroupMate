@@ -25,6 +25,12 @@ const defaultConfig = {
   // 重放历史图片时用宿主当前的签名参数换掉捕获时那一份。
   hostImageLinkRefresh: true,
   lazyHistoryImages: true,
+  maxVisionImageDimension: 2048,
+  messageDebounceMs: 2000,
+  naturalBubbleSplit: true,
+  enablePokeReply: true,
+  pokeCooldownSeconds: 30,
+  pokeBackProbability: 30,
   // 每次请求用于确认历史图片是否仍被宿主保留的总预算，0 表示不探测。
   hostImageLinkProbeBudgetMs: 500,
   quoteReply: true,

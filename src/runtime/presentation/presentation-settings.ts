@@ -38,6 +38,7 @@ export interface PresentationSettings {
   readonly enableSuggestedResponses: boolean
   readonly forwardReasoning: boolean
   readonly forwardToolDetails: boolean
+  readonly naturalBubbleSplit?: boolean
   readonly blockWords: readonly string[]
   readonly promptBlockWords: readonly string[]
   readonly tts: TtsPresentationSettings
@@ -57,6 +58,7 @@ export interface PresentationSettingsSource {
     enableSuggestedResponses: boolean
     forwardReasoning: boolean
     forwardToolDetails?: boolean
+    naturalBubbleSplit?: boolean
     blockWords: readonly string[]
     promptBlockWords: readonly string[]
     defaultUsePicture: boolean
@@ -321,6 +323,7 @@ export function createPresentationSettingsPort (
         ),
         forwardReasoning,
         forwardToolDetails: booleanValue(config.forwardToolDetails, forwardReasoning),
+        ...(config.naturalBubbleSplit === undefined ? {} : { naturalBubbleSplit: config.naturalBubbleSplit === true }),
         blockWords: normalizedWords(config.blockWords),
         promptBlockWords: normalizedWords(config.promptBlockWords),
         tts,

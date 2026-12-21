@@ -158,6 +158,9 @@ const requiredGuobaFields = [
   'groupMerge',
   'hostImageLinkRefresh',
   'lazyHistoryImages',
+  'maxVisionImageDimension',
+  'messageDebounceMs',
+  'naturalBubbleSplit',
   'hostImageLinkProbeBudgetMs',
   'conversationPreserveTime',
   'personalMemoryMode',
@@ -281,6 +284,9 @@ const requiredGuobaFields = [
   'bymFuckPrompt',
   'bymFuckRecall',
   'bymFuckRecallTime',
+  'enablePokeReply',
+  'pokeCooldownSeconds',
+  'pokeBackProbability',
   'bymFuckList',
   'bymFuckBlacklist',
   'sunoSessToken',
@@ -305,7 +311,8 @@ const expectedGuobaGroups = [
       'apiStream', 'apiMaxToken', 'apiContextWindowTokens', 'apiThinkingMode', 'apiReasoningEffort',
       'forwardReasoning', 'forwardToolDetails', 'openAiForceUseReverse', 'enableGroupContext',
       'groupContextLength', 'groupContextTip', 'groupMerge',
-      'hostImageLinkRefresh', 'lazyHistoryImages', 'hostImageLinkProbeBudgetMs',
+      'hostImageLinkRefresh', 'lazyHistoryImages', 'maxVisionImageDimension',
+      'messageDebounceMs', 'naturalBubbleSplit', 'hostImageLinkProbeBudgetMs',
       'conversationPreserveTime'
     ]
   },
@@ -328,7 +335,8 @@ const expectedGuobaGroups = [
       'greetingDailyPerGroup', 'proactiveHourlyGlobal', 'helloPrompt', 'helloUseGroupContext',
       'enableBYM', 'bymRecognizeLeadingAlias', 'participationMode', 'participationActiveGroups', 'bymRate', 'bymDisableGroup', 'bymThinkingMode',
       'bymReasoningEffort', 'bymPreset', 'bymFuckList', 'bymFuckBlacklist',
-      'bymFuckPrompt', 'bymFuckRecall', 'bymFuckRecallTime'
+      'bymFuckPrompt', 'bymFuckRecall', 'bymFuckRecallTime',
+      'enablePokeReply', 'pokeCooldownSeconds', 'pokeBackProbability'
     ]
   },
   {

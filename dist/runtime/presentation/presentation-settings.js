@@ -176,6 +176,7 @@ export function createPresentationSettingsPort(source) {
                 enableSuggestedResponses: booleanValue(config.enableSuggestedResponses, DEFAULTS.enableSuggestedResponses),
                 forwardReasoning,
                 forwardToolDetails: booleanValue(config.forwardToolDetails, forwardReasoning),
+                ...(config.naturalBubbleSplit === undefined ? {} : { naturalBubbleSplit: config.naturalBubbleSplit === true }),
                 blockWords: normalizedWords(config.blockWords),
                 promptBlockWords: normalizedWords(config.promptBlockWords),
                 tts,

@@ -47,6 +47,7 @@ import { selectedTtsConfigured, toolAvailableInScene } from './tool-availability
 import {
   createManagementToolDefinitions,
   createGroupActivityDefinitions,
+  createInteractionDefinitions,
   createNoteDefinitions,
   createQueryToolRuntime,
   createStickerDefinitions,
@@ -456,7 +457,8 @@ function queryConfig (config: Readonly<Record<string, unknown>>): QueryToolRunti
     imageSearchSource: imageBackend(config),
     braveSearchApiKey: configText(config, 'braveSearchApiKey'),
     extraUrl: configText(config, 'extraUrl'),
-    preferDeepSeekFetch: configBoolean(config, 'preferDeepSeekFetch')
+    preferDeepSeekFetch: configBoolean(config, 'preferDeepSeekFetch'),
+    maxVisionImageDimension: finiteInteger(config.maxVisionImageDimension, 2_048, 512, 4_096)
   }
 }
 
@@ -1254,7 +1256,27 @@ export function createYunzaiToolRuntimeBridge (
           ? await currentGroupMember(event.bot, facts.channel.groupId, userId, signal) : null
       })),
       createStickerDefinitions(visibleToolServices, options.stickerService),
-      createNoteDefinitions(options.cognitionService)
+      createNoteDefinitions(options.cognitionService),
+      createInteractionDefinitions(async ({ target, emojiId }) => {
+        const bot = event.bot
+        const sendApi = typeof bot?.sendApi === 'function'
+          ? bot.sendApi as (api: string, params: Readonly<Record<string, unknown>>) => Promise<unknown>
+          : undefined
+        if (sendApi === undefined) return false
+        const targetId = target === 'quoted'
+          ? ((input.messageEvidence !== undefined ? input.messageEvidence.quotedMessageId : await replyMessageId(event)) ?? '')
+          : String(event.message_id ?? '')
+        if (targetId === '') return false
+        try {
+          await sendApi.call(bot, 'set_msg_emoji_like', {
+            message_id: Number(targetId) || targetId,
+            emoji_id: Number(emojiId) || emojiId
+          })
+          return true
+        } catch {
+          return false
+        }
+      })
     )
     const enabledTools = definitions
       .filter(definition => {

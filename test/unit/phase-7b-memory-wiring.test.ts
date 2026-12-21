@@ -42,6 +42,7 @@ const EXPECTED_TOOL_FACTORIES = Object.freeze([
   'createSearchStickersTool',
   'createSendStickerTool',
   'createSaveNoteTool',
+  'createReactMessageTool',
   'createSearchTool',
     'createRandomChoiceTool',
   'createDateTimeTool',
@@ -55,6 +56,7 @@ const EXPECTED_TOOL_FACTORIES = Object.freeze([
   'createQueryStarRailTool',
   'createSearchImageTool',
   'createSearchVideoTool',
+  'createBilibiliVideoTool',
   'createSearchMusicTool',
   'createImageCaptionTool'
 ])
@@ -80,6 +82,7 @@ const EXPECTED_TOOL_NAMES = Object.freeze([
   'searchStickers',
   'sendSticker',
   'saveNote',
+  'reactToMessage',
   'search',
   'randomChoice',
   'dateTime',
@@ -93,6 +96,7 @@ const EXPECTED_TOOL_NAMES = Object.freeze([
   'queryStarRail',
   'searchImage',
   'searchVideo',
+  'readBilibiliVideo',
   'searchMusic',
   'imageCaption'
 ])

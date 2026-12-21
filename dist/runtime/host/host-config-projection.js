@@ -10,6 +10,7 @@ export function projectPresentationSafeConfig(config) {
         enableMd: config.enableMd === true,
         enableSuggestedResponses: config.enableSuggestedResponses === true,
         forwardReasoning: config.forwardReasoning !== false,
+        ...(config.naturalBubbleSplit === undefined ? {} : { naturalBubbleSplit: config.naturalBubbleSplit === true }),
         blockWords: normalizedStringList(config.blockWords),
         promptBlockWords: normalizedStringList(config.promptBlockWords),
         defaultUsePicture: config.defaultUsePicture === true,

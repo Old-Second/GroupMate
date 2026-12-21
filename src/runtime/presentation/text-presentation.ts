@@ -22,23 +22,78 @@ function filterResponseChunk (value: string): string | null {
   return value.trim().replace(/^<EMPTY>|<EMPTY>$/g, '').trim() || null
 }
 
+const PAIRED_OPEN_TO_CLOSE: Readonly<Record<string, string>> = Object.freeze({
+  '(': ')',
+  '（': '）',
+  '[': ']',
+  '【': '】',
+  '《': '》',
+  '「': '」',
+  '"': '"',
+  '“': '”'
+})
+const PAIRED_CLOSE_SET = new Set(Object.values(PAIRED_OPEN_TO_CLOSE))
+
+function splitOutsideDelimiters (
+  value: string,
+  maximum: number,
+  delimiters: ReadonlySet<string>
+): readonly { readonly text: string; readonly delimiter: string }[] {
+  const stack: string[] = []
+  const chunks: Array<{ readonly text: string; readonly delimiter: string }> = []
+  let start = 0
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]!
+    const expectedClose = stack.at(-1)
+    if (ch === expectedClose) {
+      stack.pop()
+      continue
+    }
+    if (Object.hasOwn(PAIRED_OPEN_TO_CLOSE, ch)) {
+      stack.push(PAIRED_OPEN_TO_CLOSE[ch]!)
+      continue
+    }
+    if (PAIRED_CLOSE_SET.has(ch) && expectedClose !== undefined) continue
+    if (stack.length === 0 && delimiters.has(ch)) {
+      if (ch === '?' && (value[i - 1] === '?' || value[i + 1] === '?')) continue
+      chunks.push(Object.freeze({ text: value.slice(start, i), delimiter: ch }))
+      start = i + 1
+      if (chunks.length >= maximum - 1) break
+    }
+  }
+  chunks.push(Object.freeze({ text: value.slice(start), delimiter: '' }))
+  return chunks
+}
+
+export function splitNaturalBubbles (
+  value: string,
+  options: Readonly<{ readonly maxParts?: number; readonly maxTotalChars?: number }> = {}
+): readonly string[] {
+  const trimmed = value.trim()
+  const maxParts = Math.min(Math.max(Math.trunc(options.maxParts ?? 3), 1), 5)
+  const maxTotalChars = options.maxTotalChars ?? 240
+  const length = codePointLength(trimmed)
+  if (length < 24 || length > maxTotalChars || maxParts <= 1) return Object.freeze([trimmed])
+  if (trimmed.includes('```') || /https?:\/\//i.test(trimmed)) return Object.freeze([trimmed])
+  if (/^\s*(?:[-*+]|\d+[.)、]|\|)/m.test(trimmed)) return Object.freeze([trimmed])
+
+  const delimiters = new Set(['。', '！', '？', '\n'])
+  const raw = splitOutsideDelimiters(trimmed, maxParts, delimiters)
+  const parts: string[] = []
+  for (const item of raw) {
+    const suffix = item.delimiter === '？' || item.delimiter === '！' ? item.delimiter : ''
+    const filtered = filterResponseChunk(`${item.text}${suffix}`)
+    if (filtered !== null) parts.push(filtered)
+  }
+  return parts.length >= 2 ? Object.freeze(parts.slice(0, maxParts)) : Object.freeze([trimmed])
+}
+
 export function splitProactiveText (
   value: string,
   maximum: number
 ): readonly string[] {
-  const regex = /(?<!\?)[。？\n](?!\?)/g
-  const raw: Array<{ readonly text: string; readonly delimiter: string }> = []
-  let lastIndex = 0
-  let match: RegExpExecArray | null
-  while ((match = regex.exec(value)) !== null) {
-    if (raw.length >= maximum - 1) break
-    raw.push(Object.freeze({
-      text: value.slice(lastIndex, match.index),
-      delimiter: match[0]
-    }))
-    lastIndex = match.index + match[0].length
-  }
-  raw.push(Object.freeze({ text: value.slice(lastIndex), delimiter: '' }))
+  const delimiters = new Set(['。', '？', '\n'])
+  const raw = splitOutsideDelimiters(value, maximum, delimiters)
   const parts: string[] = []
   for (const item of raw.slice(0, maximum)) {
     const filtered = filterResponseChunk(

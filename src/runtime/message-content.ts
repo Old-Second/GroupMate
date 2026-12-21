@@ -1,4 +1,6 @@
 import { publicModelImageUrl } from '../agent/model/model-adapter.js'
+import { formatJsonCardSummary } from './json-card-parser.js'
+import { resolveQqFaceName } from './qq-face-table.js'
 
 const MAX_FIELD_CHARACTERS = 500
 const MAX_CONTENT_CHARACTERS = 12000
@@ -317,8 +319,12 @@ function normalizeSegment (
       if (name && qq) return `@${name}(${qq})`
       return `@${name || qq || '未知用户'}`
     }
-    case 'face':
-      return withDetail('表情', getFirstScalar(segment, ['name', 'text', 'id']))
+    case 'face': {
+      const explicitName = getFirstScalar(segment, ['name', 'text'])
+      const rawId = segmentField(segment, 'id')
+      const resolvedName = explicitName || resolveQqFaceName(rawId) || getBoundedMetadataScalar(rawId)
+      return withDetail('表情', resolvedName)
+    }
     case 'image': {
       const image = getFirstMediaReference(segment, ['url', 'file'])
       imageSlots.push(image || null)
@@ -330,8 +336,11 @@ function normalizeSegment (
       return withDetail('语音', getFirstScalar(segment, ['name', 'file_name', 'text']))
     case 'video':
       return withDetail('视频', getFirstScalar(segment, ['name', 'file_name', 'text']))
-    case 'json':
+    case 'json': {
+      const summary = formatJsonCardSummary(segmentField(segment, 'data') ?? segmentField(segment, 'content'))
+      if (summary !== null) return summary
       return withDetail('JSON卡片', getFirstScalar(segment, ['summary', 'title', 'text', 'content', 'data']))
+    }
     case 'xml':
       return withDetail('XML卡片', getFirstScalar(segment, ['summary', 'title', 'text', 'content', 'data']))
     case 'forward':

@@ -354,9 +354,23 @@ export function normalizeGuobaConfigValue(key, value) {
         }
         return value;
     }
-    if (key === 'lazyHistoryImages') {
+    if (key === 'lazyHistoryImages' || key === 'naturalBubbleSplit' || key === 'enablePokeReply') {
         if (typeof value !== 'boolean') {
-            throw new TypeError('历史图片懒加载配置无效。');
+            throw new TypeError('聊天交互开关配置无效。');
+        }
+        return value;
+    }
+    const interactionBounds = {
+        maxVisionImageDimension: [512, 4_096, '视觉识别图片边长上限'],
+        messageDebounceMs: [0, 8_000, '连续消息防抖聚合毫秒'],
+        pokeCooldownSeconds: [5, 600, '戳一戳回应冷却'],
+        pokeBackProbability: [0, 100, '戳一戳反戳概率']
+    };
+    const interactionBound = interactionBounds[key];
+    if (interactionBound !== undefined) {
+        const [min, max, label] = interactionBound;
+        if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) {
+            throw new TypeError(`${label}配置无效。`);
         }
         return value;
     }

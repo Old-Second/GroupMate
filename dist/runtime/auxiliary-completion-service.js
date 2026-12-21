@@ -1,13 +1,13 @@
-const DEFAULT_OUTPUT_TOKENS = Object.freeze({ random_greeting: 128, suggestion: 512 });
+const DEFAULT_OUTPUT_TOKENS = Object.freeze({ random_greeting: 128, suggestion: 512, poke_reply: 64, bym_gate: 256 });
 /**
  * Input side of the per-call budget. This path has no RunBudget, so without a
  * cap here a caller could hand it an unbounded prompt. Both callers build their
  * messages from already-bounded parts and stay well inside these numbers; the
  * caps are a hard boundary for the service, not a routine truncation point.
  */
-const MAX_INPUT_BYTES = Object.freeze({ random_greeting: 32 * 1_024, suggestion: 64 * 1_024 });
+const MAX_INPUT_BYTES = Object.freeze({ random_greeting: 32 * 1_024, suggestion: 64 * 1_024, poke_reply: 8 * 1_024, bym_gate: 32 * 1_024 });
 const PURPOSES = Object.freeze([
-    'random_greeting', 'suggestion'
+    'random_greeting', 'suggestion', 'poke_reply', 'bym_gate'
 ]);
 const MAX_TIMEOUT_MS = 120_000;
 const MAX_OUTPUT_BYTES = 64 * 1_024;

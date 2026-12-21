@@ -4,7 +4,7 @@ import { EMPTY_PRESENTATION_TRACE } from '../../agent/contracts/presentation-tra
 import { aggregatePresentationResults } from './presentation-result.js';
 import { buildChatSuggestionButtonRequest, normalizeCitationForwards, normalizeReasoningView, normalizeSuggestions } from './reply-content.js';
 import { BLOCKED_RESPONSE_MESSAGE, CANCELLED_MESSAGE, POSTPROCESS_EMPTY_MESSAGE, responseIsBlocked, SESSION_PERSISTENCE_FAILED_MESSAGE } from './response-presentation-safety.js';
-import { citationForwardPart, codePointLength, plainTextPart, repairCodeFences, splitProactiveText, textPart } from './text-presentation.js';
+import { citationForwardPart, codePointLength, plainTextPart, repairCodeFences, splitNaturalBubbles, splitProactiveText, textPart } from './text-presentation.js';
 import { executionTraceForwardPart, selectExecutionTrace } from './execution-trace-presentation.js';
 import { deliverWithDefiniteRetry } from './yunzai-outbound-port.js';
 import { presentTtsReply } from './tts-reply-presentation.js';
@@ -175,15 +175,25 @@ async function presentOrdinary(dependencies, input, text, executionTrace) {
                 ...(input.signal === undefined ? {} : { signal: input.signal })
             }));
         }
-        const atoms = await input.hooks.convertText({
-            text,
-            enableRobotAt: input.settings.enableRobotAt,
-            enableMarkdown: input.settings.enableMarkdown
-        });
-        children.push(await deliverLogicalPart(port, textPart(atoms), {
-            ...(quote === undefined ? {} : { quoteMessageId: quote }),
-            ...(input.signal === undefined ? {} : { signal: input.signal })
-        }));
+        const bubbles = input.settings.naturalBubbleSplit === true
+            ? splitNaturalBubbles(text, { maxParts: 3, maxTotalChars: 240 })
+            : Object.freeze([text]);
+        for (let index = 0; index < bubbles.length; index += 1) {
+            const bubble = bubbles[index];
+            const atoms = await input.hooks.convertText({
+                text: bubble,
+                enableRobotAt: input.settings.enableRobotAt,
+                enableMarkdown: input.settings.enableMarkdown
+            });
+            children.push(await deliverLogicalPart(port, textPart(atoms), {
+                ...(index === 0 && quote !== undefined ? { quoteMessageId: quote } : {}),
+                ...(input.signal === undefined ? {} : { signal: input.signal })
+            }));
+            if (index + 1 < bubbles.length && !input.signal?.aborted) {
+                const delayMs = 350 + Math.floor(Math.min(Math.max(dependencies.random(), 0), 0.999) * 400);
+                await dependencies.sleep(delayMs, input.signal);
+            }
+        }
     }
     if (executionTrace.segments.length > 0) {
         children.push(await deliverLogicalPart(port, executionTraceForwardPart(executionTrace), {

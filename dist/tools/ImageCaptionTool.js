@@ -1,5 +1,6 @@
 import { readResourceKeys } from '../agent/tools/resource-key.js';
 import { detectImageMagic } from '../runtime/stickers/sticker-ingestor.js';
+import { prepareBoundedImageDataUrl } from '../runtime/image-dimensions.js';
 import { decodeText, fixedOriginPolicy, isToolResult, openImagePolicy, readOnlyDefinition, request, textResult, upstreamFailure } from './query-tool-support.js';
 const MAX_VISION_INLINE_BYTES = 6 * 1_024 * 1_024;
 const SUPPORTED_VISION_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -68,7 +69,16 @@ export function createImageCaptionTool(options) {
                 if (!SUPPORTED_VISION_MIME.has(mime)) {
                     return upstreamFailure('暂不支持该图片格式的视觉识别。', false);
                 }
-                const dataUrl = `data:${mime};base64,${Buffer.from(image.body).toString('base64')}`;
+                const bounded = await prepareBoundedImageDataUrl(image.body, mime, {
+                    maxDimension: options.maxVisionImageDimension ?? 2_048,
+                    maxBytes: MAX_VISION_INLINE_BYTES
+                });
+                if (!bounded.ok) {
+                    return upstreamFailure(bounded.reason === 'too_wide_or_tall'
+                        ? '图片分辨率过高，暂时无法直接识别。'
+                        : '图片体积过大或为空，暂时无法识别。', false);
+                }
+                const dataUrl = bounded.dataUrl;
                 const prompt = question !== ''
                     ? `请结合这张图片准确简洁地回答：${question}`
                     : '请简明准确地描述这张图片的主要画面与图中文字。';

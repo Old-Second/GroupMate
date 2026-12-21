@@ -5,7 +5,7 @@ import type {
   ModelTurn
 } from '../agent/model/model-adapter.js'
 
-export type AuxiliaryCompletionPurpose = 'random_greeting' | 'suggestion'
+export type AuxiliaryCompletionPurpose = 'random_greeting' | 'suggestion' | 'poke_reply' | 'bym_gate'
 
 export interface AuxiliaryCompletionInput {
   readonly purpose: AuxiliaryCompletionPurpose
@@ -25,7 +25,7 @@ export interface AuxiliaryCompletionServiceOptions {
 }
 
 const DEFAULT_OUTPUT_TOKENS: Readonly<Record<AuxiliaryCompletionPurpose, number>> =
-  Object.freeze({ random_greeting: 128, suggestion: 512 })
+  Object.freeze({ random_greeting: 128, suggestion: 512, poke_reply: 64, bym_gate: 256 })
 /**
  * Input side of the per-call budget. This path has no RunBudget, so without a
  * cap here a caller could hand it an unbounded prompt. Both callers build their
@@ -33,9 +33,9 @@ const DEFAULT_OUTPUT_TOKENS: Readonly<Record<AuxiliaryCompletionPurpose, number>
  * caps are a hard boundary for the service, not a routine truncation point.
  */
 const MAX_INPUT_BYTES: Readonly<Record<AuxiliaryCompletionPurpose, number>> =
-  Object.freeze({ random_greeting: 32 * 1_024, suggestion: 64 * 1_024 })
+  Object.freeze({ random_greeting: 32 * 1_024, suggestion: 64 * 1_024, poke_reply: 8 * 1_024, bym_gate: 32 * 1_024 })
 const PURPOSES: readonly AuxiliaryCompletionPurpose[] = Object.freeze([
-  'random_greeting', 'suggestion'
+  'random_greeting', 'suggestion', 'poke_reply', 'bym_gate'
 ])
 const MAX_TIMEOUT_MS = 120_000
 const MAX_OUTPUT_BYTES = 64 * 1_024

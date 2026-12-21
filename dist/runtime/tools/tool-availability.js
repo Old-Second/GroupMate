@@ -1,9 +1,9 @@
 import { resolveDeepSeekToolsAuth } from './deepseek-tool-client.js';
 export const CONFIGURABLE_TOOL_NAMES = Object.freeze([
     'search', 'website', 'readDocument', 'weather', 'github', 'queryUserinfo', 'queryGenshin', 'queryStarRail',
-    'searchImage', 'searchVideo', 'searchMusic', 'imageCaption', 'draw', 'processPicture',
+    'searchImage', 'searchVideo', 'readBilibiliVideo', 'searchMusic', 'imageCaption', 'draw', 'processPicture',
     'sendPicture', 'sendVideo', 'sendAvatar', 'sendMusic', 'sendAudioMessage', 'sendDice',
-    'sendRPS', 'sendMessage', 'editCard', 'jinyan', 'kickOut', 'setTitle', 'handleMsg', 'randomChoice',
+    'sendRPS', 'sendMessage', 'reactToMessage', 'editCard', 'jinyan', 'kickOut', 'setTitle', 'handleMsg', 'randomChoice',
     'dateTime', 'unitConvert', 'groupPoll', 'scheduledTask', 'searchStickers', 'sendSticker', 'saveNote'
 ]);
 export function selectedTtsConfigured(config) {

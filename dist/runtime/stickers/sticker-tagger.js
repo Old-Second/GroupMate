@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { MAX_MODEL_IMAGE_URLS } from '../../agent/model/model-adapter.js';
 import { detectImageMagic } from './sticker-ingestor.js';
+import { inspectImageDimensions } from '../image-dimensions.js';
 const MAX_INLINE_BLOB_BYTES = 4 * 1_024 * 1_024;
 const MAX_CHUNK_INLINE_BYTES = 6 * 1_024 * 1_024;
 const INLINE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -86,7 +87,12 @@ function prepareStickerMedia(record, port) {
                 const bytes = readFileSync(blobPath);
                 const detected = detectImageMagic(bytes);
                 const mime = detected?.mimeType ?? record.mimeType;
-                if (INLINE_MIME_TYPES.has(mime)) {
+                const dims = inspectImageDimensions(bytes);
+                const maxDim = 2_048;
+                if (dims !== null && dims.format !== 'gif' && (dims.width > maxDim || dims.height > maxDim)) {
+                    // Skip excessively large static images in inline tagging to protect vision budgets.
+                }
+                else if (INLINE_MIME_TYPES.has(mime)) {
                     return Object.freeze({
                         record,
                         transport: 'data_url',

@@ -17,6 +17,8 @@ import {
   type SearchBackend
 } from '../../tools/SearchTool.js'
 import { createSearchVideoTool } from '../../tools/SearchVideoTool.js'
+import { createBilibiliVideoTool } from '../../tools/BilibiliVideoTool.js'
+import { createReactMessageTool, type ReactMessageOptions } from '../../tools/ReactMessageTool.js'
 import { createWeatherTool } from '../../tools/WeatherTool.js'
 import { createWebsiteTool } from '../../tools/WebsiteTool.js'
 import type { GameQueryInput } from '../../tools/game-query-support.js'
@@ -64,6 +66,7 @@ export interface QueryToolRuntimeConfig {
   readonly braveSearchApiKey: string
   readonly extraUrl: string
   readonly preferDeepSeekFetch?: boolean
+  readonly maxVisionImageDimension?: number
 }
 
 export interface QueryToolRuntimeOptions {
@@ -147,6 +150,14 @@ export function createNoteDefinitions (
   ])
 }
 
+export function createInteractionDefinitions (
+  reactToMessage?: ReactMessageOptions['react']
+): readonly ToolDefinition[] {
+  return Object.freeze([
+    createReactMessageTool(reactToMessage === undefined ? {} : { react: reactToMessage })
+  ])
+}
+
 export function createQueryToolRuntime (options: QueryToolRuntimeOptions): QueryToolRuntime {
   const common = { policyFetch: options.policyFetch }
   const search = createSearchTool({
@@ -186,10 +197,12 @@ export function createQueryToolRuntime (options: QueryToolRuntimeOptions): Query
       braveApiKey: options.config.braveSearchApiKey
     }),
     createSearchVideoTool({ ...common, fallbackSearch: search }),
+    createBilibiliVideoTool(common),
     createSearchMusicTool(common),
     createImageCaptionTool({
       ...common,
       apiBaseUrl: options.config.extraUrl,
+      ...(options.config.maxVisionImageDimension === undefined ? {} : { maxVisionImageDimension: options.config.maxVisionImageDimension }),
       ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel }),
       ...(options.resolveImageRef === undefined ? {} : { resolveImageRef: options.resolveImageRef })
     })
