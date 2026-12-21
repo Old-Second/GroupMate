@@ -18,10 +18,7 @@ export const PHASE_12_WEB_VERIFICATION_CHECKS = Object.freeze([
 ]);
 const COMMAND_TIMEOUT_MS = 10 * 60_000;
 const SENTINEL_TESTS = Object.freeze([
-    'test/characterization/web-entry-authorization.test.js',
     'test/characterization/groupmate-picture-route.test.js',
-    'test/characterization/server-user-data.test.js',
-    '.test-dist/test/unit/web-session-registry.test.js',
     '.test-dist/test/unit/web-host-gates.test.js',
     '.test-dist/test/unit/web-request-guards.test.js',
     '.test-dist/test/unit/phase-12-web-security-audit.test.js'

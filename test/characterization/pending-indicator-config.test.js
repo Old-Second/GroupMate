@@ -30,8 +30,7 @@ test('Guoba and management commands share CHATGPT CONFIRM compatibility', async 
     'src/runtime/presentation/pending-indicator-config.ts',
     'guoba.support.js',
     'apps/chat.js',
-    'apps/management.js',
-    'server/index.js'
+    'apps/management.js'
   ].map(async file => [file, await readFile(path.join(root, file), 'utf8')]))
   const owners = sources.filter(([, source]) => source.includes('CHATGPT:CONFIRM'))
   assert.deepEqual(owners.map(([file]) => file), [
@@ -43,5 +42,4 @@ test('Guoba and management commands share CHATGPT CONFIRM compatibility', async 
   assert.match(management, /已关闭显示正在思考提示/)
   assert.match(management, /createPendingIndicatorConfigPort/)
   assert.match(sources.find(([file]) => file === 'guoba.support.js')?.[1] ?? '', /turnConfirm/)
-  assert.match(sources.find(([file]) => file === 'server\/index.js')?.[1] ?? '', /turnConfirm/)
 })

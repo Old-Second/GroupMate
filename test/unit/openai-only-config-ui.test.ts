@@ -800,7 +800,6 @@ test('management and help no longer advertise removed providers', async () => {
     await readSource('apps/management.js'),
     await readSource('apps/help.js'),
     await readSource('apps/md.js'),
-    await readSource('server/modules/prompts.js'),
     await readSource('resources/help.json')
   ].join('\n')
 

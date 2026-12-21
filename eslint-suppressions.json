@@ -224,11 +224,6 @@
       "count": 3
     }
   },
-  "test/characterization/pending-indicator-config.test.js": {
-    "no-useless-escape": {
-      "count": 1
-    }
-  },
   "test/unit/node-runtime-baseline.test.ts": {
     "no-regex-spaces": {
       "count": 1

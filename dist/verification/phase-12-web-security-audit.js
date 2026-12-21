@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import path from 'node:path';
 const MAX_AUDIT_FILE_BYTES = 2 * 1_024 * 1_024;
 function normalizeRelativePath(value) {
@@ -24,53 +24,48 @@ function validateOverrides(value) {
     });
     return Object.freeze(Object.fromEntries(entries));
 }
+function validateAbsentOverrides(value) {
+    if (value === undefined)
+        return Object.freeze({});
+    const entries = Object.entries(value).map(([key, present]) => {
+        if (typeof present !== 'boolean')
+            throw new TypeError('Phase 12 web audit absent override is invalid');
+        return [normalizeRelativePath(key), present];
+    });
+    return Object.freeze(Object.fromEntries(entries));
+}
 function finding(target, relativePath, code) {
     target.add(`${relativePath}:${code}`);
 }
-/** Collapse whitespace so a reformatted guard still matches its single-line probe. */
 function flat(source) {
     return source.replace(/\s+/g, ' ');
 }
 function probes(...value) {
     return Object.freeze(value);
 }
+const RETIRED_MODULES = Object.freeze([
+    'server/modules/web_route.js',
+    'server/modules/user.js',
+    'server/modules/prompts.js',
+    'server/modules/guoba.js',
+    'server/modules/setting_view.js',
+    'server/modules/user_data.js',
+    'src/runtime/web-session-registry.ts'
+]);
 const REQUIRED = Object.freeze({
-    'server/index.js': probes(['unguardedPathSinks', 'guard_import', "from '../dist/runtime/web-request-guards.js'"], ['unguardedPathSinks', 'page_code_guard', 'const code = safeCacheKey(body.code)'], ['missingRejectionReturns', 'page_code_reject_returns', 'if (!code) { reply.send({ error: \'bad request\' }) return reply }'], ['unguardedPathSinks', 'cache_entry_guard', 'const entry = safeCacheKey(body.entry)'], ['unauthenticatedEffects', 'cache_session_guard', 'const session = UserInfo(request.cookies.token || body.token)'], ['unauthenticatedEffects', 'cache_reject', 'if (!session || !actor || !entry) {'], ['unauthenticatedEffects', 'clean_cache_session_guard', 'if (!user || !actor) { reply.send({ state: false, error: \'未登录\' })'], ['unguardedPathSinks', 'clean_cache_href_guard', 'const code = safeCacheKeyFromHref(item?.herf)'], ['unguardedPathSinks', 'set_user_data_guard', 'const actor = safeActorId(qq) if (!actor) throw new TypeError'], ['unguardedPathSinks', 'help_own_property_guard', 'Object.hasOwn(data, body.use)'], ['sessionRegistryDefects', 'ws_broadcast_guard', 'for (const socket of clients.recipients(e.user_id))'], ['sessionRegistryDefects', 'ws_recheck', 'const user = clients.current(connection.socket, data.token)'], ['unauthenticatedEffects', 'ws_send_admin_guard', "if (user?.autho !== 'admin') {"], ['missingRejectionReturns', 'referer_null_safe', 'typeof referer === \'string\' ? referer.match(/(https?:\\/\\/[^/]+)/)?.[1] : undefined'], ['webSurfaceEdges', 'admin_read_projection', 'chatConfig: projectAdminConfig(Config, supportedConfigKeys)'], ['webSurfaceEdges', 'admin_write_patch', 'patch = buildWebConfigPatch(body.chatConfig ?? {}, Config, supportedConfigKeys)'], ['webSurfaceEdges', 'sysconfig_no_store', "reply.header('Cache-Control', 'no-store')"]),
-    'server/modules/user_data.js': probes(['sessionRegistryDefects', 'session_registry', 'const sessions = createWebSessionRegistry({'], ['sessionRegistryDefects', 'session_identity', 'export const UserInfo = sessions.userInfo']),
-    'src/runtime/web-session-registry.ts': probes(['sessionRegistryDefects', 'get_user_identity_compare', 'users.user.find(item => String(item.user) === String(user))'], ['sessionRegistryDefects', 'add_user_identity_compare', 'const key = String(next.user)'], ['sessionRegistryDefects', 'token_list_bound', 'token: [...tokens].slice(-MAX_USER_TOKENS)'], ['sessionRegistryDefects', 'token_type_guard', "typeof value === 'string' && value !== 'unknown'"], ['sessionRegistryDefects', 'replace_users_in_place', 'users.user = Array.isArray(stored?.user) ? reconcile(stored.user) : []'], ['sessionRegistryDefects', 'fresh_authority', 'autho: next.autho'], ['sessionRegistryDefects', 'socket_bound', 'session.token !== token']),
-    'server/modules/user.js': probes(['unguardedPathSinks', 'guard_import', "from '../../dist/runtime/web-request-guards.js'"], ['unguardedPathSinks', 'login_actor_guard', 'const qq = safeActorId(body.qq)'], ['weakCredentialMinting', 'session_token_csprng', 'const token = webSessionToken()'], ['weakCredentialMinting', 'one_time_code_csprng', 'const otp = webOneTimeCode()'], ['weakCredentialMinting', 'one_time_code_ttl', '{ EX: WEB_ONE_TIME_CODE_TTL_SECONDS }'], ['weakCredentialMinting', 'one_time_code_rate_gate', 'if (!quickLoginGate.allow(Date.now())) {'], ['weakCredentialMinting', 'one_time_code_single_use', "if (await consumeQuickLogin(redis, body.otp)) {"], ['weakCredentialMinting', 'cookie_http_only', "const SESSION_COOKIE = { path: '/', httpOnly: true, sameSite: 'lax' }"], ['weakCredentialMinting', 'password_change_requires_current', 'if (!current || body.passwd !== current) {'], ['missingRejectionReturns', 'delete_user_exists_guard', 'if (fs.existsSync(filepath)) { fs.unlinkSync(filepath) }']),
-    'server/modules/prompts.js': probes(['unguardedPathSinks', 'guard_import', "from '../../dist/runtime/web-request-guards.js'"], ['unvalidatedPromptNames', 'add_prompt_guard', 'const name = safePromptName(body.prompt)'], ['unvalidatedPromptNames', 'use_prompt_guard', 'const promptName = safePromptName(body.prompt)']),
+    'server/index.js': probes(['webSurfaceEdges', 'render_route_registered', 'await server.register(groupMateReplyRoute)']),
     'utils/prompts.js': probes(['unvalidatedPromptNames', 'sink_guard', 'const safe = safePromptName(name) if (!safe) throw new TypeError'], ['unvalidatedPromptNames', 'save_uses_stem', 'const stem = promptFileStem(name)']),
     'apps/prompts.js': probes(['unvalidatedPromptNames', 'shared_title_guard', 'if (!safePromptName(title)) {']),
     'utils/common.js': probes(['unguardedPathSinks', 'user_cache_actor_guard', "const actor = safeActorId(user) if (!actor) throw new TypeError('user cache id is invalid')"]),
-    'server/modules/guoba.js': probes(['unboundedOutboundProxy', 'relay_no_redirect', "redirect: 'error'"], ['unboundedOutboundProxy', 'relay_allow_list_guard', 'const proxyPath = safeGuobaRelayPath(body.path, method)'], ['unboundedOutboundProxy', 'relay_payload_guard', 'if (!safeGuobaRelayPayload(proxyPath, body.data)) {'], ['unboundedOutboundProxy', 'proxy_query_guard', 'const query = safeProxyQuery(body.data)'], ['missingRejectionReturns', 'relay_non_ok_reply', "if (!response.ok) { reply.send({ state: false, error: '锅巴接口异常' }) return reply }"]),
-    'src/runtime/web-request-guards.ts': probes(['unboundedOutboundProxy', 'relay_allow_list_closed', "Object.freeze({ 'api/config/data': Object.freeze(['GET', 'POST']), 'api/home/data': Object.freeze(['GET']), 'api/plugin/list': Object.freeze(['GET']) })"], ['unboundedOutboundProxy', 'relay_allow_list_own_property', 'if (!Object.hasOwn(GUOBA_RELAY_ALLOWED_ENDPOINTS, path)) return null'], ['unboundedOutboundProxy', 'relay_config_keys_closed', "Object.freeze(['system.bot', 'system.redis', 'system.other'])"], ['unboundedOutboundProxy', 'relay_config_key_own_property', "if (!Object.hasOwn(data, 'key')) return false"]),
-    'server/modules/web_route.js': probes(['unboundedOutboundProxy', 'prompt_proxy_no_redirect', "redirect: 'error'"], ['unauthenticatedEffects', 'prompt_proxy_session_guard', 'if (!UserInfo(request.cookies.token || request.body?.token)) {'], ['unboundedOutboundProxy', 'prompt_proxy_path_bound', "if (rest === null || (rest !== '' && safeProxyPath(rest) === null)) {"])
+    'src/runtime/web-request-guards.ts': probes(['unboundedOutboundProxy', 'relay_allow_list_closed', "Object.freeze({ 'api/config/data': Object.freeze(['GET', 'POST']), 'api/home/data': Object.freeze(['GET']), 'api/plugin/list': Object.freeze(['GET']) })"], ['unboundedOutboundProxy', 'relay_allow_list_own_property', 'if (!Object.hasOwn(GUOBA_RELAY_ALLOWED_ENDPOINTS, path)) return null'], ['unboundedOutboundProxy', 'relay_config_keys_closed', "Object.freeze(['system.bot', 'system.redis', 'system.other'])"], ['unboundedOutboundProxy', 'relay_config_key_own_property', "if (!Object.hasOwn(data, 'key')) return false"])
 });
 function forbidden(...value) {
     return Object.freeze(value);
 }
 const FORBIDDEN = Object.freeze({
-    'server/index.js': forbidden(
-    // The retired outbound relay must stay absent, including its old commented call.
-    // The local Fastify WebSocket route and cloud transcode checks remain in service.
-    ['webSurfaceEdges', 'legacy_credentials', /CHATGPT:(?:BING_TOKENS|TOKEN)\b/], ['webSurfaceEdges', 'raw_config_response', /chatConfig:\s*(?:Config\b|\{\s*\.\.\.Config\b)/], ['webSurfaceEdges', 'raw_config_change', /\b(?:old|new):\s*(?:Config\[|value\b)/], ['webSurfaceEdges', 'media_relay_entry', /\bmediaLink\b/], ['webSurfaceEdges', 'media_relay_command', /\bpost_(?:login|command)\b/], ['webSurfaceEdges', 'media_relay_client', /(?:\bfrom\s*|\b(?:import|require)\s*\(\s*)['"]ws['"]/], ['unguardedPathSinks', 'raw_body_entry_path', /path\.join\([^)]*body\.(entry|code)/], ['unguardedPathSinks', 'raw_body_qq_cache', /(getUserData|setUserData)\(body\.qq/], ['unauthenticatedEffects', 'empty_account_degradation', /if \(!user\) user = \{ user: '' \}/], ['missingRejectionReturns', 'unlink_without_exists', /userData\.chat\.forEach/]),
-    'src/runtime/web-session-registry.ts': forbidden(['sessionRegistryDefects', 'always_true_predicate', /find\(user => user === user\)/], ['sessionRegistryDefects', 'object_to_string_compare', /findIndex\(user => user === data\.user\)/]),
-    'server/modules/user.js': forbidden(['weakCredentialMinting', 'math_random_credentials', /randomString\(/], ['weakCredentialMinting', 'milliseconds_as_seconds_ttl', /EX: 60000/], ['weakCredentialMinting', 'optional_current_password', /if \(body\.passwd && body\.passwd != userData\.passwd\)/]),
-    'utils/prompts.js': forbidden(
-    // readPrompts legitimately joins `${name}_example.json` from a directory
-    // listing; only the write and unlink sinks must go through the guarded stem.
-    ['unvalidatedPromptNames', 'raw_name_path', /path\.join\(promptsDirectory, `\$\{name\}\.txt`\)/]),
-    // `relay_without_allow_list`: safeProxyPath alone contains the relay but still
-    // reaches every Guoba endpoint, so the relay must use the allow-listed guard.
-    'server/modules/guoba.js': forbidden(['unboundedOutboundProxy', 'path_concatenation', /body\.path \+=/], ['unboundedOutboundProxy', 'raw_path_fetch', /fetch\(`\$\{local\[0\]\}\/\$\{body\.path\}`/], ['unboundedOutboundProxy', 'relay_without_allow_list', /safeProxyPath\(body\.path\)/]),
-    'server/modules/web_route.js': forbidden(['missingRejectionReturns', 'redirect_without_return', /^\s+reply\.redirect\(/m])
+    'server/index.js': forbidden(['webSurfaceEdges', 'legacy_credentials', /CHATGPT:(?:BING_TOKENS|TOKEN)\b/], ['webSurfaceEdges', 'raw_config_response', /chatConfig:\s*(?:Config\b|\{\s*\.\.\.Config\b)/], ['webSurfaceEdges', 'raw_config_change', /\b(?:old|new):\s*(?:Config\[|value\b)/], ['webSurfaceEdges', 'media_relay_entry', /\bmediaLink\b/], ['webSurfaceEdges', 'media_relay_command', /\bpost_(?:login|command)\b/], ['webSurfaceEdges', 'media_relay_client', /(?:\bfrom\s*|\b(?:import|require)\s*\(\s*)['"]ws['"]/], ['unauthenticatedEffects', 'retired_admin_route', /server\.(?:post|get)\(\s*['"]\/(?:sysconfig|saveconfig|cache|cleanCache|page|help|ws|serverTest|login|quick|guobaApi|guobaLogin|addPrompt|deletePrompt|usePrompt|getPromptList|settingView|userData|deleteUser|changePassword)['"]/], ['webSurfaceEdges', 'retired_fastify_plugin', /@fastify\/(?:cookie|cors|static|websocket)/], ['unguardedPathSinks', 'raw_body_entry_path', /path\.join\([^)]*body\.(entry|code)/], ['unguardedPathSinks', 'raw_body_qq_cache', /(getUserData|setUserData)\(body\.qq/], ['sessionRegistryDefects', 'retired_bot_broadcast', /Bot\.on\(\s*['"]message['"]/]),
+    'utils/prompts.js': forbidden(['unvalidatedPromptNames', 'raw_name_path', /path\.join\(promptsDirectory, `\$\{name\}\.txt`\)/])
 });
-/**
- * Invariants that are not fixes but assumptions the fixes rest on. If any of
- * them changes, the audit's risk model has to be revisited rather than the
- * finding silenced.
- */
 const EDGES = Object.freeze({
     'utils/config.js': probes(['webSurfaceEdges', 'toolbox_default_off', 'enableToolbox: false']),
     'server/modules/groupmate_reply_route.js': probes(['webSurfaceEdges', 'render_route_no_store', "'Cache-Control', 'no-store'"], ['webSurfaceEdges', 'render_route_csp', "'Content-Security-Policy',"], ['webSurfaceEdges', 'render_route_csprng_token', 'const bytes = randomBytes(16)'])
@@ -78,6 +73,7 @@ const EDGES = Object.freeze({
 export async function auditPhase12WebSecurity(projectRoot, options = {}) {
     const root = validateRoot(projectRoot);
     const overrides = validateOverrides(options.sourceOverrides);
+    const absentOverrides = validateAbsentOverrides(options.absentOverrides);
     const unguardedPathSinks = new Set();
     const unauthenticatedEffects = new Set();
     const weakCredentialMinting = new Set();
@@ -116,14 +112,35 @@ export async function auditPhase12WebSecurity(projectRoot, options = {}) {
         missingRejectionReturns,
         webSurfaceEdges
     });
-    for (const [relativePath, probes] of Object.entries(REQUIRED)) {
+    for (const retiredPath of RETIRED_MODULES) {
+        let present = false;
+        if (Object.hasOwn(absentOverrides, retiredPath)) {
+            present = absentOverrides[retiredPath] === true;
+        }
+        else if (Object.hasOwn(overrides, retiredPath)) {
+            present = true;
+        }
+        else {
+            try {
+                await access(path.join(root, retiredPath));
+                present = true;
+            }
+            catch {
+                present = false;
+            }
+        }
+        if (present) {
+            finding(webSurfaceEdges, retiredPath, 'retired_module_present');
+        }
+    }
+    for (const [relativePath, requiredProbes] of Object.entries(REQUIRED)) {
         const source = await readSource(relativePath);
         if (source === null) {
             finding(unguardedPathSinks, relativePath, 'missing');
             continue;
         }
         const collapsed = flat(source);
-        for (const [category, code, expected] of probes) {
+        for (const [category, code, expected] of requiredProbes) {
             if (collapsed.includes(flat(expected)))
                 continue;
             finding(buckets[category], relativePath, code);
@@ -139,14 +156,14 @@ export async function auditPhase12WebSecurity(projectRoot, options = {}) {
             finding(buckets[category], relativePath, code);
         }
     }
-    for (const [relativePath, probes] of Object.entries(EDGES)) {
+    for (const [relativePath, edgeProbes] of Object.entries(EDGES)) {
         const source = await readSource(relativePath);
         if (source === null) {
             finding(webSurfaceEdges, relativePath, 'missing');
             continue;
         }
         const collapsed = flat(source);
-        for (const [category, code, expected] of probes) {
+        for (const [category, code, expected] of edgeProbes) {
             if (collapsed.includes(flat(expected)))
                 continue;
             finding(buckets[category], relativePath, code);
