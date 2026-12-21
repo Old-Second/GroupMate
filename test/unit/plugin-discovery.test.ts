@@ -53,16 +53,23 @@ test('discover all Yunzai commands and postprocessors and render help with the p
   mkdirSync(join(host, 'data'))
   process.chdir(host)
 
-  // Run the host's exact discovery loop, without creating the production agent or opening stores.
+  // Run the host's exact discovery loader directly, without creating the production agent or opening stores.
   const entry = readFileSync(join(root, 'index.js'), 'utf8')
-  const start = entry.indexOf("const files = fs.readdirSync(resolvePluginPath('apps'))")
-  const end = entry.indexOf('globalThis.chatgpt =', start)
-  assert.ok(start >= 0 && end > start)
+  assert.match(entry, /listAppFiles:\s*directory => fs\.readdirSync\(directory\)/)
+  assert.match(entry, /importAppModule:\s*async file => await import\(`\.\/apps\/\$\{file\}`\)/)
   const discovery = `
     import fs from 'node:fs'
     import { resolvePluginPath } from './dist/runtime/plugin-context.js'
-    const runtimeLogger = { error (value) { if (typeof value !== 'string') throw value } }
-    ${entry.slice(start, end)}
+    import { loadHostApps } from './dist/runtime/host/host-composition.js'
+    const runtimeLogger = {
+      info () {}, warn () {}, debug () {},
+      error (value) { if (typeof value !== 'string') throw value }
+    }
+    const { apps } = await loadHostApps({
+      files: fs.readdirSync(resolvePluginPath('apps')),
+      importAppModule: async file => await import(\`./apps/\${file}\`),
+      logger: runtimeLogger
+    })
     export { apps }
   `
   const shims = new Map([
