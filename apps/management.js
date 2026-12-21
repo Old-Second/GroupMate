@@ -20,7 +20,6 @@ import loader from '../../../lib/plugins/loader.js'
 import VoiceVoxTTS, { supportConfigurations as voxRoleList } from '../utils/tts/voicevox.js'
 import { supportConfigurations as azureRoleList } from '../utils/tts/microsoft-azure.js'
 import fetch from 'node-fetch'
-import { runServer, stopServer } from '../server/index.js'
 import { resolvePluginPath } from '../dist/runtime/plugin-context.js'
 import { buildCommandHelp, commandHelpRule } from '../dist/runtime/command-help.js'
 import { selectImportableConfig } from '../dist/runtime/config-persistence.js'
@@ -493,12 +492,11 @@ azure语音：Azure 语音是微软 Azure 平台提供的一项语音服务，�
   }
 
   async versionChatGPTPlugin (e) {
-    if (!Config.enableToolbox) {
-      await this.reply('版本信息页由可选的后台服务提供，当前未开启。请先发送 #chatgpt开启工具箱，或在锅巴中打开“开启旧管理面板”。')
-      return
-    }
-    let img = await renderUrl(e, `http://127.0.0.1:${Config.serverPort || 3321}/version`, { Viewport: { width: 800, height: 600 }, retType: 'base64' })
-    this.reply(img)
+    await this.reply([
+      `GroupMate 版本：v${Config.version}`,
+      '运行架构：OpenAI-compatible Agent Runtime',
+      '配置与管理：请使用原生锅巴面板（#锅巴登录）或发送 #GroupMate帮助 查看命令'
+    ].join('\n'))
   }
 
   async modeHelp () {
@@ -674,100 +672,28 @@ azure语音：Azure 语音是微软 Azure 平台提供的一项语音服务，�
   }
 
   async setAdminPassword (e) {
-    if (e.isGroup || !e.isPrivate) {
-      await this.reply('请私聊发送命令', true)
-      return true
-    }
-    this.setContext('saveAdminPassword')
-    await this.reply('请发送系统管理密码', true)
-    return false
+    await this.reply('旧版 Fastify Web 管理面板已退役，不再使用独立管理密码；请直接通过原生锅巴面板（#锅巴登录）管理配置。', true)
+    return true
   }
 
   async setUserPassword (e) {
-    if (e.isGroup || !e.isPrivate) {
-      await this.reply('请私聊发送命令', true)
-      return true
-    }
-    this.setContext('saveUserPassword')
-    await this.reply('请发送系统用户密码', true)
-    return false
-  }
-
-  async saveAdminPassword (e) {
-    if (!this.e.msg) return
-    const passwd = this.e.msg
-    await redis.set('CHATGPT:ADMIN_PASSWD', md5(passwd))
-    await this.reply('设置成功', true)
-    this.finish('saveAdminPassword')
-  }
-
-  async saveUserPassword (e) {
-    if (!this.e.msg) return
-    const passwd = this.e.msg
-    const dir = 'resources/ChatGPTCache/user'
-    const filename = `${this.e.user_id}.json`
-    const filepath = path.join(dir, filename)
-    fs.mkdirSync(dir, { recursive: true })
-    if (fs.existsSync(filepath)) {
-      fs.readFile(filepath, 'utf8', (err, data) => {
-        if (err) {
-          console.error(err)
-          return
-        }
-        const config = JSON.parse(data)
-        config.passwd = md5(passwd)
-        fs.writeFile(filepath, JSON.stringify(config), 'utf8', (err) => {
-          if (err) {
-            console.error(err)
-          }
-        })
-      })
-    } else {
-      fs.writeFile(filepath, JSON.stringify({
-        user: this.e.user_id,
-        passwd: md5(passwd),
-        chat: []
-      }), 'utf8', (err) => {
-        if (err) {
-          console.error(err)
-        }
-      })
-    }
-    await this.reply('设置完成', true)
-    this.finish('saveUserPassword')
+    await this.reply('旧版 Fastify Web 用户面板已退役，不再需要设置独立 Web 密码；个人对话偏好与记忆可直接在聊天中通过 #对话偏好、#长期记忆 管理。', true)
+    return true
   }
 
   async adminPage (e) {
-    if (!Config.groupAdminPage && (e.isGroup || !e.isPrivate)) {
-      await this.reply('请私聊发送命令', true)
-      return true
-    }
-    const viewHost = Config.serverHost ? `http://${Config.serverHost}/` : `http://${await getPublicIP()}:${Config.serverPort || 3321}/`
-    await this.reply(`请登录${viewHost}进行系统配置`, true)
+    await this.reply('旧版 Fastify Web 工具箱/管理页已退役，不再启动独立后台服务；请使用原生锅巴面板（#锅巴登录）管理 GroupMate 配置。', true)
+    return true
   }
 
   async userPage (e) {
-    if (!Config.groupAdminPage && (e.isGroup || !e.isPrivate)) {
-      await this.reply('请私聊发送命令', true)
-      return true
-    }
-    const viewHost = Config.serverHost ? `http://${Config.serverHost}/` : `http://${await getPublicIP()}:${Config.serverPort || 3321}/`
-    await this.reply(`请登录${viewHost}进行系统配置`, true)
+    await this.reply('旧版 Fastify Web 用户管理页已退役；请直接使用聊天命令（#对话偏好、#长期记忆、#群记忆）管理个人设置。', true)
+    return true
   }
 
   async toolsPage (e) {
-    if (e.isGroup || !e.isPrivate) {
-      await this.reply('请私聊发送命令', true)
-      return true
-    }
-    const viewHost = Config.serverHost ? `http://${Config.serverHost}/` : `http://${await getPublicIP()}:${Config.serverPort || 3321}/`
-    const otp = randomString(6)
-    await redis.set(
-      'CHATGPT:SERVER_QUICK',
-      otp,
-      { EX: 60000 }
-    )
-    await this.reply(`请登录http://tools.alcedogroup.com/login?server=${viewHost}&otp=${otp}`, true)
+    await this.reply('旧版第三方工具箱登录入口已退役，不再生成快捷登录码；请直接使用原生锅巴面板（#锅巴登录）。', true)
+    return true
   }
 
   async exportConfig (e) {
@@ -913,7 +839,6 @@ azure语音：Azure 语音是微软 Azure 平台提供的一项语音服务，�
     if (e.isPrivate) {
       config.push(`\n当前APIKey：${Config.apiKey}`)
       config.push(`\n当前API地址：${Config.openAiBaseUrl}`)
-      config.push(`\n当前开启工具箱：${Config.enableToolbox}`)
     }
     this.reply(config)
   }
@@ -937,24 +862,10 @@ azure语音：Azure 语音是微软 Azure 平台提供的一项语音服务，�
   }
 
   async switchToolbox (e) {
-    if (e.msg.includes('开启')) {
-      if (Config.enableToolbox) {
-        await this.reply('已经开启了')
-        return
-      }
-      Config.enableToolbox = true
-      await this.reply('开启中', true)
-      await runServer()
-      await this.reply('好的，已经打开工具箱')
-    } else {
-      if (!Config.enableToolbox) {
-        await this.reply('已经是关闭的了')
-        return
-      }
+    if (!e.msg.includes('开启') && Config.enableToolbox) {
       Config.enableToolbox = false
-      await stopServer()
-      await this.reply('好的，已经关闭工具箱')
     }
+    await this.reply('旧版 Fastify Web 管理面板（工具箱）已退役，不再启动旧服务；请使用原生锅巴面板（#锅巴登录）管理配置。')
   }
 
   async switchBYM (e) {

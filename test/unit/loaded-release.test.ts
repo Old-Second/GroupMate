@@ -103,14 +103,15 @@ test('a partial, delayed or superseded startup cannot later claim success', t =>
   }
 })
 
-test('the host finalizes a release only after agent setup, app discovery and optional toolbox startup', () => {
+test('the host finalizes a release only after agent setup and app discovery without starting retired toolbox', () => {
   const source = readFileSync('index.js', 'utf8')
   let previous = -1
   for (const marker of ['groupMateRelease.begin(resolvePluginPath())', 'await productionAgent.inspectStartupInventory()',
-    'await Promise.allSettled(files.map(', 'await runServer()', 'finishReleaseLoad(files.length, apps)', 'export { apps }']) {
+    'await Promise.allSettled(files.map(', 'finishReleaseLoad(files.length, apps)', 'export { apps }']) {
     const position = source.indexOf(marker)
     assert.ok(position > previous, marker)
     previous = position
   }
+  assert.doesNotMatch(source, /runServer\s*\(/)
   assert.doesNotMatch(source, /当前版本.*Config.version/)
 })

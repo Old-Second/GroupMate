@@ -836,13 +836,7 @@ for (let index = 0; index < files.length; index += 1) {
 globalThis.chatgpt = {}
 
 if (Config.enableToolbox) {
-  runtimeLogger.info('开启工具箱配置项，工具箱启动中')
-  const { createServer, runServer } = await import('./server/index.js')
-  await createServer()
-  await runServer()
-  runtimeLogger.info('工具箱启动成功')
-} else {
-  runtimeLogger.info('提示：当前配置未开启chatgpt工具箱，可通过锅巴或`#chatgpt开启工具箱`指令开启')
+  runtimeLogger.info('提示：旧版 Fastify Web 管理面板（工具箱）已退役，不再自动启动；请改用原生锅巴管理配置')
 }
 
 const releaseStatus = finishReleaseLoad(files.length, apps)

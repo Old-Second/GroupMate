@@ -60,6 +60,41 @@ const helpData = [
     ]
   },
   {
+    group: '记忆',
+    list: [
+      {
+        icon: 'list',
+        title: '#群记忆 状态 / 档案 / 列表',
+        desc: '查看本群认知档案、成员画像与群笔记（管理员可开启/关闭，主人可立即归纳）'
+      },
+      {
+        icon: 'list',
+        title: '#长期记忆 状态 / 列表 / 开启 / 关闭',
+        desc: '管理本人长期记忆与显式笔记，支持单条删除或忘记全部'
+      },
+      {
+        icon: 'eye',
+        title: '#记忆状态',
+        desc: '查看当前会话的个人与群记忆运行摘要'
+      }
+    ]
+  },
+  {
+    group: '表情',
+    list: [
+      {
+        icon: 'smiley-wink',
+        title: '#群表情 状态 / 开启 / 关闭',
+        desc: '查看或开关本群 AI 表情包采集与发图（管理员/主人）'
+      },
+      {
+        icon: 'destroy',
+        title: '#群表情 删除 <编号> / 清空',
+        desc: '停用单张表情或清空本群关联记录（主人支持全局管理与立即打标）'
+      }
+    ]
+  },
+  {
     group: '管理',
     list: [
       {
@@ -179,13 +214,13 @@ const helpData = [
 export class help extends plugin {
   constructor () {
     super({
-      name: 'ChatGPT-Plugin 帮助',
+      name: 'GroupMate 帮助',
       dsc: 'GroupMate 帮助面板',
       event: 'message',
       priority: 500,
       rule: [
         {
-          reg: '^#(chatgpt|ChatGPT)(命令|帮助|菜单|help|说明|功能|指令|使用说明)$',
+          reg: '^#(chatgpt|ChatGPT|GroupMate|groupmate)(命令|帮助|菜单|help|说明|功能|指令|使用说明)$',
           fnc: 'help'
         }
       ]
