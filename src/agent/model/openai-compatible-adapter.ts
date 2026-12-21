@@ -20,6 +20,7 @@ import {
   type ModelUsage,
   type NormalizedToolCall,
   MAX_MODEL_IMAGE_URLS,
+  inlineModelImageDataUrl,
   publicModelImageUrl
 } from './model-adapter.js'
 import type {
@@ -214,19 +215,24 @@ function wireMessage (
       RUN_RESOURCE_LIMITS.requestBytes
     )
     const imageUrls = message.imageUrls ?? []
-    if (!Array.isArray(imageUrls) || imageUrls.length > MAX_MODEL_IMAGE_URLS) {
+    const imageDataUrls = message.imageDataUrls ?? []
+    if (!Array.isArray(imageUrls) || !Array.isArray(imageDataUrls) ||
+        imageUrls.length + imageDataUrls.length > MAX_MODEL_IMAGE_URLS) {
       throw modelRequestError('invalid_model_image_urls')
     }
     const uniqueImageUrls = [...new Set(imageUrls.map(publicModelImageUrl))]
-    if (uniqueImageUrls.length !== imageUrls.length) {
+    const uniqueDataUrls = [...new Set(imageDataUrls.map(inlineModelImageDataUrl))]
+    if (uniqueImageUrls.length !== imageUrls.length ||
+        uniqueDataUrls.length !== imageDataUrls.length) {
       throw modelRequestError('invalid_model_image_urls')
     }
-    if (uniqueImageUrls.length === 0) return Object.freeze({ role: 'user', content })
+    const combinedImages = [...uniqueImageUrls, ...uniqueDataUrls]
+    if (combinedImages.length === 0) return Object.freeze({ role: 'user', content })
     return Object.freeze({
       role: 'user',
       content: Object.freeze([
         Object.freeze({ type: 'text', text: content }),
-        ...uniqueImageUrls.map(url => Object.freeze({
+        ...combinedImages.map(url => Object.freeze({
           type: 'image_url',
           image_url: Object.freeze({ url, ...profile.encodeImageOptions?.() })
         }))
@@ -791,7 +797,7 @@ function baseWireErrorClassification (error: BoundedOpenAIWireError): ModelError
  */
 function requestCarriesImageInputs (request: ModelRequest): boolean {
   return request.messages.some(message => (
-    message.role === 'user' && (message.imageUrls?.length ?? 0) > 0
+    message.role === 'user' && ((message.imageUrls?.length ?? 0) + (message.imageDataUrls?.length ?? 0)) > 0
   ))
 }
 

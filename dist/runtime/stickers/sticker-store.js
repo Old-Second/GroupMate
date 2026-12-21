@@ -289,15 +289,42 @@ export class StickerStore {
         }
     }
     countQueued() {
-        const row = this.#db.prepare("SELECT count(*) AS n FROM stickers WHERE status = 'queued' AND last_source_url != ''").get();
+        const row = this.#db.prepare("SELECT count(*) AS n FROM stickers WHERE status = 'queued'").get();
         return Number(row?.n ?? 0);
     }
     listQueuedForTagging(limit) {
         const rows = this.#db.prepare(`SELECT * FROM stickers
-       WHERE status = 'queued' AND last_source_url != ''
+       WHERE status = 'queued'
        ORDER BY sighting_count DESC, last_seen_at_ms DESC
        LIMIT ?`).all(limit);
         return Object.freeze(rows.map(r => rowToRecord(r)));
+    }
+    requeueTagFailed() {
+        const rows = this.#db.prepare("SELECT id, sha256, ext, last_source_url FROM stickers WHERE status = 'tag_failed'").all();
+        if (rows.length === 0)
+            return 0;
+        const stmt = this.#db.prepare("UPDATE stickers SET status = 'queued', tag_attempts = 0 WHERE id = ? AND status = 'tag_failed'");
+        let requeued = 0;
+        this.#db.exec('BEGIN IMMEDIATE');
+        try {
+            for (const row of rows) {
+                const blobExists = existsSync(this.blobPathFor({ sha256: row.sha256, ext: row.ext }));
+                if (!blobExists && row.last_source_url.trim() === '')
+                    continue;
+                const res = stmt.run(row.id);
+                if (Number(res.changes) > 0)
+                    requeued += 1;
+            }
+            this.#db.exec('COMMIT');
+        }
+        catch (err) {
+            try {
+                this.#db.exec('ROLLBACK');
+            }
+            catch { /* ignore rollback error when transaction is already closed */ }
+            throw err;
+        }
+        return requeued;
     }
     getTaggedCountForDay(nowMs) {
         const key = dayKeyForMs(nowMs);

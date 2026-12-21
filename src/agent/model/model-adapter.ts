@@ -37,7 +37,10 @@ export interface ProviderRequestMetadata {
 const CACHE_ISOLATION_ID = /^gm_[gu]_[A-Za-z0-9_-]{43}$/
 export const MAX_MODEL_IMAGE_URLS = 8
 export const MAX_MODEL_IMAGE_URL_LENGTH = 8_192
+export const MAX_MODEL_INLINE_IMAGE_DATA_URL_LENGTH = 8 * 1_024 * 1_024
 const PUBLIC_IMAGE_URL = /^https?:$/i
+const INLINE_IMAGE_DATA_PREFIX = /^data:image\/(?:png|jpeg|gif|webp);base64,/
+const BASE64_PAYLOAD = /^[A-Za-z0-9+/]+={0,2}$/
 
 export function publicModelImageUrl (value: unknown): string {
   if (typeof value !== 'string' || value.length === 0 ||
@@ -52,6 +55,22 @@ export function publicModelImageUrl (value: unknown): string {
   }
   if (!PUBLIC_IMAGE_URL.test(url.protocol) || url.username !== '' ||
     url.password !== '' || url.hash !== '') {
+    throw modelRequestError('invalid_model_image_url')
+  }
+  return value
+}
+
+export function inlineModelImageDataUrl (value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0 ||
+    value.length > MAX_MODEL_INLINE_IMAGE_DATA_URL_LENGTH) {
+    throw modelRequestError('invalid_model_image_url')
+  }
+  const prefixMatch = INLINE_IMAGE_DATA_PREFIX.exec(value)
+  if (prefixMatch === null) {
+    throw modelRequestError('invalid_model_image_url')
+  }
+  const payload = value.slice(prefixMatch[0].length)
+  if (payload.length === 0 || !BASE64_PAYLOAD.test(payload)) {
     throw modelRequestError('invalid_model_image_url')
   }
   return value
@@ -85,7 +104,7 @@ export function parseProviderRequestMetadata (
 
 export type ModelMessage =
   | Readonly<{ role: 'system' | 'developer'; content: string }>
-  | Readonly<{ role: 'user'; content: string; imageUrls?: readonly string[] }>
+  | Readonly<{ role: 'user'; content: string; imageUrls?: readonly string[]; imageDataUrls?: readonly string[] }>
   | Readonly<{
       role: 'assistant'
       content: string | null

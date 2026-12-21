@@ -3,7 +3,11 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import type { ModelRequest, ModelTurn } from '../../src/agent/model/model-adapter.js'
+import {
+  inlineModelImageDataUrl,
+  type ModelRequest,
+  type ModelTurn
+} from '../../src/agent/model/model-adapter.js'
 import { ToolPolicyEngine } from '../../src/agent/tools/policy-engine.js'
 import type { AuthorizedToolContext, ToolRuntimeFacts } from '../../src/agent/tools/tool-context.js'
 import { extractIntentEvidence } from '../../src/runtime/tools/intent-evidence.js'
@@ -218,12 +222,16 @@ test('sighting threshold, batch vision tagging, blocked retention, global pool w
         complete: async (req: ModelRequest): Promise<ModelTurn> => {
           modelCalls.push(req)
           const userMsg = req.messages.find(m => m.role === 'user')
-          const urls = userMsg && 'imageUrls' in userMsg ? (userMsg.imageUrls ?? []) : []
-          const payload = urls.map((u, idx) => {
-            if (u.includes('/u')) {
+          const dataUrls = userMsg && 'imageDataUrls' in userMsg ? (userMsg.imageDataUrls ?? []) : []
+          assert.equal(dataUrls.length, 3, 'tagging should send local blobs as inline base64 data URLs')
+          assert.equal(userMsg && 'imageUrls' in userMsg ? userMsg.imageUrls : undefined, undefined)
+          const payload = dataUrls.map((u, idx) => {
+            assert.match(u, /^data:image\/gif;base64,/)
+            const decoded = Buffer.from(u.slice(u.indexOf(',') + 1), 'base64').toString('utf8')
+            if (decoded.includes('unsafe-content')) {
               return { index: idx + 1, summary: '低俗敏感图', textInImage: '', emotions: [], usage: '', safe: false, safetyReason: '不适宜群聊' }
             }
-            if (u.includes('/a')) {
+            if (decoded.includes('sweat-smile-meme')) {
               return { index: idx + 1, summary: '流汗黄豆尴尬笑', textInImage: '就这？', emotions: ['尴尬', '无语'], usage: '冷场或吐槽翻车时', safe: true, safetyReason: '' }
             }
             return { index: idx + 1, summary: '流汗猫猫尴尬笑', textInImage: '啊这', emotions: ['尴尬', '搞笑'], usage: '跨群通用尴尬吐槽', safe: true, safetyReason: '' }
@@ -464,9 +472,11 @@ test('global multi-group queue flushes together at tagBatchSize with 8-image chu
       adapter: {
         async complete (req: ModelRequest): Promise<ModelTurn> {
           const userMsg = req.messages.find(m => m.role === 'user')
-          const urls = userMsg && 'imageUrls' in userMsg && userMsg.imageUrls ? userMsg.imageUrls : []
-          callChunkSizes.push(urls.length)
-          const items = urls.map((_u, idx) => ({
+          const imgs = userMsg && 'imageDataUrls' in userMsg && userMsg.imageDataUrls
+            ? userMsg.imageDataUrls
+            : (userMsg && 'imageUrls' in userMsg && userMsg.imageUrls ? userMsg.imageUrls : [])
+          callChunkSizes.push(imgs.length)
+          const items = imgs.map((_u, idx) => ({
             index: idx + 1,
             summary: `批量表情${idx + 1}`,
             textInImage: '',
@@ -508,6 +518,97 @@ test('global multi-group queue flushes together at tagBatchSize with 8-image chu
     assert.deepEqual(callChunkSizes, [8, 2])
     assert.equal(store.countQueued(), 0)
     assert.equal(store.getStats('20001', Date.now()).readyCount, 10)
+  } finally {
+    service.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('downloadStickerBlob cleans up drain/error listeners across many backpressure chunks', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gm-sticker-bp-'))
+  const warnings: Error[] = []
+  const onWarning = (w: Error): void => { warnings.push(w) }
+  process.on('warning', onWarning)
+  try {
+    const header = Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00', 'binary')
+    const chunkPayload = Buffer.alloc(64 * 1024, 0x41)
+    const totalChunks = 24
+    const stream = new ReadableStream<Uint8Array>({
+      start (controller) {
+        controller.enqueue(header)
+        for (let i = 0; i < totalChunks; i += 1) {
+          controller.enqueue(chunkPayload)
+        }
+        controller.close()
+      }
+    })
+    const outcome = await downloadStickerBlob({
+      url: 'https://img.example/large.gif',
+      blobDir: dir,
+      maxBytes: 4 * 1024 * 1024,
+      fetchFn: async () => new Response(stream, { status: 200 })
+    })
+    assert.equal(outcome.ok, true)
+    assert.equal(warnings.filter(w => w.name === 'MaxListenersExceededWarning').length, 0)
+  } finally {
+    process.off('warning', onWarning)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('inlineModelImageDataUrl validates allowed base64 image data URIs and master retryFailed requeues tag_failed stickers', async () => {
+  assert.equal(
+    inlineModelImageDataUrl('data:image/png;base64,iVBORw0KGgo='),
+    'data:image/png;base64,iVBORw0KGgo='
+  )
+  assert.throws(() => inlineModelImageDataUrl('data:text/html;base64,PGgxPg=='))
+  assert.throws(() => inlineModelImageDataUrl('https://img.example/a.png'))
+  assert.throws(() => inlineModelImageDataUrl('data:image/png;base64,not valid!'))
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'gm-sticker-retry-'))
+  const store = new StickerStore(path.join(dir, 'stickers.sqlite'), path.join(dir, 'blobs'))
+  let shouldFail = true
+  const service = new StickerService({
+    store,
+    config: () => ({ stickerTagMinSightings: 1, stickerTagBatchSize: 10 }),
+    fetchFn: mockFetchFromMap(new Map([['https://qq.example/r1.gif', makeGifBytes('retry-sticker')]])),
+    enableFlushTimer: false,
+    getMasterIds: async () => ['99999'],
+    tagModel: {
+      model: () => 'vision-model',
+      adapter: {
+        async complete (): Promise<ModelTurn> {
+          if (shouldFail) throw new Error('simulated_provider_error')
+          return {
+            text: JSON.stringify([{
+              index: 1, summary: '重试成功', textInImage: 'OK', emotions: ['开心'], usage: '点赞', safe: true, safetyReason: ''
+            }]),
+            toolCalls: [],
+            finishReason: 'stop'
+          }
+        }
+      }
+    }
+  })
+  try {
+    await service.ingestCandidates('30001', ['https://qq.example/r1.gif'])
+    // Exhaust 3 attempts to enter tag_failed
+    for (let i = 0; i < 3; i += 1) {
+      assert.equal(await service.flushTagBatch(), 0)
+    }
+    assert.equal(store.getStats('30001', Date.now()).tagFailedCount, 1)
+
+    // Master runs #群表情 立即打标 -> requeues tag_failed and succeeds via local blob
+    shouldFail = false
+    const replies: string[] = []
+    await service.handleCommand({
+      event: { group_id: '30001', user_id: '99999' },
+      text: '#群表情 立即打标',
+      replyText: async text => { replies.push(text) }
+    })
+    assert.match(replies[0] ?? '', /已完成 1 张/)
+    assert.equal(store.getStats('30001', Date.now()).readyCount, 1)
+    assert.equal(store.getStats('30001', Date.now()).tagFailedCount, 0)
   } finally {
     service.close()
     rmSync(dir, { recursive: true, force: true })

@@ -181,16 +181,30 @@ export async function downloadStickerBlob (input: {
 
       hash.update(value)
       if (!ws.write(value)) {
+        const stream = ws
         await new Promise<void>((resolve, reject) => {
-          ws!.once('drain', resolve)
-          ws!.once('error', reject)
+          const onDrain = (): void => {
+            stream.off('error', onError)
+            resolve()
+          }
+          const onError = (err: Error): void => {
+            stream.off('drain', onDrain)
+            reject(err)
+          }
+          stream.once('drain', onDrain)
+          stream.once('error', onError)
         })
       }
     }
 
+    const closingStream = ws
     await new Promise<void>((resolve, reject) => {
-      ws!.end(() => resolve())
-      ws!.once('error', reject)
+      const onError = (err: Error): void => { reject(err) }
+      closingStream.once('error', onError)
+      closingStream.end(() => {
+        closingStream.off('error', onError)
+        resolve()
+      })
     })
     ws = null
 

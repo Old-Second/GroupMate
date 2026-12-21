@@ -289,7 +289,7 @@ export const deepSeekCompatibilityProfile: OpenAICompatibleProfile = Object.free
     const known = ['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp', 'deepseek-v4-pro'].includes(request.model)
     if (known && request.maxOutputTokens > 393_216) throw modelRequestError('deepseek_output_limit_exceeded')
     if (request.model === 'deepseek-v4-pro' && request.messages.some(message =>
-      message.role === 'user' && (message.imageUrls?.length ?? 0) > 0)) {
+      message.role === 'user' && ((message.imageUrls?.length ?? 0) + (message.imageDataUrls?.length ?? 0)) > 0)) {
       throw modelRequestError('deepseek_model_does_not_support_images')
     }
   },

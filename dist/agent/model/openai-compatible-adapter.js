@@ -1,6 +1,6 @@
 import { createParser } from 'eventsource-parser';
 import { jsonByteLength, parseJsonValue } from './json-value.js';
-import { ModelProviderError, modelProtocolError, modelRequestError, parseProviderRequestMetadata, MAX_MODEL_IMAGE_URLS, publicModelImageUrl } from './model-adapter.js';
+import { ModelProviderError, modelProtocolError, modelRequestError, parseProviderRequestMetadata, MAX_MODEL_IMAGE_URLS, inlineModelImageDataUrl, publicModelImageUrl } from './model-adapter.js';
 import { asWireRecord, iterateResponseBytes, readBoundedResponseText, readBoundedWireError } from './openai-wire.js';
 import { normalizeCompleteToolCalls, SseToolCallAccumulator } from './sse-tool-call-accumulator.js';
 import { parseProviderTurnState } from '../run/provider-state.js';
@@ -145,20 +145,25 @@ function wireMessage(message, profile, request, toolsEnabled) {
     if (message.role === 'user') {
         const content = assertString(message.content, 'invalid_model_message_content', RUN_RESOURCE_LIMITS.requestBytes);
         const imageUrls = message.imageUrls ?? [];
-        if (!Array.isArray(imageUrls) || imageUrls.length > MAX_MODEL_IMAGE_URLS) {
+        const imageDataUrls = message.imageDataUrls ?? [];
+        if (!Array.isArray(imageUrls) || !Array.isArray(imageDataUrls) ||
+            imageUrls.length + imageDataUrls.length > MAX_MODEL_IMAGE_URLS) {
             throw modelRequestError('invalid_model_image_urls');
         }
         const uniqueImageUrls = [...new Set(imageUrls.map(publicModelImageUrl))];
-        if (uniqueImageUrls.length !== imageUrls.length) {
+        const uniqueDataUrls = [...new Set(imageDataUrls.map(inlineModelImageDataUrl))];
+        if (uniqueImageUrls.length !== imageUrls.length ||
+            uniqueDataUrls.length !== imageDataUrls.length) {
             throw modelRequestError('invalid_model_image_urls');
         }
-        if (uniqueImageUrls.length === 0)
+        const combinedImages = [...uniqueImageUrls, ...uniqueDataUrls];
+        if (combinedImages.length === 0)
             return Object.freeze({ role: 'user', content });
         return Object.freeze({
             role: 'user',
             content: Object.freeze([
                 Object.freeze({ type: 'text', text: content }),
-                ...uniqueImageUrls.map(url => Object.freeze({
+                ...combinedImages.map(url => Object.freeze({
                     type: 'image_url',
                     image_url: Object.freeze({ url, ...profile.encodeImageOptions?.() })
                 }))
@@ -677,7 +682,7 @@ function baseWireErrorClassification(error) {
  * recovery hint; it never reaches the provider or the checkpoint.
  */
 function requestCarriesImageInputs(request) {
-    return request.messages.some(message => (message.role === 'user' && (message.imageUrls?.length ?? 0) > 0));
+    return request.messages.some(message => (message.role === 'user' && ((message.imageUrls?.length ?? 0) + (message.imageDataUrls?.length ?? 0)) > 0));
 }
 async function classifyBoundedResponse(response, profile, signal, requestImageInputs) {
     const wireError = await readBoundedWireError(response, signal, RUN_RESOURCE_LIMITS.sanitizedErrorBodyBytes);

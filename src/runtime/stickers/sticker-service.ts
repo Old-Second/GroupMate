@@ -206,7 +206,7 @@ export class StickerService {
     return recorded
   }
 
-  async flushTagBatch (): Promise<number> {
+  async flushTagBatch (options?: { readonly retryFailed?: boolean }): Promise<number> {
     if (this.#closed || this.#tagModel === undefined) return 0
     if (this.#taggingInFlight !== null) return await this.#taggingInFlight
 
@@ -218,12 +218,38 @@ export class StickerService {
       const remaining = cfg.tagDailyLimit - taggedToday
       if (remaining <= 0) return 0
 
+      if (options?.retryFailed === true) {
+        const requeued = this.#store.requeueTagFailed()
+        if (requeued > 0) {
+          this.#onDiagnostic?.(Object.freeze({
+            action: 'tag_failed_requeued',
+            requeued
+          }))
+        }
+      }
+
       const batchLimit = Math.min(cfg.tagBatchSize, remaining)
       const batch = this.#store.listQueuedForTagging(batchLimit)
       if (batch.length === 0) return 0
 
       this.#clearFlushTimer()
-      const results = await tagStickerBatch(batch, this.#tagModel!)
+      const basePort = this.#tagModel!
+      const tagPort: StickerTagModelPort = Object.freeze({
+        ...basePort,
+        resolveBlobPath: basePort.resolveBlobPath ?? ((record: StickerRecord) => this.#store.blobPathFor(record)),
+        onError: (error: unknown, batchCount: number) => {
+          basePort.onError?.(error, batchCount)
+          const code = error !== null && typeof error === 'object' && 'code' in error
+            ? String((error as { code?: unknown }).code ?? '')
+            : (error instanceof Error ? error.name : 'unknown')
+          this.#onDiagnostic?.(Object.freeze({
+            action: 'tag_call_failed',
+            batchCount,
+            errorCode: code || 'unknown'
+          }))
+        }
+      })
+      const results = await tagStickerBatch(batch, tagPort)
       let succeeded = 0
       for (const item of results) {
         if (item.ok && item.update !== undefined) {
@@ -490,7 +516,7 @@ export class StickerService {
         await input.replyText('只有机器人主人可以手动触发批量打标。')
         return true
       }
-      const count = await this.flushTagBatch()
+      const count = await this.flushTagBatch({ retryFailed: true })
       await input.replyText(count > 0 ? `本批已完成 ${count} 张表情包标注。` : '当前没有待打标的表情包，或已达今日打标上限。')
       return true
     }

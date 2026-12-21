@@ -1,4 +1,9 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { MAX_MODEL_IMAGE_URLS } from '../../agent/model/model-adapter.js';
+import { detectImageMagic } from './sticker-ingestor.js';
+const MAX_INLINE_BLOB_BYTES = 4 * 1_024 * 1_024;
+const MAX_CHUNK_INLINE_BYTES = 6 * 1_024 * 1_024;
+const INLINE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const SYSTEM_PROMPT = [
     '你是群聊表情包语义标注与合规审核器。',
     '用户会按顺序提供 1 到 8 张聊天表情包（编号从 1 开始，对应提供的图片顺序）。',
@@ -72,36 +77,69 @@ function parseItem(raw) {
         })
     });
 }
-async function runSingleVisionCall(batch, port) {
+function prepareStickerMedia(record, port) {
+    const blobPath = port.resolveBlobPath?.(record);
+    if (typeof blobPath === 'string' && blobPath !== '' && existsSync(blobPath)) {
+        try {
+            const stat = statSync(blobPath);
+            if (stat.isFile() && stat.size > 0 && stat.size <= MAX_INLINE_BLOB_BYTES) {
+                const bytes = readFileSync(blobPath);
+                const detected = detectImageMagic(bytes);
+                const mime = detected?.mimeType ?? record.mimeType;
+                if (INLINE_MIME_TYPES.has(mime)) {
+                    return Object.freeze({
+                        record,
+                        transport: 'data_url',
+                        payload: `data:${mime};base64,${bytes.toString('base64')}`,
+                        rawBytes: bytes.byteLength
+                    });
+                }
+            }
+        }
+        catch {
+            // Fall through to source URL fallback when local read fails
+        }
+    }
+    const url = record.lastSourceUrl.trim();
+    if (url !== '') {
+        return Object.freeze({
+            record,
+            transport: 'http_url',
+            payload: url,
+            rawBytes: 0
+        });
+    }
+    return null;
+}
+async function runSingleVisionCall(prepared, port) {
     const model = port.model().trim();
     if (model === '')
         return null;
-    // Deduplicate URLs per adapter requirement (unique imageUrls)
     const deduped = [];
-    const seenUrls = new Set();
-    for (const item of batch) {
-        const url = item.lastSourceUrl.trim();
-        if (!url || seenUrls.has(url))
+    const seenPayloads = new Set();
+    for (const item of prepared) {
+        if (seenPayloads.has(item.payload))
             continue;
-        seenUrls.add(url);
+        seenPayloads.add(item.payload);
         deduped.push(item);
         if (deduped.length >= MAX_MODEL_IMAGE_URLS)
             break;
     }
     if (deduped.length === 0)
         return null;
+    const transport = deduped[0].transport;
+    const payloads = Object.freeze(deduped.map(item => item.payload));
     const prompt = deduped.length === 1
         ? '请对这 1 张表情包（index=1）输出 JSON 数组。'
         : `请按图片顺序对这 ${deduped.length} 张表情包（index=1 到 ${deduped.length}）分别标注并输出 JSON 数组。`;
+    const userMessage = transport === 'data_url'
+        ? Object.freeze({ role: 'user', content: prompt, imageDataUrls: payloads })
+        : Object.freeze({ role: 'user', content: prompt, imageUrls: payloads });
     const request = Object.freeze({
         model,
         messages: Object.freeze([
             Object.freeze({ role: 'system', content: SYSTEM_PROMPT }),
-            Object.freeze({
-                role: 'user',
-                content: prompt,
-                imageUrls: Object.freeze(deduped.map(item => item.lastSourceUrl.trim()))
-            })
+            userMessage
         ]),
         tools: Object.freeze([]),
         toolMode: 'disabled',
@@ -134,46 +172,78 @@ async function runSingleVisionCall(batch, port) {
         return Object.freeze(deduped.map((item, idx) => {
             const update = byIndex.get(idx + 1);
             return update !== undefined
-                ? Object.freeze({ stickerId: item.id, ok: true, update })
-                : Object.freeze({ stickerId: item.id, ok: false });
+                ? Object.freeze({ stickerId: item.record.id, ok: true, update })
+                : Object.freeze({ stickerId: item.record.id, ok: false });
         }));
     }
-    catch {
+    catch (error) {
+        port.onError?.(error, deduped.length);
         return null;
     }
     finally {
         clearTimeout(timer);
     }
 }
+function packMediaChunks(items) {
+    const chunks = [];
+    let current = [];
+    let currentBytes = 0;
+    for (const item of items) {
+        const wouldOverflowCount = current.length >= MAX_MODEL_IMAGE_URLS;
+        const wouldOverflowBytes = current.length > 0 && (currentBytes + item.rawBytes > MAX_CHUNK_INLINE_BYTES);
+        const transportMismatch = current.length > 0 && current[0].transport !== item.transport;
+        if (wouldOverflowCount || wouldOverflowBytes || transportMismatch) {
+            chunks.push(current);
+            current = [];
+            currentBytes = 0;
+        }
+        current.push(item);
+        currentBytes += item.rawBytes;
+    }
+    if (current.length > 0)
+        chunks.push(current);
+    return chunks;
+}
 /**
- * Tags a batch of stickers in multimodal calls chunked at MAX_MODEL_IMAGE_URLS (8)
- * images per request. If a multi-image chunk fails (e.g., one expired URL or oversized
- * animated GIF rejected by the provider), isolates individual items in that chunk so
- * one bad image never drops its siblings.
+ * Tags a batch of stickers using local downloaded blobs (base64 data URIs) when
+ * available so expired QQ CDN rkeys never break delayed batch tagging, falling
+ * back to source URLs only when a local blob is missing or oversized.
+ * Chunks respect both MAX_MODEL_IMAGE_URLS (8) and an inline byte cap; if a
+ * multi-image chunk fails, isolates individual items so one bad image never
+ * drops its siblings.
  */
 export async function tagStickerBatch(batch, port) {
     if (batch.length === 0)
         return Object.freeze([]);
     const allResults = [];
-    for (let offset = 0; offset < batch.length; offset += MAX_MODEL_IMAGE_URLS) {
-        const chunk = batch.slice(offset, offset + MAX_MODEL_IMAGE_URLS);
+    const prepared = [];
+    for (const record of batch) {
+        const media = prepareStickerMedia(record, port);
+        if (media === null) {
+            allResults.push(Object.freeze({ stickerId: record.id, ok: false }));
+        }
+        else {
+            prepared.push(media);
+        }
+    }
+    for (const chunk of packMediaChunks(prepared)) {
         const chunkResult = await runSingleVisionCall(chunk, port);
         if (chunkResult !== null) {
             allResults.push(...chunkResult);
             continue;
         }
         if (chunk.length === 1) {
-            allResults.push(Object.freeze({ stickerId: chunk[0].id, ok: false }));
+            allResults.push(Object.freeze({ stickerId: chunk[0].record.id, ok: false }));
             continue;
         }
-        // Fallback: isolate per-item so one expired URL does not fail sibling stickers
+        // Fallback: isolate per-item so one bad image does not fail sibling stickers
         for (const item of chunk) {
             const single = await runSingleVisionCall([item], port);
             if (single !== null && single.length === 1) {
                 allResults.push(single[0]);
             }
             else {
-                allResults.push(Object.freeze({ stickerId: item.id, ok: false }));
+                allResults.push(Object.freeze({ stickerId: item.record.id, ok: false }));
             }
         }
     }
