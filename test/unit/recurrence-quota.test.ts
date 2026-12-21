@@ -404,3 +404,127 @@ test('direct preemption during a pending CAS cannot deliver, leak the hold or re
   await next.finish(false)
   assert.equal(JSON.parse(redis.value()!).global.length, 2)
 })
+
+async function replaceQuota (client: ReturnType<typeof fakeRedis>, raw: string) {
+  const changed = await client.eval('', { keys: [RECURRENCE_QUOTA_KEY], arguments: [client.value() ?? '', raw] })
+  assert.equal(changed, 1)
+}
+
+test('quota continuity rejects unassigned V1 hourly charges until their own expiry', async () => {
+  let time = epoch + 30_000
+  const client = fakeRedis()
+  const raw = JSON.stringify({ schemaVersion: 1, scopes: [{ key: '1:4', sentAt: [epoch] }], global: [epoch, epoch] })
+  await replaceQuota(client, raw)
+  const quota = new RecurrenceQuota({ client, now: () => time })
+  const gate = new ProactiveCoordination(() => time, quota)
+  for (const source of ['cron', 'bym'] as const) {
+    const lease = gate.begin('1', '2', source)!
+    assert.equal(await lease.reserve!(), false)
+    assert.equal(lease.current(), false)
+    await lease.finish(false)
+  }
+  const direct = gate.begin('1', '2', 'bym', true)!
+  assert.equal(direct.current(), true)
+  await direct.finish(true)
+  time = epoch + RECURRENCE_QUOTA_LIMITS.hourMs - 1
+  assert.equal(outcome(await charge(quota, '1', '4')), 'store_unavailable')
+  assert.equal(client.value(), raw)
+  time++
+  assert.equal((await charge(quota, '1', '4')).dailyUsed, 2)
+})
+
+test('quota continuity rejects restored older cron data through the last known day', async () => {
+  const client = fakeRedis()
+  let time = epoch
+  const quota = new RecurrenceQuota({ client, now: () => time })
+  await charge(quota, '1', '2')
+  const earlier = client.value()!
+  time += 30_000
+  await charge(quota, '1', '2')
+  const final = time
+  time += 30_000
+  assert.equal(outcome(await charge(quota, '1', '2')), 'daily_group')
+  await replaceQuota(client, earlier)
+  for (const dt of [30_000, RECURRENCE_QUOTA_LIMITS.hourMs, RECURRENCE_QUOTA_LIMITS.dayMs - 1]) {
+    time = final + dt
+    assert.equal(outcome(await charge(quota, '1', '2')), 'store_unavailable')
+    assert.equal(client.value(), earlier)
+  }
+  time++
+  assert.equal(outcome(await charge(quota, '1', '2')), 'allowed')
+})
+
+test('quota continuity recognizes replacement by another scope and resumes on exact recovery', async () => {
+  const client = fakeRedis()
+  let time = epoch
+  const quota = new RecurrenceQuota({ client, now: () => time })
+  await charge(quota, '1', '2', 'bym')
+  const truth = client.value()!
+  const different = JSON.parse(truth)
+  different.scopes[0].key = '1:3'
+  await replaceQuota(client, JSON.stringify(different))
+  time += 30_000
+  assert.equal(outcome(await charge(quota, '1', '2', 'bym')), 'store_unavailable')
+  assert.equal(client.value(), JSON.stringify(different))
+  await replaceQuota(client, truth)
+  const allowed = await charge(quota, '1', '2', 'bym')
+  assert.equal(outcome(allowed), 'allowed')
+  assert.equal(allowed.hourlyUsed, 2)
+})
+
+test('quota continuity ignores an uncommitted write and preserves a later live snapshot across a late acknowledgement', async () => {
+  const client = fakeRedis()
+  let time = epoch
+  let step = 0
+  let written!: () => void, acknowledge!: () => void
+  const committed = new Promise<void>(resolve => { written = resolve })
+  const delayed = new Promise<void>(resolve => { acknowledge = resolve })
+  const quota = new RecurrenceQuota({ client: {
+    get: client.get,
+    eval: async (script, args) => {
+      const current = step++
+      if (!current) return 0
+      const result = await client.eval(script, args)
+      if (current === 1) {
+        written()
+        await delayed
+      }
+      return result
+    }
+  }, now: () => time })
+  assert.equal(outcome(await charge(quota, '1', '2')), 'conflict')
+  const earlier = quota.reserve('1', '2', 'bym')
+  await committed
+  const stored = client.value()!
+  time += 500
+  const newer = await charge(quota, '1', '3')
+  assert.equal(outcome(newer), 'allowed')
+  acknowledge()
+  const first = await earlier
+  assert.equal(first.current(), true)
+  await first.release()
+  await replaceQuota(client, stored)
+  time += 30_000
+  assert.equal(outcome(await charge(quota, '1', '3')), 'store_unavailable')
+  assert.equal(client.value(), stored)
+})
+
+test('quota continuity compares active entries after normal pruning and expiration', async () => {
+  const client = fakeRedis()
+  let time = epoch
+  const quota = new RecurrenceQuota({ client, now: () => time })
+  const another = new RecurrenceQuota({ client, now: () => time })
+  for (let i = 0; i < 12; ++i) {
+    const item = await charge(i % 2 ? quota : another, '1', '2', 'bym')
+    assert.equal(outcome(item), 'allowed')
+    assert.equal(item.hourlyUsed, Math.min(6, i + 1))
+    time += 600_000
+  }
+  const conflicting = JSON.parse(client.value()!)
+  conflicting.scopes[0].passiveAt = conflicting.scopes[0].passiveAt.slice(0, -1)
+  conflicting.global.pop()
+  await replaceQuota(client, JSON.stringify(conflicting))
+  assert.equal(outcome(await charge(quota, '1', '2', 'bym')), 'store_unavailable')
+  time += RECURRENCE_QUOTA_LIMITS.hourMs - 600_000
+  assert.equal(outcome(await charge(quota, '1', '2', 'bym')), 'allowed')
+})

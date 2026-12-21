@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
+import { createRuntimePresentationHooks } from '../../src/runtime/runtime-presentation-hooks.js'
 
 // Our supported runtimes have synchronous module hooks, @types/node 22.14 does not.
 type Context = { parentURL?: string }
@@ -128,3 +129,39 @@ test('discover all Yunzai commands and postprocessors and render help with the p
   assert.equal(fixtureConfig.apiKey, 'changed-secret')
   assert.doesNotMatch(JSON.stringify(await configInfo.getConfigData()), /changed-secret/)
 })
+
+// 同时经过动态扫描得到的处理器和呈现层。只测空处理器列表无法覆盖线上加载顺序。
+for (const [name, input, visible, marker] of [
+  ['trailing', '几点提醒你？<think>甲</think>', '几点提醒你？', '甲'],
+  ['middle', '请告诉我<think>乙</think>提醒时间。', '请告诉我提醒时间。', '乙'],
+  ['multiple', '先<think>甲</think>中<think>乙</think>后', '先中后', '甲\n乙'],
+  ['leading', '<think>  甲  </think>\n几点？', '几点？', '甲'],
+  ['unclosed', '示例<think>保持原样', '示例<think>保持原样', ''],
+  ['plain', '  你好  ', '你好', '']
+] as const) {
+  test(`packaged postprocessors keep visible text with ${name} inline tags`, async t => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'logger')
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, 'logger', original)
+      else Reflect.deleteProperty(globalThis, 'logger')
+    })
+    Object.defineProperty(globalThis, 'logger', { configurable: true, value: { debug () {} } })
+    const url = pathToFileURL(join(process.cwd(), 'utils/postprocessors/BasicProcessor.js')).href
+    const { collectProcessors } = await import(url)
+    const processors = await collectProcessors('post')
+    const reasoner = processors.find((item: { name: string }) => item.name === 'ReasonerPostProcessor')
+    assert.ok(reasoner)
+    const hooks = createRuntimePresentationHooks({
+      loadPostprocessors: async () => processors,
+      convertText: async () => [],
+      notifyResponsePost: () => {}
+    })
+    assert.deepEqual(await hooks.postprocess({ text: input }), {
+      text: visible,
+      ...(marker === '' ? {} : { reasoningView: { text: marker, truncated: false } })
+    })
+    assert.deepEqual(await reasoner.processInner({ text: input, thinking_text: '已有' }), {
+      text: visible, thinking_text: '已有' + marker
+    })
+  })
+}

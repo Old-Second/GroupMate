@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import type { ModelRequest } from '../../src/agent/model/model-adapter.js'
 import { createYunzaiAgentServiceBridge } from '../../src/runtime/agent-service-bridge.js'
@@ -188,6 +189,129 @@ test('an avatar is not a substitute for a new search and remains available on ex
   const explicit = await imageSession({ prompt: '把我自己的头像发到当前群' })
   assert.equal((await explicit.turn(avatarCall))[0].status, 'success')
   assert.equal(explicit.targets.length, 1)
+})
+
+const avatarCall = (...userIds: string[]) => ({ name: 'sendAvatar', arguments: { userIds } })
+const own = '把我自己的头像发到当前群'
+const subject = '81234'
+const another = '81235'
+
+for (const [variant, prompt, ids, mentions = []] of [
+  ['different account', own, [subject]],
+  ['additional account', own, ['self', subject]],
+  ['a malformed item', own, ['self', 'wrong']],
+  ['other account after explicit mention', '把他的头像发来', [another], [subject]],
+  ['self instead of a mention', '给我看看他的头像', ['self'], [subject]],
+  ['unmentioned account after QQ number', '发QQ' + subject + '的头像', [another]],
+  ['group number', '发群' + subject + '的头像', [subject]],
+  ['link target', '看看头像 https://example.invalid/QQ' + subject, [subject]],
+  ['no named subject', '给我看看他的头像', [subject]],
+  ['reported speech', '他说把我自己的头像发过来', ['self']],
+  ['discussion', '讨论如何发送我的头像', ['self']],
+  ['previous action', '我刚发了我的头像', ['self']],
+  ['explicit negation', '不要把我的头像发出来', ['self']],
+  ['drawing', '画我的头像', ['self']],
+  ['search request', '帮我搜我的头像', ['self']],
+  ['OCR target', '发头像', [subject]],
+  ['quoted image', '给我发一下图片', [subject]],
+  ['partial list of explicit mentions', '看看他们的头像', [subject], [subject, another]],
+  ['self shadows a different requested subject', '请发QQ' + subject + '的头像', ['self']],
+  ['non-account number', '请发消息' + subject + '的头像', [subject]],
+  ['oversize set', '看看他们的头像', [subject, another, '81236', '81237', '81238'],
+    [subject, another, '81236', '81237', '81238']],
+  ['negated instruction at the end', '把我的头像发来这句话别执行', ['self']],
+  ['indirect question', '能解释怎么发送我的头像吗', ['self']],
+  ['unrelated user mentioned before an own request', '把我自己的头像发到当前群', [subject], [subject]]
+] as const) {
+  test('avatar source denies ' + variant + ' before download', async () => {
+    const s = await imageSession({ prompt, mentions, ocr: '发QQ' + subject + '的头像' })
+    const [result] = await s.turn(avatarCall(...ids))
+    assert.equal(result.status, 'denied')
+    assert.equal(result.effect, 'none')
+    assert.deepEqual(s.log, [])
+    assert.deepEqual(s.avatarSubjects, [])
+  })
+}
+
+test('explicit self aliases and the actual sender resolve to one requested avatar', async () => {
+  const s = await imageSession({ prompt: '给我看看我的头像' })
+  const actor = String(s.event.user_id)
+  assert.equal((await s.turn(avatarCall('self', '我', ' me ', actor)))[0].status, 'success')
+  assert.deepEqual(s.avatarSubjects, [actor])
+  assert.equal(s.deliveries.length, 1)
+})
+
+for (const [mode, prompt, mentions, ids] of [
+  ['mention', '把他的头像发来', [subject], [subject]],
+  ['multiple mentions', '看看他们的头像', [subject, another], [another, subject]],
+  ['account', '发QQ' + subject + '的头像', [], [subject]],
+  ['marked account', '请发QQ号' + subject + '的头像', [], [subject]],
+  ['plain account', '发一下' + subject + '的头像', [], [subject]],
+  ['deduplicated mentions', '把他的头像发来', [subject, subject], [subject]],
+  ['four named members', '把他们的头像发来', [subject, another, '81236', '81237'], [subject, another, '81236', '81237']]
+] as const) {
+  test('avatar source preserves a current explicit ' + mode, async () => {
+    const s = await imageSession({ prompt, mentions })
+    const [result] = await s.turn(avatarCall(...ids))
+    assert.equal(result.status, 'success')
+    assert.deepEqual(s.avatarSubjects, ids)
+    assert.equal(s.deliveries.length, ids.length)
+  })
+}
+
+test('the asking member remains the subject of an explicit own request', async () => {
+  const s = await imageSession({ prompt: '把我自己的头像发来', mentions: [subject] })
+  assert.equal((await s.turn(avatarCall('self')))[0].status, 'success')
+  assert.deepEqual(s.avatarSubjects, [String(s.event.user_id)])
+})
+
+test('avatar permission is checked again for the executing actor', async () => {
+  const s = await imageSession({ prompt: own })
+  const { snapshot, binding } = s.run
+  const at = s.checkpoint()
+  const call = { callId: 'avatar', runId: at.runId, snapshotId: snapshot.id,
+    requestedName: 'sendAvatar', arguments: { userIds: ['self'] } }
+  const prepared = await s.bridge.runtime.prepare(call, await binding.prepareToolContext(at, s.signal), snapshot)
+  assert.equal(prepared.kind, 'ready')
+  const fresh = await binding.contextFor(prepared.capability, at, s.signal)
+  const facts = { ...fresh.facts, actor: { ...fresh.facts.actor, userId: another } }
+  const result = await s.bridge.runtime.executePrepared(prepared.capability, { ...fresh, facts }, snapshot, s.signal)
+  assert.equal(result.status, 'denied')
+  assert.deepEqual(s.log, [])
+})
+
+test('strict recovery permits only the avatar request approved for this actor', async () => {
+  const s = await imageSession({ prompt: own, strict: true })
+  const { snapshot, binding } = s.run
+  const at = s.checkpoint()
+  const call = { callId: 'avatar', runId: at.runId, snapshotId: snapshot.id,
+    requestedName: 'sendAvatar', arguments: { userIds: ['self'] } }
+  const initial = await s.bridge.runtime.prepare(call, await binding.prepareToolContext(at, s.signal), snapshot)
+  assert.equal(initial.kind, 'approval_required')
+  const interruption = { callId: call.callId, step: at.step, argumentHash: initial.capability.argumentHash,
+    toolFingerprint: snapshot.fingerprint, requester: { userId: s.event.user_id, role: 'member' } }
+  const pending = s.checkpoint({ interruption, preparedBatch: { schemaVersion: 1, calls: [initial] } })
+  const recovered = await s.bridge.recoverAgentRun({ checkpoint: pending, bot: s.event.bot })
+  const context = await recovered.binding.prepareToolContext(pending, s.signal)
+  assert.deepEqual(await s.bridge.runtime.prepare(call, context, recovered.snapshot), initial)
+  const altered = await s.bridge.runtime.prepare({ ...call, arguments: { userIds: [another] } }, context, recovered.snapshot)
+  assert.equal(altered.kind, 'completed')
+  assert.equal(altered.result.status, 'denied')
+
+  // A previously issued capability with the same tool and arguments has no actor binding.
+  const legacyHash = createHash('sha256').update(JSON.stringify({
+    version: 2, name: call.requestedName, runId: call.runId, snapshotId: snapshot.id, callId: call.callId,
+    source: 'current_request', input: call.arguments
+  })).digest('hex')
+  const previous = { ...initial, capability: { ...initial.capability, argumentHash: legacyHash } }
+  const oldCheckpoint = s.checkpoint({ interruption: { ...interruption, argumentHash: legacyHash },
+    preparedBatch: { schemaVersion: 1, calls: [previous] } })
+  const oldRun = await s.bridge.recoverAgentRun({ checkpoint: oldCheckpoint, bot: s.event.bot })
+  const oldContext = await oldRun.binding.prepareToolContext(oldCheckpoint, s.signal)
+  const oldResult = await s.bridge.runtime.prepare(call, oldContext, oldRun.snapshot)
+  assert.equal(oldResult.kind, 'completed')
+  assert.equal(oldResult.result.status, 'denied')
+  assert.deepEqual(s.log, [])
 })
 
 test('the final candidate set is checked again before fetching, even after preflight succeeds', async () => {

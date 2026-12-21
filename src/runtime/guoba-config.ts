@@ -216,6 +216,9 @@ export function buildWebConfigPatch (
     if (typeof previous === 'number' && typeof raw === 'string' && raw.trim()) value = Number(raw)
     if (typeof previous === 'boolean' && (raw === 'true' || raw === 'false')) value = raw === 'true'
     if (Array.isArray(previous)) {
+      // 旧整表页把两个词表 join(',') 后原样提交。按原显示值比较，避免无关编辑拆开含分隔符的词条。
+      if ((key === 'blockWords' || key === 'promptBlockWords') && typeof raw === 'string' &&
+        previous.every(item => typeof item === 'string') && raw === previous.join(',')) continue
       const list = typeof value === 'string' && (CONTENT_LIST_FIELDS.has(key) || IDENTIFIER_LIST_FIELDS.has(key))
       if (!list && (!Array.isArray(value) || value.some(item => typeof item !== 'string' &&
         !(typeof item === 'number' && Number.isSafeInteger(item))))) throw new TypeError('列表设置无效。')

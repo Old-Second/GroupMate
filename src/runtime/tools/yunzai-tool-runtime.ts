@@ -1272,7 +1272,7 @@ export function createYunzaiToolRuntimeBridge (
       refreshFacts,
       pictures: currentPictures(evidence?.currentRequestText ?? (
         typeof event.groupmateCurrentRequestText === 'string' ? event.groupmateCurrentRequestText : ''
-      ), evidence?.currentImageUrls ?? []),
+      ), evidence?.currentImageUrls ?? [], initialFacts.actor.userId, evidence?.mentionedUserIds ?? []),
       intent: extractIntentEvidence({
         text: intentText,
         mentions: evidence === undefined ? mentions(event) : evidence.mentionedUserIds ?? [],

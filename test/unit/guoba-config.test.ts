@@ -361,6 +361,29 @@ test('both settings forms reserve masks for secrets and addresses and preserve l
   assert.equal(current.unknown, 'synthetic-unknown')
 })
 
+test('whole-form saves preserve the exact legacy rendering of keyword lists, including literal separators', () => {
+  const current = {
+    blockWords: ['part,one', 'part；two', 'a|b'],
+    promptBlockWords: ['a，b', 'c;d', 'a，b'],
+    autoUsePictureThreshold: 1200
+  }
+  const build = (payload: unknown) => buildWebConfigPatch(payload, current, Object.keys(current))
+  const legacy = {
+    blockWords: current.blockWords.join(','),
+    promptBlockWords: current.promptBlockWords.join(',')
+  }
+  assert.deepEqual(build(legacy), {})
+  assert.deepEqual(build({ ...legacy, autoUsePictureThreshold: '900' }), { autoUsePictureThreshold: 900 })
+  assert.deepEqual(build({ ...legacy, blockWords: 'x；y,z' }), { blockWords: ['x', 'y', 'z'] })
+  assert.deepEqual(build({ ...legacy, promptBlockWords: '' }), { promptBlockWords: [] })
+  const explicit = ['part', 'one', 'part；two', 'a|b']
+  assert.deepEqual(build({ ...legacy, blockWords: explicit }), { blockWords: explicit })
+  assert.deepEqual(buildGuobaConfigPatch({ blockWords: 'part,one' }, { current, supportedKeys: Object.keys(current) }),
+    { blockWords: ['part', 'one'] })
+  assert.throws(() => build({ ...legacy, blockWords: [null] }))
+  assert.deepEqual(current.blockWords, ['part,one', 'part；two', 'a|b'])
+})
+
 test('legacy settings reject malformed values before writing and declare restart requirements', () => {
   const current = { debug: true, serverPort: 3321, temperature: 0.5, blockWords: ['one'], version: 'test', live2d: false }
   const build = (payload: unknown) => buildWebConfigPatch(payload, current, Object.keys(current))

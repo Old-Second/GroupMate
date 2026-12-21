@@ -35,6 +35,7 @@ interface FixtureOptions {
   readonly prompt?: string
   readonly attachment?: string
   readonly ocr?: string
+  readonly mentions?: readonly string[]
   readonly strict?: boolean
   readonly runId?: string
   readonly backend?: 'brave' | 'tavily' | 'ikechan8370'
@@ -48,7 +49,8 @@ export async function imageSession (options: FixtureOptions = {}) {
   const host = dialogueHost(dialogueCases.find(row => row.id === 'T4-08')!)
   const prompt = options.prompt ?? '搜一张新的山景图发来'
   const event = { ...host.event,
-    message: [{ type: 'text', text: prompt }, ...(options.attachment ? [{ type: 'image', url: options.attachment }] : [])],
+    message: [{ type: 'text', text: prompt },
+      ...(options.mentions ?? []).map(qq => ({ type: 'at', qq })), ...(options.attachment ? [{ type: 'image', url: options.attachment }] : [])],
     getReply: async () => ({ group_id: groupId, message_id: 'quoted', message: [{ type: 'image', url: avatar }] })
   }
   const messageEvidence = await prepareYunzaiMessageEvidence({
@@ -56,6 +58,7 @@ export async function imageSession (options: FixtureOptions = {}) {
   })
   const log: string[] = []
   const deliveries: string[] = []
+  const avatarSubjects: string[] = []
   const targets: unknown[] = []
   const outboundFactory = createYunzaiOutboundPortFactory({ forTarget: async target => ({
     dispatch: async part => {
@@ -79,6 +82,7 @@ export async function imageSession (options: FixtureOptions = {}) {
         return response(id, 'image/png', id === options.unavailable ? 404 : 200)
       }
       if (url.hostname === 'q1.qlogo.cn') {
+        avatarSubjects.push(url.searchParams.get('nk') ?? '')
         log.push('avatar')
         return response('self', 'image/png')
       }
@@ -127,6 +131,6 @@ export async function imageSession (options: FixtureOptions = {}) {
       ({ callId, name, arguments: args })) }, ...toolLedgerModelMessages(completed))
     return executed.results.map(r => r.result)
   }
-  return { turn, bridge, run, event, signal, checkpoint, messages, ledgers, log, deliveries, targets,
+  return { turn, bridge, run, event, signal, checkpoint, messages, ledgers, log, deliveries, avatarSubjects, targets,
     messageEvidence, options: { ...host.options, policyFetch, config } }
 }

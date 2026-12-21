@@ -15,6 +15,13 @@ function separateInlineThinking(text) {
         return Object.freeze({ text, thinking: '' });
     return Object.freeze({ text: body, thinking: blocks.join('\n') });
 }
+export function processInlineThinking(input) {
+    const inline = separateInlineThinking(input.text);
+    return {
+        text: inline.text.trim(),
+        thinking_text: (input.thinking_text ?? '') + inline.thinking.trim()
+    };
+}
 export function createRuntimePresentationHooks(adapters) {
     const hooks = {
         async postprocess({ text }) {

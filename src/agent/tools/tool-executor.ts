@@ -142,7 +142,8 @@ function verifiedSource (
 ): PictureSource | undefined {
   if ((definition.name !== 'sendPicture' && definition.name !== 'sendAvatar') || context.runId !== call.runId) return undefined
   try {
-    return context.pictureSource?.(call, input.urls)
+    const values = definition.name === 'sendAvatar' ? input.userIds : input.urls
+    return context.pictureSource?.(call, values, context.facts.actor.userId)
   } catch {
     return undefined
   }
@@ -371,7 +372,9 @@ export class ToolExecutor implements ToolRuntime {
         toolVersion: 1,
         snapshotId: call.snapshotId,
         canonicalArguments: input,
-        argumentHash: this.#options.hash(toolArgumentIdentity(definition.name, call, input, pictureSource)),
+        argumentHash: this.#options.hash(toolArgumentIdentity(
+          definition.name, call, input, pictureSource, context.facts.actor.userId
+        )),
         target,
         resourceKeys,
         executionClass: definition.executionClass,
@@ -439,7 +442,9 @@ export class ToolExecutor implements ToolRuntime {
       return deniedResult('tool_unavailable', '该工具在当前场景不可用。')
     }
     const pictureSource = verifiedSource(definition, freshContext, call, prepared.canonicalArguments)
-    const identity = toolArgumentIdentity(definition.name, call, prepared.canonicalArguments, pictureSource)
+    const identity = toolArgumentIdentity(
+      definition.name, call, prepared.canonicalArguments, pictureSource, freshContext.facts.actor.userId
+    )
     if (definition.version !== prepared.toolVersion ||
       definition.executionClass !== prepared.executionClass ||
       definition.retrySafe !== prepared.retrySafe ||

@@ -31,9 +31,12 @@ export function toolArgumentIdentity (
   name: string,
   { runId, snapshotId, callId }: Pick<ToolCall, 'runId' | 'snapshotId' | 'callId'>,
   input: Readonly<Record<string, unknown>>,
-  source?: PictureSource
+  source?: PictureSource,
+  actorId?: string
 ): string {
-  if (name !== 'sendPicture' && name !== 'sendAvatar' && name !== 'searchImage') return JSON.stringify(input)
+  // An older avatar approval did not bind the actual requester or verify all subjects.
+  if (name === 'sendAvatar') return JSON.stringify({ version: 3, name, runId, snapshotId, callId, actorId, source, input })
+  if (name !== 'sendPicture' && name !== 'searchImage') return JSON.stringify(input)
   return JSON.stringify({ version: 2, name, runId, snapshotId, callId, source, input })
 }
 

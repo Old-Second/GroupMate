@@ -88,8 +88,34 @@ function decodeDocument(raw, time) {
         scopes.push({ key: scope.key, sentAt, ...(passiveAt.length ? { passiveAt } : {}),
             ...(hold !== undefined && hold > time ? { holdUntil: hold } : {}) });
     }
-    // Older versions can preserve extra global timestamps while dropping optional fields. Do not refund them.
-    return { schemaVersion: 1, scopes, global };
+    // An older writer can keep a charge in the global total but lose the group that owns it.
+    // Refuse optional work until the data is restored or every unassigned charge has expired.
+    return unmatched.length ? null : { schemaVersion: 1, scopes, global };
+}
+// A valid but older snapshot can be missing acknowledged charges even when the key still
+// exists. V1 writers only remove expired entries and append new ones, in reservation order.
+function retainsCharges(before, after, time) {
+    const retains = (prior, next, window) => {
+        if (!prior?.length)
+            return true;
+        let i = 0;
+        for (const at of prior) {
+            if (time - at >= window)
+                continue;
+            while (next && i < next.length && time - next[i] >= window)
+                i++;
+            if (next?.[i++] !== at)
+                return false;
+        }
+        return true;
+    };
+    for (const prior of before) {
+        const next = after.find(entry => entry.key === prior.key);
+        if (!retains(prior.sentAt, next?.sentAt, RECURRENCE_QUOTA_LIMITS.dayMs) ||
+            !retains(prior.passiveAt, next?.passiveAt, RECURRENCE_QUOTA_LIMITS.hourMs))
+            return false;
+    }
+    return true;
 }
 export class RecurrenceQuota {
     #client;
@@ -97,7 +123,7 @@ export class RecurrenceQuota {
     #dailyPerGroup;
     #hourlyGlobal;
     #lastNow = 0;
-    #expectDataUntil = 0;
+    #observed = [];
     constructor(options) {
         this.#client = options.client;
         this.#now = options.now;
@@ -115,17 +141,10 @@ export class RecurrenceQuota {
     async #load() {
         const raw = await boundedRedis(this.#client.get(RECURRENCE_QUOTA_KEY));
         const time = this.#time();
-        if (raw === null && time < this.#expectDataUntil)
-            return null;
         const document = decodeDocument(raw, time);
-        if (document === null)
+        if (!document || !retainsCharges(this.#observed, document.scopes, time))
             return null;
-        for (const entry of document.scopes) {
-            for (const at of entry.sentAt)
-                this.#expectDataUntil = Math.max(this.#expectDataUntil, at + RECURRENCE_QUOTA_LIMITS.dayMs);
-        }
-        for (const at of document.global)
-            this.#expectDataUntil = Math.max(this.#expectDataUntil, at + RECURRENCE_QUOTA_LIMITS.hourMs);
+        this.#observed = document.scopes;
         return { raw, document, time };
     }
     async #save(raw, document) {
@@ -158,30 +177,31 @@ export class RecurrenceQuota {
             if (state === null)
                 return reject('store_unavailable');
             const { raw, document, time } = state;
-            let scope = document.scopes.find(entry => entry.key === key);
-            dailyUsed = scope?.sentAt.length ?? 0;
+            const index = document.scopes.findIndex(entry => entry.key === key);
+            const existing = document.scopes[index];
+            dailyUsed = existing?.sentAt.length ?? 0;
             hourlyUsed = document.global.length;
             if (source === 'cron' && dailyUsed >= dailyLimit)
                 return reject('daily_group');
             if (hourlyUsed >= hourlyLimit)
                 return reject('hourly_global');
-            if (source === 'bym' && (scope?.passiveAt?.length ?? 0) >= ACTIVE_PARTICIPATION_LIMITS.groupPerHour) {
+            if (source === 'bym' && (existing?.passiveAt?.length ?? 0) >= ACTIVE_PARTICIPATION_LIMITS.groupPerHour) {
                 return reject('hourly_group');
             }
-            if (scope === undefined) {
-                if (document.scopes.length >= limits.scopes)
-                    return reject('scope_pressure');
-                scope = { key, sentAt: [] };
-                document.scopes.push(scope);
-            }
+            if (!existing && document.scopes.length >= limits.scopes)
+                return reject('scope_pressure');
+            const scope = existing ? { ...existing } : { key, sentAt: [] };
             if ((scope.holdUntil ?? 0) > time ||
                 scope.sentAt.some(at => time - at < limits.cooldownMs) ||
                 scope.passiveAt?.some(at => time - at < limits.cooldownMs))
                 return reject('cooldown');
+            // Keep the previously observed arrays unchanged until the store acknowledges this write.
             if (source === 'cron')
-                scope.sentAt.push(time);
+                scope.sentAt = [...scope.sentAt, time];
             else
-                (scope.passiveAt ??= []).push(time);
+                scope.passiveAt = [...(scope.passiveAt ?? []), time];
+            document.scopes = document.scopes.slice();
+            document.scopes[index < 0 ? document.scopes.length : index] = scope;
             document.global.push(time);
             const expires = time + limits.leaseMs;
             const holdUntil = expires + limits.cooldownMs;
@@ -189,7 +209,11 @@ export class RecurrenceQuota {
             const result = await this.#save(raw, document);
             if (result !== 'saved')
                 return reject(result);
-            this.#expectDataUntil = Math.max(this.#expectDataUntil, time + (source === 'cron' ? limits.dayMs : limits.hourMs));
+            // A second read may already have seen this charge plus a subsequent one before its acknowledgement.
+            if (retainsCharges(this.#observed, document.scopes, this.#lastNow))
+                this.#observed = document.scopes;
+            else if (!retainsCharges(document.scopes, this.#observed, this.#lastNow))
+                return reject('conflict');
             let released = false;
             return Object.freeze({
                 decision: Object.freeze({ kind: 'allowed',

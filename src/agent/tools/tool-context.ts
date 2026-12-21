@@ -40,7 +40,7 @@ export type PictureSource = 'current_request' | 'image_search'
 
 export interface ToolPreparationContext {
   /** Evaluated against the current checkpoint, never serialized into a model message. */
-  readonly pictureSource?: (call: ToolCall, urls: unknown) => PictureSource | undefined
+  readonly pictureSource?: (call: ToolCall, values: unknown, actorId: string) => PictureSource | undefined
   readonly runId: string
   readonly runRef?: string
   readonly profile: ToolPolicyProfile

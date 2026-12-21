@@ -81,6 +81,17 @@ function separateInlineThinking (text: string): {
   return Object.freeze({ text: body, thinking: blocks.join('\n') })
 }
 
+export function processInlineThinking (input: {
+  readonly text: string
+  readonly thinking_text?: string
+}): { readonly text: string, readonly thinking_text: string } {
+  const inline = separateInlineThinking(input.text)
+  return {
+    text: inline.text.trim(),
+    thinking_text: (input.thinking_text ?? '') + inline.thinking.trim()
+  }
+}
+
 export function createRuntimePresentationHooks (
   adapters: RuntimePresentationHookAdapters
 ): RuntimePresentationHooks {

@@ -1,6 +1,7 @@
+import { processInlineThinking } from '../../dist/runtime/runtime-presentation-hooks.js'
 import { AbstractPostProcessor } from './BasicProcessor.js'
 
-// 刻意保留：本文件没有静态引用，由 BasicProcessor 的 collectProcessors 目录扫描动态加载。
+// BasicProcessor 仅扫描当前目录的 .js 文件。这里保留宿主入口，标签解析由 TypeScript 呈现层负责。
 export class ReasonerProcessor extends AbstractPostProcessor {
   constructor () {
     super()
@@ -21,35 +22,6 @@ export class ReasonerProcessor extends AbstractPostProcessor {
    */
   async processInner (input) {
     logger.debug('Running into ReasonerPostProcessor')
-    const { text, thinkingText } = extractThinkingTextAndText(input.text)
-    return {
-      text,
-      thinking_text: (input.thinking_text ? input.thinking_text : '') + thinkingText
-    }
+    return processInlineThinking(input)
   }
-}
-
-/**
- * written by gpt-4o
- * @param str
- * @returns {{thinkingText: string, text: *}|{thinkingText: *, text: *}}
- */
-const extractThinkingTextAndText = (str) => {
-  // 使用正则表达式提取think标签内容
-  const thinkRegex = /<think>(.*?)<\/think>/s
-  const match = str.match(thinkRegex)
-
-  // 如果找到了<think>标签内容
-  if (match) {
-    // thinking_text就是<think>标签内的内容
-    const thinkingText = match[1].trim()
-
-    // text就是</think>标签后的部分
-    const text = str.slice(match.index + match[0].length).trim()
-
-    return { thinkingText, text }
-  }
-
-  // 如果没有<think>标签内容，返回空或原始内容
-  return { thinkingText: '', text: str.trim() }
 }

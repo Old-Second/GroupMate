@@ -7,8 +7,11 @@ const executionClasses = [
     'read_only', 'visible_output', 'side_effect'
 ];
 /** Bind picture provenance to this run without expanding the persisted capability. */
-export function toolArgumentIdentity(name, { runId, snapshotId, callId }, input, source) {
-    if (name !== 'sendPicture' && name !== 'sendAvatar' && name !== 'searchImage')
+export function toolArgumentIdentity(name, { runId, snapshotId, callId }, input, source, actorId) {
+    // An older avatar approval did not bind the actual requester or verify all subjects.
+    if (name === 'sendAvatar')
+        return JSON.stringify({ version: 3, name, runId, snapshotId, callId, actorId, source, input });
+    if (name !== 'sendPicture' && name !== 'searchImage')
         return JSON.stringify(input);
     return JSON.stringify({ version: 2, name, runId, snapshotId, callId, source, input });
 }

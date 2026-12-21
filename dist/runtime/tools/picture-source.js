@@ -2,16 +2,37 @@ import { createHash } from 'node:crypto';
 import { protocolMessages, toolLedgerIsTerminal } from '../../agent/run/tool-ledger.js';
 import { toolArgumentIdentity } from '../../agent/tools/prepared-capability.js';
 import { toolResultForModel } from '../../agent/tools/tool-result.js';
+import { avatarUserIds } from '../../tools/SendAvatarTool.js';
 import { httpUrl, urlIdentity } from '../../tools/search-result-support.js';
 function identity(value) {
     const url = httpUrl(value);
     return url === null ? null : urlIdentity(url);
 }
+// Only the current speaker, this message's real mentions and explicitly named
+// accounts can identify an avatar. A recipient is not necessarily the subject.
+function avatarSubjects(text, actorId, mentions) {
+    const subjects = new Set();
+    if (!text.includes('头像'))
+        return subjects;
+    const discussion = /不要|别发|别执行|不许|无需|禁止|不想|他说|她说|原话|示例|举例|讨论|介绍|解释|如何|怎么|刚发|发了|发过(?!来)|[“”「」"]/;
+    const otherOperation = /画|绘制|生成|处理|搜|找|更换/;
+    const delivery = /(?:看看|看下|看一下|发|贴|甩|来张).{0,32}头像|头像.{0,12}(?:发给|发到|发送到|发来|发出来|贴出来|给我看看)/;
+    if (discussion.test(text) || otherOperation.test(text) || !delivery.test(text))
+        return subjects;
+    if (/(?:我(?:自己)?的|我自己|本人(?:的)?)\s*(?:QQ\s*)?头像/i.test(text))
+        return new Set([actorId]);
+    for (const id of mentions)
+        subjects.add(id);
+    const account = /(?:QQ号?|用户|账号|发(?:送|一下|下)?|看(?:看|一下|下))\s*[:：#]?\s*([1-9]\d{0,19})(?=\s*(?:的?头像|[和与、，,]\s*(?:QQ号?|用户|账号)))/gi;
+    for (const match of text.matchAll(account))
+        subjects.add(match[1]);
+    return subjects;
+}
 /** Only command-stripped, top-level text and images. Do not scan a rendered prompt. */
-export function currentPictures(text, images) {
+export function currentPictures(text, images, actorId, mentions) {
     const direct = new Set();
     if (Buffer.byteLength(text) > 32 * 1024)
-        return { direct, avatar: false };
+        return { direct, actorId, avatars: new Set() };
     const withoutLinks = text.replace(/https?:\/\/[^\s<>"“”]+/giu, (address, offset) => {
         if (offset === 0 || /[\s<"'(（“‘【：:\p{Script=Han}]/u.test(text[offset - 1])) {
             const id = identity(address.replace(/[，。！？、；”’】）>]+$/u, ''));
@@ -21,14 +42,14 @@ export function currentPictures(text, images) {
         return ' ';
     });
     if (/(?:搜|找|换|另来).{0,24}(?:图|照片|壁纸|表情包)|(?:搜|找).{0,12}新的/u.test(withoutLinks)) {
-        return { direct: new Set(), avatar: false };
+        return { direct: new Set(), actorId, avatars: new Set() };
     }
     for (const value of images) {
         const id = identity(value);
         if (id !== null)
             direct.add(id);
     }
-    return { direct, avatar: withoutLinks.includes('头像') };
+    return { direct, actorId, avatars: avatarSubjects(withoutLinks, actorId, mentions) };
 }
 function candidates(checkpoint, ledger) {
     const allowed = new Set();
@@ -71,7 +92,11 @@ function candidates(checkpoint, ledger) {
     return allowed;
 }
 export function pictureSource(checkpoint, snapshotId, current, reauthorize) {
-    return (call, urls) => {
+    return (call, values, actorId) => {
+        const avatar = call.requestedName === 'sendAvatar';
+        if (avatar && (actorId !== checkpoint.presentationRoute?.actorId ||
+            (current !== undefined && current.actorId !== actorId)))
+            return undefined;
         if (checkpoint.runId !== call.runId || checkpoint.toolSnapshot?.id !== snapshotId ||
             call.snapshotId !== snapshotId)
             return undefined;
@@ -99,7 +124,7 @@ export function pictureSource(checkpoint, snapshotId, current, reauthorize) {
             if (!saved || saved.kind === 'completed')
                 return undefined;
             const capability = reauthorize(checkpoint, saved.capability);
-            const expected = toolArgumentIdentity(call.requestedName, call, capability.canonicalArguments, latest ? 'image_search' : 'current_request');
+            const expected = toolArgumentIdentity(call.requestedName, call, capability.canonicalArguments, latest ? 'image_search' : 'current_request', actorId);
             if (capability.argumentHash !== createHash('sha256').update(expected).digest('hex') ||
                 JSON.stringify(capability.canonicalArguments) !== JSON.stringify(call.arguments))
                 return undefined;
@@ -108,12 +133,16 @@ export function pictureSource(checkpoint, snapshotId, current, reauthorize) {
         }
         if (call.requestedName === 'sendPicture' && latest !== undefined) {
             const allowed = candidates(checkpoint, latest);
-            return matches(allowed, urls) ? 'image_search' : undefined;
+            return matches(allowed, values) ? 'image_search' : undefined;
         }
         if (latest !== undefined || current === undefined)
             return undefined;
-        const allowed = call.requestedName === 'sendAvatar' ? current.avatar : matches(current.direct, urls);
-        return allowed ? 'current_request' : undefined;
+        if (avatar) {
+            const ids = avatarUserIds(values, actorId);
+            return ids.length > 0 && ids.length === current.avatars.size && ids.every(id => current.avatars.has(id))
+                ? 'current_request' : undefined;
+        }
+        return matches(current.direct, values) ? 'current_request' : undefined;
     };
 }
 function matches(allowed, urls) {
