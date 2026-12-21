@@ -60,7 +60,6 @@ export class MessageDebouncer {
           return
         }
         existing.timer = setTimeout(() => this.#flush(key), delay)
-        existing.timer.unref?.()
       })
     }
 
@@ -72,7 +71,6 @@ export class MessageDebouncer {
         resolvers: [resolve]
       }
       bucket.timer = setTimeout(() => this.#flush(key), windowMs)
-      bucket.timer.unref?.()
       this.#buckets.set(key, bucket)
     })
   }

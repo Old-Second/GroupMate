@@ -277,6 +277,10 @@ const requiredGuobaFields = [
   'bymRecognizeLeadingAlias',
       'participationMode', 'participationActiveGroups',
   'bymRate',
+  'bymSmartGateEnabled',
+  'bymCooldownSeconds',
+  'bymGateSampleRate',
+  'bymGateModel',
   'bymDisableGroup',
   'bymThinkingMode',
   'bymReasoningEffort',
@@ -333,7 +337,7 @@ const expectedGuobaGroups = [
     fields: [
       'initiativeChatGroups', 'helloProbability', 'helloInterval',
       'greetingDailyPerGroup', 'proactiveHourlyGlobal', 'helloPrompt', 'helloUseGroupContext',
-      'enableBYM', 'bymRecognizeLeadingAlias', 'participationMode', 'participationActiveGroups', 'bymRate', 'bymDisableGroup', 'bymThinkingMode',
+      'enableBYM', 'bymRecognizeLeadingAlias', 'participationMode', 'participationActiveGroups', 'bymRate', 'bymSmartGateEnabled', 'bymCooldownSeconds', 'bymGateSampleRate', 'bymGateModel', 'bymDisableGroup', 'bymThinkingMode',
       'bymReasoningEffort', 'bymPreset', 'bymFuckList', 'bymFuckBlacklist',
       'bymFuckPrompt', 'bymFuckRecall', 'bymFuckRecallTime',
       'enablePokeReply', 'pokeCooldownSeconds', 'pokeBackProbability'

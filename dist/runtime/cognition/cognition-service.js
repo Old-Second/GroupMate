@@ -8,6 +8,7 @@ const DEFAULT_QUIET_GAP_MS = 10 * 60_000;
 const DEFAULT_OVERLAP_MESSAGES = 20;
 const HARD_OVERFLOW_EXTRA_MESSAGES = 150;
 const CANDIDATE_TTL_MS = 30 * 86_400_000;
+const MEMBER_PROFILE_STALE_MS = 30 * 86_400_000;
 const PRIVATE_PROFILE_GROUP_KEY = 'private';
 const PRIVATE_MAX_BUFFER = 25;
 const PRIVATE_HARD_EXTRA = 15;
@@ -552,6 +553,7 @@ export class CognitionService {
                     summary: result.groupProfile.summary,
                     culture: result.groupProfile.culture,
                     topics: result.groupProfile.topics,
+                    styleNotes: result.groupProfile.styleNotes,
                     updatedAtMs: nowMs,
                     addedMessages: messages.length
                 });
@@ -741,7 +743,7 @@ export class CognitionService {
                 observedAt: tsIso,
                 updatedAt: tsIso,
                 validUntil: validUntilIso,
-                confidence: 0.85,
+                confidence: spec.confidence ?? 0.85,
                 sensitivity: spec.sensitivity,
                 conflict: 'none',
                 consent: spec.consent,
@@ -776,6 +778,8 @@ export class CognitionService {
                     parts.push(`群文化与梗：${gp.culture}`);
                 if (gp.topics !== '')
                     parts.push(`近期高频话题：${gp.topics}`);
+                if (gp.styleNotes !== '')
+                    parts.push(`近期风格与热词：${gp.styleNotes}`);
                 if (parts.length > 0) {
                     pushCandidate({
                         idSeed: `cognition:group_profile:${validGroupId}`,
@@ -807,6 +811,7 @@ export class CognitionService {
             }
         }
         // 2b. Core Member Profile (strictly bound to current group + speaker QQ userId; resilient to group card changes)
+        let staleMemberProfile = null;
         if (input.isGroup && validGroupId !== '' && groupWhitelisted && input.groupEnabled && !input.personalOptedOut && actorUserId !== '') {
             const mp = this.#store.getMemberProfile(validGroupId, actorUserId);
             if (mp !== null && mp.summary !== '') {
@@ -815,16 +820,23 @@ export class CognitionService {
                 const identityLabel = liveName !== '' && storedName !== '' && liveName !== storedName
                     ? `当前名片：${liveName}，曾用名片：${storedName}`
                     : (liveName || storedName || '该成员');
-                pushCandidate({
-                    idSeed: `cognition:member_profile:${validGroupId}:${actorUserId}`,
-                    namespaceSeed: `cognition:member:${validGroupId}:${actorUserId}`,
-                    kind: 'profile_fact',
-                    sensitivity: 'personal',
-                    consent: 'owner_policy',
-                    text: `【当前发言成员画像（${identityLabel}）】${mp.summary}`,
-                    updatedAtMs: mp.updatedAtMs,
-                    sourceKind: 'group_history'
-                });
+                const isStale = nowMs - mp.updatedAtMs > MEMBER_PROFILE_STALE_MS;
+                const text = `【当前发言成员画像（${identityLabel}）】${mp.summary}`;
+                if (isStale) {
+                    staleMemberProfile = { text, updatedAtMs: mp.updatedAtMs };
+                }
+                else {
+                    pushCandidate({
+                        idSeed: `cognition:member_profile:${validGroupId}:${actorUserId}`,
+                        namespaceSeed: `cognition:member:${validGroupId}:${actorUserId}`,
+                        kind: 'profile_fact',
+                        sensitivity: 'personal',
+                        consent: 'owner_policy',
+                        text,
+                        updatedAtMs: mp.updatedAtMs,
+                        sourceKind: 'group_history'
+                    });
+                }
             }
         }
         // 3. Explicit Notes (personal + current group)
@@ -870,6 +882,19 @@ export class CognitionService {
                 });
             }
         }
+        if (staleMemberProfile !== null) {
+            pushCandidate({
+                idSeed: `cognition:member_profile:${validGroupId}:${actorUserId}`,
+                namespaceSeed: `cognition:member:${validGroupId}:${actorUserId}`,
+                kind: 'profile_fact',
+                sensitivity: 'personal',
+                consent: 'owner_policy',
+                text: staleMemberProfile.text,
+                updatedAtMs: staleMemberProfile.updatedAtMs,
+                sourceKind: 'group_history',
+                confidence: 0.55
+            });
+        }
         return Object.freeze(candidates);
     }
     formatGroupProfileSummary(groupId, viewerUserId = '') {
@@ -897,13 +922,15 @@ export class CognitionService {
         const lines = [
             `本群认知档案（白名单：${wlStatus}；缓冲消息 ${stats.bufferedMessages}/${cfg.maxMessages} 条；夜间 ${String(cfg.nightlyHour).padStart(2, '0')}:30 自动归纳；已沉淀成员画像 ${stats.memberProfileCount} 人）`
         ];
-        if (gp !== null && (gp.summary !== '' || gp.culture !== '' || gp.topics !== '')) {
+        if (gp !== null && (gp.summary !== '' || gp.culture !== '' || gp.topics !== '' || gp.styleNotes !== '')) {
             if (gp.summary !== '')
                 lines.push(`- 群概况：${gp.summary}`);
             if (gp.culture !== '')
                 lines.push(`- 群文化/梗：${gp.culture}`);
             if (gp.topics !== '')
                 lines.push(`- 近期话题：${gp.topics}`);
+            if (gp.styleNotes !== '')
+                lines.push(`- 说话风格/热词：${gp.styleNotes}`);
         }
         else {
             lines.push('- 群档案尚未生成（日常将自动归纳，或由机器人主人发送「#群记忆 立即归纳」）。');

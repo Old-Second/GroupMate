@@ -354,17 +354,25 @@ export function normalizeGuobaConfigValue(key, value) {
         }
         return value;
     }
-    if (key === 'lazyHistoryImages' || key === 'naturalBubbleSplit' || key === 'enablePokeReply') {
+    if (key === 'lazyHistoryImages' || key === 'naturalBubbleSplit' || key === 'enablePokeReply' || key === 'bymSmartGateEnabled') {
         if (typeof value !== 'boolean') {
             throw new TypeError('聊天交互开关配置无效。');
         }
         return value;
     }
+    if (key === 'bymGateModel') {
+        if (typeof value !== 'string' || value.length > 256) {
+            throw new TypeError('智能门控模型配置无效。');
+        }
+        return value.trim();
+    }
     const interactionBounds = {
         maxVisionImageDimension: [512, 4_096, '视觉识别图片边长上限'],
         messageDebounceMs: [0, 8_000, '连续消息防抖聚合毫秒'],
         pokeCooldownSeconds: [5, 600, '戳一戳回应冷却'],
-        pokeBackProbability: [0, 100, '戳一戳反戳概率']
+        pokeBackProbability: [0, 100, '戳一戳反戳概率'],
+        bymCooldownSeconds: [0, 600, '随机参与礼貌冷却'],
+        bymGateSampleRate: [0, 100, '智能门控预筛采样率']
     };
     const interactionBound = interactionBounds[key];
     if (interactionBound !== undefined) {

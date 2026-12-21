@@ -10,6 +10,7 @@ import type { YunzaiMessageEvent } from './agent-service-bridge.js'
 import { decideBymTrigger } from './bym-trigger.js'
 import type { PreparedYunzaiMessageEvidenceV1 } from './message-input.js'
 import { proactiveProfile } from './presentation/presentation-profile.js'
+import type { BymGatekeeper } from './participation/BymGatekeeper.js'
 import type { ProactiveLease } from './participation/ProactiveCoordination.js'
 import type { ReplyPresenter } from './presentation/reply-presenter.js'
 import type { PresentationSettingsPort } from './presentation/presentation-settings.js'
@@ -37,6 +38,10 @@ export interface BymPolicySnapshot {
   readonly retaliationPrompt: string
   readonly retaliationRecallEnabled: boolean
   readonly retaliationRecallSeconds: number
+  readonly smartGateEnabled?: boolean
+  readonly cooldownSeconds?: number
+  readonly gateSampleRate?: number
+  readonly gateModel?: string
 }
 
 export interface BymPolicyPort {
@@ -108,6 +113,8 @@ export interface YunzaiBymControllerOptions {
     replied(candidate: ParticipationCandidate): void
   }
   readonly diagnostics?: BymDiagnosticsPort
+  readonly gatekeeper?: BymGatekeeper
+  readonly reactToMessage?: (event: YunzaiMessageEvent, emojiId: string) => Promise<boolean>
 }
 
 function recordDiagnostic (
@@ -206,14 +213,48 @@ async function completeProactive (
   return result.deliveries.some(delivery => delivery.kind === 'sent')
 }
 
+const MAX_RECENT_GROUPS = 200
+const MAX_RECENT_LINES_PER_GROUP = 6
+const MAX_RECENT_LINE_CHARS = 100
+
+function pushRecentLine (
+  ringByGroup: Map<string, string[]>,
+  groupId: string,
+  event: YunzaiMessageEvent
+): string {
+  const sender = event.sender as { card?: unknown; nickname?: unknown } | undefined
+  const nameRaw = typeof sender?.card === 'string' && sender.card.trim() !== ''
+    ? sender.card
+    : (typeof sender?.nickname === 'string' ? sender.nickname : '群友')
+  const name = nameRaw.trim().slice(0, 16) || '群友'
+  const text = typeof event.msg === 'string' ? event.msg.replace(/\s+/gu, ' ').trim().slice(0, MAX_RECENT_LINE_CHARS) : ''
+  let list = ringByGroup.get(groupId)
+  if (list === undefined) {
+    if (ringByGroup.size >= MAX_RECENT_GROUPS) {
+      const oldestKey = ringByGroup.keys().next().value
+      if (oldestKey !== undefined) ringByGroup.delete(oldestKey)
+    }
+    list = []
+    ringByGroup.set(groupId, list)
+  }
+  const previousContext = list.join('\n')
+  if (text !== '') {
+    list.push(`${name}: ${text}`)
+    if (list.length > MAX_RECENT_LINES_PER_GROUP) list.shift()
+  }
+  return previousContext
+}
+
 async function runBym (
   options: YunzaiBymControllerOptions,
-  event: YunzaiMessageEvent
+  event: YunzaiMessageEvent,
+  recentLinesByGroup: Map<string, string[]>
 ): Promise<void> {
   const policy = options.policy.snapshot()
   if (!policy.enabled) return
   const groupId = eventGroupId(event)
   if (groupId !== null && policy.disabledGroupIds.includes(groupId)) return
+  const recentContext = groupId !== null ? pushRecentLine(recentLinesByGroup, groupId, event) : ''
 
   const trigger = decideBymTrigger({
     message: event.msg,
@@ -236,7 +277,45 @@ async function runBym (
   const activeDirect = trigger.explicitlyAddressed && ((event as { hasAlias?: unknown }).hasAlias === true ||
     (typeof policy.assistantLabel === 'string' && policy.assistantLabel.trim() !== '' && trigger.prompt.trimStart().startsWith(policy.assistantLabel)))
   const activeRun = options.activeParticipation?.(event, activeDirect, legacyAllowed)
-  if (activeRun === null || (activeRun === undefined && !legacyAllowed)) return
+  if (activeRun === null) return
+
+  if (activeRun === undefined) {
+    const useSmartGate = !trigger.explicitlyAddressed &&
+      options.gatekeeper !== undefined &&
+      policy.smartGateEnabled === true
+    if (useSmartGate) {
+      if (policy.ratePercent <= 0) return
+      const cooldownSeconds = policy.cooldownSeconds ?? 45
+      if (groupId !== null && !options.gatekeeper!.canConsider(groupId, cooldownSeconds)) return
+      const sampleRate = policy.gateSampleRate ?? 35
+      if (sampleRate <= 0 || options.random() * 100 >= sampleRate) return
+      const sender = event.sender as { card?: unknown; nickname?: unknown } | undefined
+      const senderName = (typeof sender?.card === 'string' && sender.card.trim() !== ''
+        ? sender.card
+        : (typeof sender?.nickname === 'string' ? sender.nickname : '群友')).trim()
+      const decision = await options.gatekeeper!.evaluate({
+        groupId: groupId ?? '',
+        senderName,
+        message: trigger.prompt,
+        recentContext,
+        assistantLabel: policy.assistantLabel,
+        gateModel: policy.gateModel
+      })
+      recordDiagnostic(options.diagnostics, Object.freeze({
+        event: 'groupmate.bym.gate',
+        action: decision.action,
+        reason: decision.reason
+      }))
+      if (decision.action === 'react' && decision.emojiId !== undefined) {
+        const reacted = await options.reactToMessage?.(event, decision.emojiId).catch(() => false) ?? false
+        if (reacted && groupId !== null) options.gatekeeper!.recordSpoke(groupId)
+        return
+      }
+      if (decision.action !== 'reply' || !decision.shouldReply) return
+    } else if (!legacyAllowed) {
+      return
+    }
+  }
 
   let sent = false, paused = false
   try {
@@ -313,6 +392,9 @@ async function runBym (
       }))
       const delivered = await completeProactive(options, event, prepared, envelope)
       sent = delivered && envelope.kind === 'completed' && envelope.completion.kind === 'reply_text'
+      if (delivered && groupId !== null) {
+        options.gatekeeper?.recordSpoke(groupId)
+      }
       if (delivered && candidate !== null) {
         try { options.participation?.replied(candidate) } catch {}
       }
@@ -323,10 +405,11 @@ async function runBym (
 export function createYunzaiBymController (
   options: YunzaiBymControllerOptions
 ): YunzaiBymController {
+  const recentLinesByGroup = new Map<string, string[]>()
   return Object.freeze({
     async bym (event: YunzaiMessageEvent): Promise<false> {
       try {
-        await runBym(options, event)
+        await runBym(options, event, recentLinesByGroup)
       } catch {}
       return false
     }

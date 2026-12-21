@@ -102,6 +102,10 @@ export function projectBymPolicySnapshot(config) {
         retaliationBlacklistActorIds: normalizedStringList(config.bymFuckBlacklist, 256, 128),
         retaliationPrompt: normalizedText(config.bymFuckPrompt, 16_384),
         retaliationRecallEnabled: config.bymFuckRecall === true,
-        retaliationRecallSeconds: finiteInteger(config.bymFuckRecallTime, 100, 1, 3_600)
+        retaliationRecallSeconds: finiteInteger(config.bymFuckRecallTime, 100, 1, 3_600),
+        ...(config.bymSmartGateEnabled === undefined ? {} : { smartGateEnabled: config.bymSmartGateEnabled === true }),
+        ...(config.bymCooldownSeconds === undefined ? {} : { cooldownSeconds: finiteInteger(config.bymCooldownSeconds, 45, 0, 600) }),
+        ...(config.bymGateSampleRate === undefined ? {} : { gateSampleRate: finiteNumber(config.bymGateSampleRate, 35, 0, 100) }),
+        ...(config.bymGateModel === undefined ? {} : { gateModel: normalizedText(config.bymGateModel, 256) })
     });
 }

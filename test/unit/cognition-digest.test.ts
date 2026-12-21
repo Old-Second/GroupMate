@@ -984,3 +984,98 @@ test('production runtime deduplicates identical memory text across cognition and
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('group_profiles style_notes migrates legacy schema, updates via digest, and deprioritizes stale member profiles', async () => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const dir = mkdtempSync(path.join(tmpdir(), 'groupmate-style-notes-'))
+  const dbPath = path.join(dir, 'cognition.sqlite')
+  // Seed legacy group_profiles table without style_notes column
+  const legacyDb = new DatabaseSync(dbPath)
+  legacyDb.exec(`
+    CREATE TABLE group_profiles(
+      group_id TEXT PRIMARY KEY,
+      summary TEXT NOT NULL DEFAULT '',
+      culture TEXT NOT NULL DEFAULT '',
+      topics TEXT NOT NULL DEFAULT '',
+      updated_at_ms INTEGER NOT NULL,
+      digested_messages INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+    INSERT INTO group_profiles VALUES ('92001', '老群概况', '老文化', '老话题', 1000, 10);
+  `)
+  legacyDb.close()
+
+  const store = new CognitionStore(dbPath)
+  const nowMs = Date.parse('2026-12-20T12:00:00.000Z')
+  const service = new CognitionService({
+    store,
+    config: () => ({ cognitionDigestEnabled: true, cognitionDigestMinMessages: 1 }),
+    now: () => nowMs,
+    enableNightlyTimer: false,
+    digestModel: {
+      model: () => 'style-model',
+      adapter: {
+        async complete (): Promise<ModelTurn> {
+          return {
+            text: JSON.stringify({
+              groupProfile: {
+                summary: '技术吹水群',
+                culture: '常刷装机梗',
+                topics: 'TypeScript 与硬件',
+                styleNotes: '短句吐槽，近期高频词“稳如老狗”“真香”'
+              },
+              memberProfiles: [
+                { alias: 'u1', summary: '爱写代码与折腾服务器' }
+              ]
+            }),
+            toolCalls: [],
+            finishReason: 'stop',
+            usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 }
+          }
+        }
+      }
+    }
+  })
+  try {
+    assert.equal(store.getGroupProfile('92001')?.styleNotes, '')
+    store.appendMessage({
+      groupId: '92001',
+      userId: '80001',
+      speakerName: '阿杰',
+      text: '这个版本稳如老狗',
+      observedAtMs: nowMs,
+      maxBufferPerGroup: 50
+    })
+    assert.equal(await service.digestGroup('92001', '10000'), true)
+    const updated = store.getGroupProfile('92001')
+    assert.equal(updated?.styleNotes, '短句吐槽，近期高频词“稳如老狗”“真香”')
+
+    // Stale member profile (>30 days) is placed after explicit notes with lower confidence (0.55)
+    store.upsertMemberProfile({
+      groupId: '92001',
+      userId: '80001',
+      displayName: '阿杰',
+      summary: '很久以前的旧画像',
+      updatedAtMs: nowMs - 35 * 86_400_000
+    })
+    service.saveNote({ scope: 'group', accountId: '10000', groupId: '92001', userId: '80001', content: '每周五聚会' })
+    const candidates = service.buildRetrievalCandidates({
+      accountId: '10000',
+      isGroup: true,
+      groupId: '92001',
+      groupName: '测试群',
+      userId: '80001',
+      displayName: '阿杰',
+      queryText: '周五聚会',
+      groupEnabled: true,
+      personalOptedOut: false
+    })
+    assert.ok(candidates[0]!.text.includes('近期风格与热词：短句吐槽'))
+    const noteIdx = candidates.findIndex(c => c.text.includes('每周五聚会'))
+    const staleIdx = candidates.findIndex(c => c.text.includes('很久以前的旧画像'))
+    assert.ok(noteIdx >= 0 && staleIdx > noteIdx)
+    assert.equal(candidates[staleIdx]!.confidence, 0.55)
+  } finally {
+    service.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

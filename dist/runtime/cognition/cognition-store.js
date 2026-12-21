@@ -16,6 +16,7 @@ const SCHEMA_STATEMENTS = [
     summary TEXT NOT NULL DEFAULT '',
     culture TEXT NOT NULL DEFAULT '',
     topics TEXT NOT NULL DEFAULT '',
+    style_notes TEXT NOT NULL DEFAULT '',
     updated_at_ms INTEGER NOT NULL,
     digested_messages INTEGER NOT NULL DEFAULT 0
   ) STRICT`,
@@ -99,6 +100,11 @@ export class CognitionStore {
             .map(c => c.name);
         if (!digestCols.includes('last_digested_message_id')) {
             this.#db.exec('ALTER TABLE cognition_digest_state ADD COLUMN last_digested_message_id INTEGER NOT NULL DEFAULT 0');
+        }
+        const groupCols = this.#db.prepare('PRAGMA table_info(group_profiles)').all()
+            .map(c => c.name);
+        if (!groupCols.includes('style_notes')) {
+            this.#db.exec("ALTER TABLE group_profiles ADD COLUMN style_notes TEXT NOT NULL DEFAULT ''");
         }
         this.#ensureTrigramNotesFts();
         if (existsSync(dbPath)) {
@@ -218,7 +224,7 @@ export class CognitionStore {
     getGroupProfile(groupId) {
         if (this.#closed)
             return null;
-        const row = this.#db.prepare('SELECT group_id, summary, culture, topics, updated_at_ms, digested_messages FROM group_profiles WHERE group_id = ?').get(groupId);
+        const row = this.#db.prepare('SELECT group_id, summary, culture, topics, style_notes, updated_at_ms, digested_messages FROM group_profiles WHERE group_id = ?').get(groupId);
         if (row === undefined)
             return null;
         return Object.freeze({
@@ -226,28 +232,32 @@ export class CognitionStore {
             summary: row.summary,
             culture: row.culture,
             topics: row.topics,
+            styleNotes: row.style_notes ?? '',
             updatedAtMs: row.updated_at_ms,
             digestedMessages: row.digested_messages
         });
     }
     upsertGroupProfile(input) {
         const existing = this.getGroupProfile(input.groupId);
+        const styleNotes = input.styleNotes ?? existing?.styleNotes ?? '';
         const digestedMessages = (existing?.digestedMessages ?? 0) + Math.max(0, input.addedMessages);
         this.#db.prepare(`
-      INSERT INTO group_profiles(group_id, summary, culture, topics, updated_at_ms, digested_messages)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO group_profiles(group_id, summary, culture, topics, style_notes, updated_at_ms, digested_messages)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(group_id) DO UPDATE SET
         summary = excluded.summary,
         culture = excluded.culture,
         topics = excluded.topics,
+        style_notes = excluded.style_notes,
         updated_at_ms = excluded.updated_at_ms,
         digested_messages = excluded.digested_messages
-    `).run(input.groupId, input.summary, input.culture, input.topics, input.updatedAtMs, digestedMessages);
+    `).run(input.groupId, input.summary, input.culture, input.topics, styleNotes, input.updatedAtMs, digestedMessages);
         return Object.freeze({
             groupId: input.groupId,
             summary: input.summary,
             culture: input.culture,
             topics: input.topics,
+            styleNotes,
             updatedAtMs: input.updatedAtMs,
             digestedMessages
         });
@@ -517,7 +527,7 @@ export class CognitionStore {
         const st = this.getDigestState(groupId);
         return Object.freeze({
             bufferedMessages: buffered,
-            hasGroupProfile: gp !== null && (gp.summary !== '' || gp.culture !== '' || gp.topics !== ''),
+            hasGroupProfile: gp !== null && (gp.summary !== '' || gp.culture !== '' || gp.topics !== '' || gp.styleNotes !== ''),
             memberProfileCount: mp,
             groupNoteCount: gn,
             lastDigestAtMs: st?.lastDigestAtMs ?? null,

@@ -136,10 +136,11 @@ const SYSTEM_PROMPT = [
     '- groupProfile.summary：群定位、成员关系、整体氛围与互动风格（中文，尽量充实具体，120～220字）。',
     '- groupProfile.culture：群内高频梗、黑话、常用外号/称呼、口癖、发图/斗图习惯或不成文默契（中文，尽量列举具体例子，100～220字）。',
     '- groupProfile.topics：近期高频讨论的具体主题、游戏、软硬件/技术项目、追番追剧或共同事件（中文，80～160字）。',
+    '- groupProfile.styleNotes：当前群最鲜活的说话语气、热词和句式习惯（中文，不超过 180 字；若某些旧梗在近期聊天中已不再出现，请主动淡出剔除）。',
     '- memberProfiles：尽量覆盖本批次所有发言较活跃或特征清晰的成员（最多 24 人），用 alias（如 "u1"）标注。注意群名片随时可能变动，同一 alias 已按 QQ 号绑定同一人，请聚焦该成员稳定的人物特征（常用外号/圈内称呼、常玩游戏/兴趣、技术/专业/生活方向、典型说话风格或群内角色，中文 60～220 字，不要用“昵称xxx”开头也不要把瞬时群名片当作唯一标识；信息太少的路人可省略，已有旧画像且无变化的可保留或微调）。',
     '严格禁止记录：API Key、Token、Cookie、密码、登录验证码等真实密钥凭据；其他正常群聊话题（如职业、游戏、技术、日常趣事等）均可客观归纳。',
     '只输出严格 JSON 对象，不要输出任何额外说明：',
-    '{"groupProfile":{"summary":"...","culture":"...","topics":"..."},"memberProfiles":[{"alias":"u1","summary":"..."}]}'
+    '{"groupProfile":{"summary":"...","culture":"...","topics":"...","styleNotes":"..."},"memberProfiles":[{"alias":"u1","summary":"..."}]}'
 ].join('\n');
 export async function runCognitionDigest(input) {
     const model = input.port.model().trim();
@@ -185,7 +186,8 @@ export async function runCognitionDigest(input) {
             : JSON.stringify({
                 summary: input.existingGroupProfile.summary,
                 culture: input.existingGroupProfile.culture,
-                topics: input.existingGroupProfile.topics
+                topics: input.existingGroupProfile.topics,
+                styleNotes: input.existingGroupProfile.styleNotes
             }),
         '',
         '【已有相关成员画像】',
@@ -238,13 +240,15 @@ export async function runCognitionDigest(input) {
             const rawSummary = typeof gp.summary === 'string' ? gp.summary : '';
             const rawCulture = typeof gp.culture === 'string' ? gp.culture : '';
             const rawTopics = typeof gp.topics === 'string' ? gp.topics : '';
+            const rawStyleNotes = typeof gp.styleNotes === 'string' ? gp.styleNotes : '';
             const partCap = Math.max(100, Math.floor(input.groupProfileMaxChars * 0.42));
             const topicsCap = Math.max(80, Math.floor(input.groupProfileMaxChars * 0.32));
             const summary = rawSummary !== '' && !isSensitiveCognitionText(rawSummary) ? clampChars(rawSummary, partCap) : '';
             const culture = rawCulture !== '' && !isSensitiveCognitionText(rawCulture) ? clampChars(rawCulture, partCap) : '';
             const topics = rawTopics !== '' && !isSensitiveCognitionText(rawTopics) ? clampChars(rawTopics, topicsCap) : '';
-            if (summary !== '' || culture !== '' || topics !== '') {
-                groupProfile = Object.freeze({ summary, culture, topics });
+            const styleNotes = rawStyleNotes !== '' && !isSensitiveCognitionText(rawStyleNotes) ? clampChars(rawStyleNotes, 180) : '';
+            if (summary !== '' || culture !== '' || topics !== '' || styleNotes !== '') {
+                groupProfile = Object.freeze({ summary, culture, topics, styleNotes });
             }
         }
         const memberProfiles = [];

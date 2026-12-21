@@ -3,6 +3,7 @@ import { ParticipationShadow } from './participation/ParticipationShadow.js';
 import { ActiveParticipationHost } from './participation/ActiveParticipationHost.js';
 import { mentionsCurrentBot, projectYunzaiParticipation } from './participation/YunzaiParticipationAdapter.js';
 import { RunAdmission } from '../agent/run/run-admission.js';
+import { createBymGatekeeper } from './participation/BymGatekeeper.js';
 import { ProactiveCoordination } from './participation/ProactiveCoordination.js';
 import { currentGroupMember } from './CurrentGroupMember.js';
 import { ActivityStore } from './activities/ActivityStore.js';
@@ -744,6 +745,14 @@ export function createProductionYunzaiAgent(options) {
     const participation = new ParticipationShadow(() => now().getTime(), entry => {
         contentJournal?.recordParticipation?.(entry);
     });
+    const bymGatekeeper = createBymGatekeeper({
+        adapter: model,
+        defaultModel: () => {
+            const raw = options.bridge.config.model;
+            return typeof raw === 'string' ? raw.trim().slice(0, 256) : '';
+        },
+        now: () => now().getTime()
+    });
     const bymController = createYunzaiBymController({
         activeParticipation: (event, direct, sampled) => activeParticipation.select(event, direct, sampled),
         coordinate: (event, direct) => {
@@ -771,7 +780,25 @@ export function createProductionYunzaiAgent(options) {
         hooks: options.hooks,
         presenter,
         completionCoordinator,
-        diagnostics
+        diagnostics,
+        gatekeeper: bymGatekeeper,
+        reactToMessage: async (event, emojiId) => {
+            const bot = options.botPicker.pick(eventScalar(options.bridge.getBotId(event)));
+            const sendApi = typeof bot?.sendApi === 'function' ? bot.sendApi : undefined;
+            const messageId = eventScalar(event.message_id);
+            if (sendApi === undefined || messageId === '')
+                return false;
+            try {
+                await sendApi.call(bot, 'set_msg_emoji_like', {
+                    message_id: Number(messageId) || messageId,
+                    emoji_id: Number(emojiId) || emojiId
+                });
+                return true;
+            }
+            catch {
+                return false;
+            }
+        }
     });
     const approvalBaseOptions = Object.freeze({
         projector: Object.freeze({

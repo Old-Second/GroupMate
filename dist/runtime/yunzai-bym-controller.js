@@ -73,13 +73,42 @@ async function completeProactive(options, event, prepared, envelope) {
     });
     return result.deliveries.some(delivery => delivery.kind === 'sent');
 }
-async function runBym(options, event) {
+const MAX_RECENT_GROUPS = 200;
+const MAX_RECENT_LINES_PER_GROUP = 6;
+const MAX_RECENT_LINE_CHARS = 100;
+function pushRecentLine(ringByGroup, groupId, event) {
+    const sender = event.sender;
+    const nameRaw = typeof sender?.card === 'string' && sender.card.trim() !== ''
+        ? sender.card
+        : (typeof sender?.nickname === 'string' ? sender.nickname : '群友');
+    const name = nameRaw.trim().slice(0, 16) || '群友';
+    const text = typeof event.msg === 'string' ? event.msg.replace(/\s+/gu, ' ').trim().slice(0, MAX_RECENT_LINE_CHARS) : '';
+    let list = ringByGroup.get(groupId);
+    if (list === undefined) {
+        if (ringByGroup.size >= MAX_RECENT_GROUPS) {
+            const oldestKey = ringByGroup.keys().next().value;
+            if (oldestKey !== undefined)
+                ringByGroup.delete(oldestKey);
+        }
+        list = [];
+        ringByGroup.set(groupId, list);
+    }
+    const previousContext = list.join('\n');
+    if (text !== '') {
+        list.push(`${name}: ${text}`);
+        if (list.length > MAX_RECENT_LINES_PER_GROUP)
+            list.shift();
+    }
+    return previousContext;
+}
+async function runBym(options, event, recentLinesByGroup) {
     const policy = options.policy.snapshot();
     if (!policy.enabled)
         return;
     const groupId = eventGroupId(event);
     if (groupId !== null && policy.disabledGroupIds.includes(groupId))
         return;
+    const recentContext = groupId !== null ? pushRecentLine(recentLinesByGroup, groupId, event) : '';
     const trigger = decideBymTrigger({
         message: event.msg,
         assistantLabel: policy.assistantLabel,
@@ -102,8 +131,51 @@ async function runBym(options, event) {
     const activeDirect = trigger.explicitlyAddressed && (event.hasAlias === true ||
         (typeof policy.assistantLabel === 'string' && policy.assistantLabel.trim() !== '' && trigger.prompt.trimStart().startsWith(policy.assistantLabel)));
     const activeRun = options.activeParticipation?.(event, activeDirect, legacyAllowed);
-    if (activeRun === null || (activeRun === undefined && !legacyAllowed))
+    if (activeRun === null)
         return;
+    if (activeRun === undefined) {
+        const useSmartGate = !trigger.explicitlyAddressed &&
+            options.gatekeeper !== undefined &&
+            policy.smartGateEnabled === true;
+        if (useSmartGate) {
+            if (policy.ratePercent <= 0)
+                return;
+            const cooldownSeconds = policy.cooldownSeconds ?? 45;
+            if (groupId !== null && !options.gatekeeper.canConsider(groupId, cooldownSeconds))
+                return;
+            const sampleRate = policy.gateSampleRate ?? 35;
+            if (sampleRate <= 0 || options.random() * 100 >= sampleRate)
+                return;
+            const sender = event.sender;
+            const senderName = (typeof sender?.card === 'string' && sender.card.trim() !== ''
+                ? sender.card
+                : (typeof sender?.nickname === 'string' ? sender.nickname : '群友')).trim();
+            const decision = await options.gatekeeper.evaluate({
+                groupId: groupId ?? '',
+                senderName,
+                message: trigger.prompt,
+                recentContext,
+                assistantLabel: policy.assistantLabel,
+                gateModel: policy.gateModel
+            });
+            recordDiagnostic(options.diagnostics, Object.freeze({
+                event: 'groupmate.bym.gate',
+                action: decision.action,
+                reason: decision.reason
+            }));
+            if (decision.action === 'react' && decision.emojiId !== undefined) {
+                const reacted = await options.reactToMessage?.(event, decision.emojiId).catch(() => false) ?? false;
+                if (reacted && groupId !== null)
+                    options.gatekeeper.recordSpoke(groupId);
+                return;
+            }
+            if (decision.action !== 'reply' || !decision.shouldReply)
+                return;
+        }
+        else if (!legacyAllowed) {
+            return;
+        }
+    }
     let sent = false, paused = false;
     try {
         const prompt = trigger.prompt;
@@ -182,6 +254,9 @@ async function runBym(options, event) {
             }));
             const delivered = await completeProactive(options, event, prepared, envelope);
             sent = delivered && envelope.kind === 'completed' && envelope.completion.kind === 'reply_text';
+            if (delivered && groupId !== null) {
+                options.gatekeeper?.recordSpoke(groupId);
+            }
             if (delivered && candidate !== null) {
                 try {
                     options.participation?.replied(candidate);
@@ -199,10 +274,11 @@ async function runBym(options, event) {
     }
 }
 export function createYunzaiBymController(options) {
+    const recentLinesByGroup = new Map();
     return Object.freeze({
         async bym(event) {
             try {
-                await runBym(options, event);
+                await runBym(options, event, recentLinesByGroup);
             }
             catch { }
             return false;

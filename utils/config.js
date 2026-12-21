@@ -149,6 +149,10 @@ const defaultConfig = {
   participationMode: 'legacy',
   participationActiveGroups: [],
   bymRate: 5,
+  bymSmartGateEnabled: true,
+  bymCooldownSeconds: 45,
+  bymGateSampleRate: 35,
+  bymGateModel: '',
   bymDisableGroup: [],
   // 伪人模式触发骂人反击的关键词
   bymFuckList: [
