@@ -122,7 +122,7 @@ const SCHEMA_STATEMENTS = [
     text_in_image,
     emotions,
     usage_hint,
-    tokenize='unicode61'
+    tokenize='trigram'
   )`,
   `CREATE TABLE sticker_group_sightings(
     sticker_id INTEGER NOT NULL,
@@ -239,7 +239,7 @@ function extractSearchTerms (query: string, emotion: string): readonly string[] 
 function buildFtsQuery (terms: readonly string[]): string {
   const safe = terms
     .map(t => t.replace(/"/g, '').trim())
-    .filter(t => t.length > 0)
+    .filter(t => t.length >= 3)
   if (safe.length === 0) return ''
   return safe.map(t => `"${t}"`).join(' OR ')
 }
@@ -284,9 +284,44 @@ export class StickerStore {
         }
       } else if (appId !== STICKER_SQLITE_APPLICATION_ID || userVer !== SCHEMA_VERSION) {
         throw new TypeError('sticker sqlite store schema mismatch')
+      } else {
+        this.#ensureTrigramFts()
       }
     } catch (err) {
       this.#db.close()
+      throw err
+    }
+  }
+
+  #ensureTrigramFts (): void {
+    const ftsRow = this.#db.prepare(
+      "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'stickers_fts'"
+    ).get() as { sql?: string } | undefined
+    if (typeof ftsRow?.sql === 'string' && ftsRow.sql.includes('trigram')) return
+    this.#db.exec('BEGIN IMMEDIATE')
+    try {
+      this.#db.exec('DROP TABLE IF EXISTS stickers_fts')
+      this.#db.exec(
+        `CREATE VIRTUAL TABLE stickers_fts USING fts5(
+          summary,
+          text_in_image,
+          emotions,
+          usage_hint,
+          tokenize='trigram'
+        )`
+      )
+      const readyRows = this.#db.prepare(
+        "SELECT id, summary, text_in_image, emotions_json, usage_hint FROM stickers WHERE status = 'ready'"
+      ).all() as Array<{ id: number; summary: string; text_in_image: string; emotions_json: string; usage_hint: string }>
+      const insert = this.#db.prepare(
+        'INSERT INTO stickers_fts(rowid, summary, text_in_image, emotions, usage_hint) VALUES (?, ?, ?, ?, ?)'
+      )
+      for (const row of readyRows) {
+        insert.run(row.id, row.summary, row.text_in_image, parseEmotions(row.emotions_json).join(' '), row.usage_hint)
+      }
+      this.#db.exec('COMMIT')
+    } catch (err) {
+      try { this.#db.exec('ROLLBACK') } catch { /* ignore rollback failure */ }
       throw err
     }
   }

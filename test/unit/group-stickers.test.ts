@@ -614,3 +614,35 @@ test('inlineModelImageDataUrl validates allowed base64 image data URIs and maste
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('StickerStore trigram FTS5 matches arbitrary Chinese substrings without spaces', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gm-sticker-trigram-'))
+  const store = new StickerStore(path.join(dir, 'stickers.sqlite'), path.join(dir, 'blobs'))
+  try {
+    const s = store.recordSighting({
+      sha256: 'a'.repeat(64),
+      ext: 'gif',
+      mimeType: 'image/gif',
+      byteSize: 64,
+      groupId: '50001',
+      sourceUrl: 'https://img.example/t.gif',
+      minSightings: 1,
+      nowMs: 1_000
+    })
+    store.applyTagResult(s.id, {
+      safe: true,
+      summary: '流汗黄豆尴尬微笑',
+      textInImage: '真的会谢',
+      emotions: ['尴尬'],
+      usageHint: '遇到离谱发言时',
+      safetyReason: ''
+    }, 2_000)
+
+    const hits = store.search({ groupId: '50001', query: '黄豆尴', poolScope: 'global', limit: 5 })
+    assert.equal(hits.length, 1)
+    assert.equal(hits[0]!.id, s.id)
+  } finally {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

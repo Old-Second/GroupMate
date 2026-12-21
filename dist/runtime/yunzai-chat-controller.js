@@ -112,10 +112,11 @@ function removeBotDisplayName(event, prompt) {
         if (member === null || typeof member !== 'object')
             return prompt;
         const record = member;
-        const names = [record.nickname, record.card]
-            .filter((value) => typeof value === 'string' && value !== '');
+        const names = [...new Set([record.card, record.nickname]
+                .filter((value) => typeof value === 'string' && value !== ''))]
+            .sort((a, b) => b.length - a.length);
         let result = prompt;
-        for (const name of new Set(names))
+        for (const name of names)
             result = result.replace(`@${name}`, '').trim();
         return result;
     }

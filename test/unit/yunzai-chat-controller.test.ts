@@ -778,3 +778,18 @@ test('legacy model aliases are intercepted before the prefix catch-all and chatg
   assert.equal(route('#图片chatglm 是什么'), 'unsupported')
   assert.equal(route('#chatgpt帮助'), undefined)
 })
+
+test('atMode strips the longer group card before a shorter nickname prefix', async () => {
+  const current = fixture({ policy: Object.freeze({ ...policy, toggleMode: 'at' }) })
+  const botMembers = new Map([['bot-1', { nickname: '小助手', card: '小助手-群聊版' }]])
+  await current.controller.chatgpt(event({
+    group_id: 303,
+    self_id: 'bot-1',
+    atme: true,
+    msg: '@小助手-群聊版 今天天气怎么样',
+    message: [{ type: 'at', qq: 'bot-1' }, { type: 'text', text: '@小助手-群聊版 今天天气怎么样' }],
+    bot: { uin: 'bot-1', gml: botMembers }
+  }))
+  assert.equal(current.requestInputs.length, 1)
+  assert.equal((current.requestInputs[0] as { prompt: string }).prompt, '今天天气怎么样')
+})

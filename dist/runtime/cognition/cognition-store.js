@@ -40,7 +40,7 @@ const SCHEMA_STATEMENTS = [
     'CREATE INDEX IF NOT EXISTS idx_explicit_notes_scope ON explicit_notes(scope_kind, group_id, user_id, updated_at_ms DESC)',
     `CREATE VIRTUAL TABLE IF NOT EXISTS explicit_notes_fts USING fts5(
     content,
-    tokenize='unicode61 remove_diacritics 2'
+    tokenize='trigram'
   )`,
     `CREATE TABLE IF NOT EXISTS cognition_digest_state(
     group_id TEXT PRIMARY KEY,
@@ -49,11 +49,32 @@ const SCHEMA_STATEMENTS = [
     last_digested_message_id INTEGER NOT NULL DEFAULT 0
   ) STRICT`
 ];
+function extractQueryTerms(raw) {
+    const cleaned = raw.replace(/[^\p{L}\p{N}\s]+/gu, ' ').trim().toLowerCase();
+    if (cleaned === '')
+        return [];
+    const rawTokens = cleaned.split(/\s+/u).filter(t => t.length > 0);
+    const terms = new Set();
+    for (const tok of rawTokens) {
+        terms.add(tok);
+        if (/[\u4e00-\u9fff]/u.test(tok) && tok.length >= 2) {
+            for (let i = 0; i <= tok.length - 2; i += 1) {
+                terms.add(tok.slice(i, i + 2));
+            }
+            if (tok.length >= 3) {
+                for (let i = 0; i <= tok.length - 3; i += 1) {
+                    terms.add(tok.slice(i, i + 3));
+                }
+            }
+        }
+    }
+    return [...terms].slice(0, 16);
+}
 function buildFtsQuery(raw) {
     const cleaned = raw.replace(/[^\p{L}\p{N}\s]+/gu, ' ').trim();
     if (cleaned === '')
         return null;
-    const tokens = cleaned.split(/\s+/u).filter(t => t.length > 0).slice(0, 8);
+    const tokens = cleaned.split(/\s+/u).filter(t => t.length >= 3).slice(0, 8);
     if (tokens.length === 0)
         return null;
     return tokens.map(t => `"${t.replace(/"/g, '')}"`).join(' OR ');
@@ -79,11 +100,38 @@ export class CognitionStore {
         if (!digestCols.includes('last_digested_message_id')) {
             this.#db.exec('ALTER TABLE cognition_digest_state ADD COLUMN last_digested_message_id INTEGER NOT NULL DEFAULT 0');
         }
+        this.#ensureTrigramNotesFts();
         if (existsSync(dbPath)) {
             try {
                 chmodSync(dbPath, 0o600);
             }
             catch { /* ignore chmod failure on unsupported filesystems */ }
+        }
+    }
+    #ensureTrigramNotesFts() {
+        const ftsRow = this.#db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'explicit_notes_fts'").get();
+        if (typeof ftsRow?.sql === 'string' && ftsRow.sql.includes('trigram'))
+            return;
+        this.#db.exec('BEGIN IMMEDIATE');
+        try {
+            this.#db.exec('DROP TABLE IF EXISTS explicit_notes_fts');
+            this.#db.exec(`CREATE VIRTUAL TABLE explicit_notes_fts USING fts5(
+          content,
+          tokenize='trigram'
+        )`);
+            const notes = this.#db.prepare('SELECT id, content FROM explicit_notes').all();
+            const insert = this.#db.prepare('INSERT INTO explicit_notes_fts(rowid, content) VALUES (?, ?)');
+            for (const note of notes) {
+                insert.run(note.id, note.content);
+            }
+            this.#db.exec('COMMIT');
+        }
+        catch (err) {
+            try {
+                this.#db.exec('ROLLBACK');
+            }
+            catch { /* ignore rollback failure */ }
+            throw err;
         }
     }
     close() {
@@ -353,12 +401,24 @@ export class CognitionStore {
                 userId: scopeUserId,
                 limit: 40
             });
-            const needle = input.query.trim().toLowerCase();
-            const cjkSubstrings = needle.length >= 2
-                ? all.filter(item => !seen.has(item.id) && (item.content.toLowerCase().includes(needle) ||
-                    needle.split(/\s+/u).some(part => part.length >= 2 && item.content.toLowerCase().includes(part))))
+            const queryTerms = extractQueryTerms(input.query).filter(term => term.length >= 2);
+            const scoredMatches = queryTerms.length > 0
+                ? all
+                    .filter(item => !seen.has(item.id))
+                    .map(item => {
+                    const lower = item.content.toLowerCase();
+                    let hits = 0;
+                    for (const term of queryTerms) {
+                        if (lower.includes(term))
+                            hits += term.length >= 3 ? 2 : 1;
+                    }
+                    return { item, hits };
+                })
+                    .filter(entry => entry.hits > 0)
+                    .sort((a, b) => b.hits - a.hits || b.item.updatedAtMs - a.item.updatedAtMs)
+                    .map(entry => entry.item)
                 : [];
-            for (const item of cjkSubstrings) {
+            for (const item of scoredMatches) {
                 if (results.length >= input.limit)
                     break;
                 seen.add(item.id);

@@ -365,10 +365,11 @@ function removeBotDisplayName (event: YunzaiMessageEvent, prompt: string): strin
       : undefined
     if (member === null || typeof member !== 'object') return prompt
     const record = member as Readonly<Record<string, unknown>>
-    const names = [record.nickname, record.card]
-      .filter((value): value is string => typeof value === 'string' && value !== '')
+    const names = [...new Set([record.card, record.nickname]
+      .filter((value): value is string => typeof value === 'string' && value !== ''))]
+      .sort((a, b) => b.length - a.length)
     let result = prompt
-    for (const name of new Set(names)) result = result.replace(`@${name}`, '').trim()
+    for (const name of names) result = result.replace(`@${name}`, '').trim()
     return result
   } catch {
     return prompt

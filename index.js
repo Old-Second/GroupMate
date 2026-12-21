@@ -72,6 +72,7 @@ import {
 import {
   resolveYunzaiGroupHistoryCursor
 } from './dist/runtime/agent-service-bridge.js'
+import { fetchPaginatedGroupHistory } from './dist/runtime/cognition/cognition-service.js'
 import { createBrowserRenderPorts } from './dist/runtime/presentation/browser-render-ports.js'
 import {
   pluginDisplayName,
@@ -634,12 +635,16 @@ async function loadGroupHistory (event, limit) {
   if (event?.isGroup !== true || typeof event?.group?.getChatHistory !== 'function') {
     return Object.freeze([])
   }
+  const targetCount = Math.max(1, Math.min(200, Number(limit) || 20))
   try {
-    const history = await event.group.getChatHistory(
-      resolveYunzaiGroupHistoryCursor(event),
-      limit
-    )
-    return Object.freeze(Array.isArray(history) ? history.slice(-limit) : [])
+    const history = await fetchPaginatedGroupHistory({
+      getChatHistory: async (cursor, count) => await event.group.getChatHistory(cursor, count),
+      initialCursor: resolveYunzaiGroupHistoryCursor(event),
+      targetCount,
+      pageSize: Math.min(100, targetCount),
+      maxPages: Math.min(8, Math.max(1, Math.ceil(targetCount / 20) + 1))
+    })
+    return Object.freeze(Array.isArray(history) ? history.slice(-targetCount) : [])
   } catch {
     return Object.freeze([])
   }

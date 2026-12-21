@@ -394,11 +394,11 @@ test('model context override is parsed once with zero preserving the selected pr
   }
 })
 
-test('legacy entry applies the normalized cursor to group history reads', () => {
+test('legacy entry applies the normalized cursor to paginated group history reads', () => {
   const entrySource = readFileSync('index.js', 'utf8')
   assert.match(
     entrySource,
-    /getChatHistory\(\s*resolveYunzaiGroupHistoryCursor\(event\),\s*limit\s*\)/
+    /fetchPaginatedGroupHistory\(\{[\s\S]*initialCursor:\s*resolveYunzaiGroupHistoryCursor\(event\)/
   )
 })
 
