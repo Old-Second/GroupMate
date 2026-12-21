@@ -1,6 +1,7 @@
 import { ModelProviderError } from '../../agent/model/model-adapter.js'
 import { OpenAICompatibleAdapter } from '../../agent/model/openai-compatible-adapter.js'
 import { resolveOpenAICompatibleModelRuntimeConfig } from '../model-runtime-config.js'
+import { resolveReasoningOutputLimit, resolveTierReasoningOptions } from '../reasoning-tier.js'
 import type { ProductionModelPort } from '../production-yunzai-agent.js'
 import { finiteInteger, normalizedText, type HostConfigSource } from './host-config-values.js'
 
@@ -58,6 +59,8 @@ export function createHostModelPort (
       }, timeoutMs)
       timer.unref?.()
       try {
+        const lightweightReasoning = resolveTierReasoningOptions(config, 'lightweight')
+        const outputLimit = resolveReasoningOutputLimit(lightweightReasoning, 512, 1_024)
         const turn = await getAdapter().complete(Object.freeze({
           model: normalizedText(config.model, 256),
           messages: Object.freeze([
@@ -73,8 +76,8 @@ export function createHostModelPort (
           tools: Object.freeze([]),
           toolMode: 'disabled',
           streaming: false,
-          maxOutputTokens: 512,
-          reasoning: Object.freeze({ enabled: false }),
+          maxOutputTokens: outputLimit,
+          reasoning: lightweightReasoning,
           temperature: 0.7
         }), controller.signal)
         return Object.freeze(turn.text.split(/\r?\n/).filter(Boolean))

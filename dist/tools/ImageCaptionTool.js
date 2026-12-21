@@ -1,6 +1,7 @@
 import { readResourceKeys } from '../agent/tools/resource-key.js';
 import { detectImageMagic } from '../runtime/stickers/sticker-ingestor.js';
 import { prepareBoundedImageDataUrl } from '../runtime/image-dimensions.js';
+import { resolveReasoningOutputLimit } from '../runtime/reasoning-tier.js';
 import { decodeText, fixedOriginPolicy, isToolResult, openImagePolicy, readOnlyDefinition, request, textResult, upstreamFailure } from './query-tool-support.js';
 const MAX_VISION_INLINE_BYTES = 6 * 1_024 * 1_024;
 const SUPPORTED_VISION_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -82,6 +83,8 @@ export function createImageCaptionTool(options) {
                 const prompt = question !== ''
                     ? `请结合这张图片准确简洁地回答：${question}`
                     : '请简明准确地描述这张图片的主要画面与图中文字。';
+                const visionReasoning = options.visionModel?.reasoning?.() ?? Object.freeze({ enabled: false });
+                const outputLimit = resolveReasoningOutputLimit(visionReasoning, 1_024, 2_048);
                 const visionRequest = Object.freeze({
                     model: visionModelName,
                     messages: Object.freeze([
@@ -98,8 +101,8 @@ export function createImageCaptionTool(options) {
                     tools: Object.freeze([]),
                     toolMode: 'disabled',
                     streaming: false,
-                    maxOutputTokens: 1_024,
-                    reasoning: Object.freeze({ enabled: false }),
+                    maxOutputTokens: outputLimit,
+                    reasoning: visionReasoning,
                     temperature: 0.2
                 });
                 try {

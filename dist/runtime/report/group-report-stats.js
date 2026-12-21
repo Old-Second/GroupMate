@@ -22,6 +22,14 @@ export function beijingParts(ms) {
 export function beijingDayString(ms) {
     return beijingParts(ms).day;
 }
+export function beijingDayBoundsMs(day) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+    if (match === null) {
+        throw new RangeError(`invalid Beijing calendar day: ${day}`);
+    }
+    const startMs = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) - BEIJING_OFFSET_MS;
+    return Object.freeze({ startMs, endMs: startMs + DAY_MS });
+}
 function isValidCalendarDay(day) {
     const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
     if (match === null)

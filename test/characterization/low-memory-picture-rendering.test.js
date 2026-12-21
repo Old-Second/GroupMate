@@ -107,5 +107,5 @@ test('the optional legacy toolbox is disabled by default for low-memory hosts', 
 
   assert.match(defaultConfig, /enableToolbox:\s*false/)
   assert.equal(exampleConfig.enableToolbox, false)
-  assert.match(guoba.bottomHelpMessage, /增加.*内存占用/)
+  assert.equal(guoba, undefined)
 })

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { ModelProviderError } from '../agent/model/model-adapter.js';
+import { resolveReasoningOutputLimit } from './reasoning-tier.js';
 export const translateLangSupports = Object.freeze([
     Object.freeze({ code: 'ar', label: '阿拉伯语', abbr: '阿', alphabet: 'A' }),
     Object.freeze({ code: 'de', label: '德语', abbr: '德', alphabet: 'D' }),
@@ -45,6 +46,10 @@ function languageCode(value, allowAuto) {
 }
 function translationRequest(text, to, from, model, modelName) {
     const temperature = boundedTemperature(model.temperature);
+    const reasoning = typeof model.reasoning === 'function'
+        ? model.reasoning()
+        : (model.reasoning ?? Object.freeze({ enabled: false }));
+    const outputLimit = resolveReasoningOutputLimit(reasoning, 2_048, 4_096);
     return Object.freeze({
         model: modelName,
         messages: Object.freeze([
@@ -57,8 +62,8 @@ function translationRequest(text, to, from, model, modelName) {
         tools: Object.freeze([]),
         toolMode: 'disabled',
         streaming: false,
-        maxOutputTokens: 2_048,
-        reasoning: Object.freeze({ enabled: false }),
+        maxOutputTokens: outputLimit,
+        reasoning,
         ...(temperature === undefined ? {} : { temperature })
     });
 }

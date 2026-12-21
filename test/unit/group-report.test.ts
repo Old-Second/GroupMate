@@ -199,3 +199,36 @@ test('GroupReportService handles per-group toggle, admin guard, cooldown, and id
     service.close()
   }
 })
+
+test('fetchFullDayGroupHistory pulls >200 messages past midnight without cap and falls back to undefined cursor', async () => {
+  const { fetchFullDayGroupHistory } = await import('../../src/runtime/report/group-report-history.js')
+  // Target day: Beijing 2026-12-21 (UTC 2026-12-20T16:00:00Z .. 2026-12-21T16:00:00Z)
+  const dayStart = Date.parse('2026-12-20T16:00:00.000Z')
+  const totalDay = 320
+  const allMsgs = Array.from({ length: totalDay + 40 }, (_, i) => ({
+    message_id: 10_000 + i,
+    message_seq: 5_000 + i,
+    user_id: 200 + (i % 4),
+    sender: { nickname: `U${i % 4}` },
+    raw_message: `msg-${i}`,
+    time: Math.floor((dayStart - 20 * 60_000 + i * 3 * 60_000) / 1_000)
+  }))
+
+  const cursors: Array<string | number | undefined> = []
+  const pulled = await fetchFullDayGroupHistory({
+    targetDay: '2026-12-21',
+    pageSize: 100,
+    getChatHistory: async (cursor, count) => {
+      cursors.push(cursor)
+      if (cursor === 0) return [] // force undefined fallback
+      if (cursor === undefined) return allMsgs.slice(-count)
+      const num = Number(cursor)
+      const idx = allMsgs.findIndex(m => m.message_seq === num)
+      if (idx <= 0) return []
+      return allMsgs.slice(Math.max(0, idx - count), idx)
+    }
+  })
+  assert.equal(cursors[0], 0)
+  assert.equal(cursors[1], undefined)
+  assert.ok(pulled.length > 250)
+})

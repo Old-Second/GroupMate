@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { MAX_MODEL_IMAGE_URLS } from '../../agent/model/model-adapter.js';
+import { resolveReasoningOutputLimit } from '../reasoning-tier.js';
 import { detectImageMagic } from './sticker-ingestor.js';
 import { inspectImageDimensions } from '../image-dimensions.js';
 const MAX_INLINE_BLOB_BYTES = 4 * 1_024 * 1_024;
@@ -141,6 +142,10 @@ async function runSingleVisionCall(prepared, port) {
     const userMessage = transport === 'data_url'
         ? Object.freeze({ role: 'user', content: prompt, imageDataUrls: payloads })
         : Object.freeze({ role: 'user', content: prompt, imageUrls: payloads });
+    const reasoning = port.reasoning?.() ?? Object.freeze({ enabled: false });
+    const baseLimit = Math.min(2_048, Math.max(512, deduped.length * 256));
+    const thinkingLimit = Math.min(4_096, Math.max(1_024, deduped.length * 512));
+    const outputLimit = resolveReasoningOutputLimit(reasoning, baseLimit, thinkingLimit);
     const request = Object.freeze({
         model,
         messages: Object.freeze([
@@ -150,8 +155,8 @@ async function runSingleVisionCall(prepared, port) {
         tools: Object.freeze([]),
         toolMode: 'disabled',
         streaming: false,
-        maxOutputTokens: Math.min(2_048, Math.max(512, deduped.length * 256)),
-        reasoning: Object.freeze({ enabled: false }),
+        maxOutputTokens: outputLimit,
+        reasoning,
         temperature: 0.2
     });
     const controller = new AbortController();

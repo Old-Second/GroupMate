@@ -8,7 +8,7 @@ const REPORT_GROUPS_KEY = 'GROUPMATE:REPORT:GROUPS';
 const SENT_TTL_SECONDS = 48 * 3_600;
 const SCHEDULER_INTERVAL_MS = 5 * 60_000;
 const MIN_SCHEDULED_MESSAGES = 15;
-const MAX_FETCH_MESSAGES = 800;
+const MAX_BUFFERED_READ = 5_000;
 const MAX_TRACKED_GROUPS = 128;
 function normalizeId(value) {
     if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
@@ -215,7 +215,7 @@ export class GroupReportService {
                 this.#lastManualMs.set(g, this.#now());
             }
             const nowMs = this.#now();
-            const buffered = this.#cognitionStore?.takeBufferedMessages(g, MAX_FETCH_MESSAGES) ?? [];
+            const buffered = this.#cognitionStore?.takeBufferedMessages(g, MAX_BUFFERED_READ) ?? [];
             const bufferedNormalized = buffered
                 .filter(m => !isSensitiveCognitionText(m.text))
                 .map(m => Object.freeze({
@@ -249,7 +249,7 @@ export class GroupReportService {
             return { kind: 'cooldown', waitSeconds: gate.waitSeconds };
         await this.#trackGroup(g);
         const history = this.#loadHistory !== undefined
-            ? await this.#loadHistory(input.event, MAX_FETCH_MESSAGES).catch(() => [])
+            ? await this.#loadHistory(input.event, input.targetDay).catch(() => [])
             : [];
         const report = await this.generateReport({
             groupId: g,
@@ -306,7 +306,7 @@ export class GroupReportService {
             const sentKey = `${REPORT_SENT_PREFIX}${groupId}:${bj.day}`;
             if (await this.#redis.get(sentKey) === '1')
                 continue;
-            const target = await this.#loadScheduledTarget(groupId, MAX_FETCH_MESSAGES).catch(() => null);
+            const target = await this.#loadScheduledTarget(groupId, bj.day).catch(() => null);
             if (target === null)
                 continue;
             const report = await this.generateReport({

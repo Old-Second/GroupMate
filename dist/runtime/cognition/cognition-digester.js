@@ -1,3 +1,4 @@
+import { resolveReasoningOutputLimit } from '../reasoning-tier.js';
 import { memoryCredentialRejectionReasonV1 } from '../../agent/memory/memory-candidate-pipeline.js';
 const PRIVATE_SYSTEM_PROMPT = [
     '你是 QQ 私聊的个人长期画像归纳器。',
@@ -25,6 +26,8 @@ export async function runPrivateCognitionDigest(input) {
         `【本批新增私聊发言（共 ${transcriptLines.length} 条）】`,
         ...transcriptLines
     ].join('\n');
+    const privateReasoning = input.port.reasoning?.() ?? Object.freeze({ enabled: false });
+    const outputLimit = resolveReasoningOutputLimit(privateReasoning, 2_048, 4_096);
     const request = Object.freeze({
         model,
         messages: Object.freeze([
@@ -34,8 +37,8 @@ export async function runPrivateCognitionDigest(input) {
         tools: Object.freeze([]),
         toolMode: 'disabled',
         streaming: false,
-        maxOutputTokens: 2_048,
-        reasoning: Object.freeze({ enabled: false }),
+        maxOutputTokens: outputLimit,
+        reasoning: privateReasoning,
         temperature: 0.2
     });
     const controller = new AbortController();
@@ -199,6 +202,7 @@ export async function runCognitionDigest(input) {
         `【本批新增群聊记录（共 ${transcriptLines.length} 条）】`,
         ...transcriptLines
     ].join('\n');
+    const groupReasoning = input.port.reasoning?.() ?? Object.freeze({ enabled: false });
     const request = Object.freeze({
         model,
         messages: Object.freeze([
@@ -209,7 +213,7 @@ export async function runCognitionDigest(input) {
         toolMode: 'disabled',
         streaming: false,
         maxOutputTokens: 8_192,
-        reasoning: Object.freeze({ enabled: false }),
+        reasoning: groupReasoning,
         temperature: 0.2
     });
     const controller = new AbortController();

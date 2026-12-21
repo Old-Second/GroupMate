@@ -65,7 +65,7 @@ export function configuredThinkingMode (value: unknown): ConfiguredThinkingMode 
 }
 
 const REASONING_EFFORTS: readonly ConfiguredReasoningEffort[] =
-  Object.freeze(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+  Object.freeze(['none', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
 
 export function configuredReasoningEffort (value: unknown): ConfiguredReasoningEffort {
   return REASONING_EFFORTS.find(item => item === value) ?? 'default'

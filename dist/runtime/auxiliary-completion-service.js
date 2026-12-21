@@ -1,3 +1,4 @@
+import { resolveReasoningOutputLimit } from './reasoning-tier.js';
 const DEFAULT_OUTPUT_TOKENS = Object.freeze({ random_greeting: 128, suggestion: 512, poke_reply: 64, bym_gate: 256 });
 /**
  * Input side of the per-call budget. This path has no RunBudget, so without a
@@ -45,11 +46,15 @@ function requestFor(input, options, model) {
         input.messages.length === 0 || input.messages.length > 64) {
         throw new TypeError('auxiliary completion input is invalid');
     }
-    const maxOutputTokens = input.maxOutputTokens ?? DEFAULT_OUTPUT_TOKENS[input.purpose];
-    if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens <= 0 ||
-        maxOutputTokens > 4_096) {
+    const baseLimit = input.maxOutputTokens ?? DEFAULT_OUTPUT_TOKENS[input.purpose];
+    if (!Number.isSafeInteger(baseLimit) || baseLimit <= 0 ||
+        baseLimit > 4_096) {
         throw new TypeError('auxiliary output token limit is invalid');
     }
+    const reasoning = typeof options.reasoning === 'function'
+        ? options.reasoning()
+        : (options.reasoning ?? Object.freeze({ enabled: false }));
+    const limit = resolveReasoningOutputLimit(reasoning, baseLimit, 1_024);
     const temperature = boundedTemperature(options.temperature);
     const messages = Object.freeze(input.messages.map(cloneMessage));
     const inputBytes = messages.reduce((total, message) => total +
@@ -63,8 +68,8 @@ function requestFor(input, options, model) {
         tools: Object.freeze([]),
         toolMode: 'disabled',
         streaming: false,
-        maxOutputTokens,
-        reasoning: Object.freeze({ enabled: false }),
+        maxOutputTokens: limit,
+        reasoning,
         ...(temperature === undefined ? {} : { temperature })
     });
 }

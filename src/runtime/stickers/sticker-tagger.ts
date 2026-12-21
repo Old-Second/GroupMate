@@ -2,9 +2,11 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import {
   MAX_MODEL_IMAGE_URLS,
   type ModelAdapter,
+  type ModelReasoningOptions,
   type ModelRequest,
   type ModelUsage
 } from '../../agent/model/model-adapter.js'
+import { resolveReasoningOutputLimit } from '../reasoning-tier.js'
 import { detectImageMagic } from './sticker-ingestor.js'
 import { inspectImageDimensions } from '../image-dimensions.js'
 import type { StickerRecord, StickerTagUpdate } from './sticker-store.js'
@@ -12,6 +14,7 @@ import type { StickerRecord, StickerTagUpdate } from './sticker-store.js'
 export interface StickerTagModelPort {
   readonly adapter: Pick<ModelAdapter, 'complete'>
   readonly model: () => string
+  readonly reasoning?: () => ModelReasoningOptions
   readonly timeoutMs?: number
   readonly resolveBlobPath?: (record: StickerRecord) => string
   readonly onUsage?: (usage: ModelUsage | undefined, batchCount: number) => void
@@ -174,6 +177,10 @@ async function runSingleVisionCall (
     ? Object.freeze({ role: 'user' as const, content: prompt, imageDataUrls: payloads })
     : Object.freeze({ role: 'user' as const, content: prompt, imageUrls: payloads })
 
+  const reasoning = port.reasoning?.() ?? Object.freeze({ enabled: false })
+  const baseLimit = Math.min(2_048, Math.max(512, deduped.length * 256))
+  const thinkingLimit = Math.min(4_096, Math.max(1_024, deduped.length * 512))
+  const outputLimit = resolveReasoningOutputLimit(reasoning, baseLimit, thinkingLimit)
   const request: ModelRequest = Object.freeze({
     model,
     messages: Object.freeze([
@@ -183,8 +190,8 @@ async function runSingleVisionCall (
     tools: Object.freeze([]),
     toolMode: 'disabled',
     streaming: false,
-    maxOutputTokens: Math.min(2_048, Math.max(512, deduped.length * 256)),
-    reasoning: Object.freeze({ enabled: false }),
+    maxOutputTokens: outputLimit,
+    reasoning,
     temperature: 0.2
   })
 

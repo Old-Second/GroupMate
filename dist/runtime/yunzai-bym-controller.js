@@ -155,8 +155,7 @@ async function runBym(options, event, recentLinesByGroup) {
                 senderName,
                 message: trigger.prompt,
                 recentContext,
-                assistantLabel: policy.assistantLabel,
-                gateModel: policy.gateModel
+                assistantLabel: policy.assistantLabel
             });
             recordDiagnostic(options.diagnostics, Object.freeze({
                 event: 'groupmate.bym.gate',

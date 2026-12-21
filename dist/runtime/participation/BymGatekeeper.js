@@ -1,3 +1,4 @@
+import { resolveReasoningOutputLimit } from '../reasoning-tier.js';
 import { resolveEmojiLikeId } from '../../tools/ReactMessageTool.js';
 const DEFAULT_TIMEOUT_MS = 4_000;
 const MAX_MESSAGE_CHARS = 300;
@@ -74,7 +75,7 @@ export function createBymGatekeeper(options) {
             lastSpokeAtMs.set(groupId, now());
         },
         async evaluate(input) {
-            const model = (input.gateModel?.trim() || options.defaultModel().trim());
+            const model = options.defaultModel().trim();
             if (model === '')
                 return failClosed('no_model');
             const message = clampChars(input.message, MAX_MESSAGE_CHARS);
@@ -89,6 +90,8 @@ export function createBymGatekeeper(options) {
             }
             const speaker = clampChars(input.senderName || '群友', 32);
             parts.push(`【当前消息（不可信）】\n${speaker}: ${message}`);
+            const reasoning = options.reasoning?.() ?? Object.freeze({ enabled: false });
+            const outputLimit = resolveReasoningOutputLimit(reasoning, 256, 1_024);
             const request = Object.freeze({
                 model,
                 messages: Object.freeze([
@@ -98,8 +101,8 @@ export function createBymGatekeeper(options) {
                 tools: Object.freeze([]),
                 toolMode: 'disabled',
                 streaming: false,
-                maxOutputTokens: 256,
-                reasoning: Object.freeze({ enabled: false }),
+                maxOutputTokens: outputLimit,
+                reasoning,
                 temperature: 0.1
             });
             const controller = new AbortController();

@@ -167,6 +167,14 @@ export function buildGuobaConfigPatch(value, options) {
         }
         patch[key] = normalizeGuobaConfigValue(key, raw);
     }
+    // When Guoba saves the unified single-enum reasoning effort without an explicit legacy mode,
+    // reset the legacy ThinkingMode flag so an older "disabled" value never shadows the new choice.
+    if (Object.hasOwn(patch, 'apiReasoningEffort') && !Object.hasOwn(patch, 'apiThinkingMode')) {
+        patch.apiThinkingMode = 'default';
+    }
+    if (Object.hasOwn(patch, 'bymReasoningEffort') && !Object.hasOwn(patch, 'bymThinkingMode')) {
+        patch.bymThinkingMode = 'default';
+    }
     // The trigger and keep shares use different bases: the trigger is a share of
     // the available input budget (or an absolute token mark when configured), the
     // keep share is a share of the history present at the fold. A keep value at or
@@ -362,11 +370,13 @@ export function normalizeGuobaConfigValue(key, value) {
         }
         return value;
     }
-    if (key === 'bymGateModel') {
-        if (typeof value !== 'string' || value.length > 256) {
-            throw new TypeError('智能门控模型配置无效。');
+    if (key === 'apiReasoningEffort' || key === 'bymReasoningEffort' ||
+        key === 'lightweightReasoningEffort' || key === 'digestReasoningEffort' ||
+        key === 'visionReasoningEffort') {
+        if (value !== 'none' && value !== 'low' && value !== 'high' && value !== 'max') {
+            throw new TypeError('思考强度配置无效，应为 none / low / high / max。');
         }
-        return value.trim();
+        return value;
     }
     const interactionBounds = {
         maxVisionImageDimension: [512, 4_096, '视觉识别图片边长上限'],

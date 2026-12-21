@@ -22,7 +22,7 @@ import {
 } from './safe-chat-logging.js'
 
 export type ConfiguredThinkingMode = 'default' | 'enabled' | 'disabled'
-export type ConfiguredReasoningEffort = 'default' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
+export type ConfiguredReasoningEffort = 'default' | 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
 
 export interface BymPolicySnapshot {
   readonly enabled: boolean
@@ -41,7 +41,6 @@ export interface BymPolicySnapshot {
   readonly smartGateEnabled?: boolean
   readonly cooldownSeconds?: number
   readonly gateSampleRate?: number
-  readonly gateModel?: string
 }
 
 export interface BymPolicyPort {
@@ -298,8 +297,7 @@ async function runBym (
         senderName,
         message: trigger.prompt,
         recentContext,
-        assistantLabel: policy.assistantLabel,
-        gateModel: policy.gateModel
+        assistantLabel: policy.assistantLabel
       })
       recordDiagnostic(options.diagnostics, Object.freeze({
         event: 'groupmate.bym.gate',

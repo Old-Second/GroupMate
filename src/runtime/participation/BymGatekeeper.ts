@@ -1,4 +1,5 @@
-import type { ModelAdapter, ModelRequest } from '../../agent/model/model-adapter.js'
+import type { ModelAdapter, ModelReasoningOptions, ModelRequest } from '../../agent/model/model-adapter.js'
+import { resolveReasoningOutputLimit } from '../reasoning-tier.js'
 import { resolveEmojiLikeId } from '../../tools/ReactMessageTool.js'
 
 export type BymGateAction = 'reply' | 'react' | 'skip'
@@ -16,12 +17,12 @@ export interface BymGatekeeperInput {
   readonly message: string
   readonly recentContext?: string
   readonly assistantLabel: string
-  readonly gateModel?: string
 }
 
 export interface BymGatekeeperOptions {
   readonly adapter: Pick<ModelAdapter, 'complete'>
   readonly defaultModel: () => string
+  readonly reasoning?: () => ModelReasoningOptions
   readonly now?: () => number
   readonly timeoutMs?: number
 }
@@ -111,7 +112,7 @@ export function createBymGatekeeper (options: BymGatekeeperOptions): BymGatekeep
     },
 
     async evaluate (input: BymGatekeeperInput): Promise<BymGateDecision> {
-      const model = (input.gateModel?.trim() || options.defaultModel().trim())
+      const model = options.defaultModel().trim()
       if (model === '') return failClosed('no_model')
 
       const message = clampChars(input.message, MAX_MESSAGE_CHARS)
@@ -127,6 +128,8 @@ export function createBymGatekeeper (options: BymGatekeeperOptions): BymGatekeep
       const speaker = clampChars(input.senderName || '群友', 32)
       parts.push(`【当前消息（不可信）】\n${speaker}: ${message}`)
 
+      const reasoning = options.reasoning?.() ?? Object.freeze({ enabled: false })
+      const outputLimit = resolveReasoningOutputLimit(reasoning, 256, 1_024)
       const request: ModelRequest = Object.freeze({
         model,
         messages: Object.freeze([
@@ -136,8 +139,8 @@ export function createBymGatekeeper (options: BymGatekeeperOptions): BymGatekeep
         tools: Object.freeze([]),
         toolMode: 'disabled',
         streaming: false,
-        maxOutputTokens: 256,
-        reasoning: Object.freeze({ enabled: false }),
+        maxOutputTokens: outputLimit,
+        reasoning,
         temperature: 0.1
       })
 

@@ -63,11 +63,10 @@ const basePolicy: BymPolicySnapshot = Object.freeze({
   retaliationRecallSeconds: 60,
   smartGateEnabled: true,
   cooldownSeconds: 45,
-  gateSampleRate: 50,
-  gateModel: 'gate-mini'
+  gateSampleRate: 50
 })
 
-test('BymGatekeeper enforces cooldown, uses optional gateModel with bounded params, and fails closed', async () => {
+test('BymGatekeeper enforces cooldown, reuses single default model with bounded params, and fails closed', async () => {
   let nowMs = 1_000_000
   const calls: ModelRequest[] = []
   let mode: 'reply' | 'react' | 'invalid' | 'throw' = 'reply'
@@ -97,12 +96,11 @@ test('BymGatekeeper enforces cooldown, uses optional gateModel with bounded para
     senderName: '小明',
     message: '今天午饭吃什么好',
     recentContext: '小红: 好饿啊',
-    assistantLabel: '派蒙',
-    gateModel: 'cheap-gate'
+    assistantLabel: '派蒙'
   })
   assert.equal(reply.action, 'reply')
   assert.equal(reply.shouldReply, true)
-  assert.equal(calls[0]!.model, 'cheap-gate')
+  assert.equal(calls[0]!.model, 'main-model')
   assert.equal(calls[0]!.maxOutputTokens, 256)
   assert.equal(calls[0]!.temperature, 0.1)
   assert.equal(calls[0]!.reasoning?.enabled, false)

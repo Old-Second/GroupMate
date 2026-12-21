@@ -2,6 +2,8 @@ import { configureProductionAtMePortV1, createAtMeTracker, createYunzaiAtMePort 
 import { resolveYunzaiGroupHistoryCursor } from '../agent-service-bridge.js';
 import { configureAuxiliaryCompletionService } from '../auxiliary-completion-service.js';
 import { fetchPaginatedGroupHistory } from '../cognition/cognition-service.js';
+import { resolveTierReasoningOptions } from '../reasoning-tier.js';
+import { fetchFullDayGroupHistory } from '../report/group-report-history.js';
 import { renderGroupReportImage } from '../report/group-report-renderer.js';
 import { GroupReportService } from '../report/group-report-service.js';
 import { configureProductionGroupReportPortV1 } from '../report/report-ports.js';
@@ -213,14 +215,16 @@ export async function bootstrapGroupMateHost(dependencies) {
         model: () => normalizedText(config.model, 256),
         adapter: modelPort,
         timeoutMs: () => finiteInteger(config.defaultTimeoutMs, 120_000, 1, 120_000),
-        temperature: () => config.temperature
+        temperature: () => config.temperature,
+        reasoning: () => resolveTierReasoningOptions(config, 'lightweight')
     });
     configureTranslationService({
         model: {
             model: () => normalizedText(config.model, 256),
             adapter: modelPort,
             timeoutMs: () => finiteInteger(config.defaultTimeoutMs, 120_000, 1, 120_000),
-            temperature: () => config.temperature
+            temperature: () => config.temperature,
+            reasoning: () => resolveTierReasoningOptions(config, 'lightweight')
         },
         fetch: dependencies.fetch,
         logger: runtimeLogger
@@ -255,6 +259,7 @@ export async function bootstrapGroupMateHost(dependencies) {
             candidateModel: {
                 adapter: modelPort,
                 model: () => normalizedText(config.model, 128),
+                reasoning: () => resolveTierReasoningOptions(config, 'digest'),
                 resolveModelPrice: (model, now) => resolveOpenAICompatibleModelRuntimeConfig({
                     openAiCompatibilityProfile: config.openAiCompatibilityProfile
                 }).profile.resolveModelPrice(model, now),
@@ -298,6 +303,7 @@ export async function bootstrapGroupMateHost(dependencies) {
             tagModel: {
                 adapter: modelPort,
                 model: () => normalizedText(config.model, 128),
+                reasoning: () => resolveTierReasoningOptions(config, 'vision'),
                 onUsage: (usage, batchCount) => runtimeLogger.info(Object.freeze({
                     event: 'groupmate.stickers.tag_usage',
                     batchCount,
@@ -405,21 +411,33 @@ export async function bootstrapGroupMateHost(dependencies) {
             redis: redisClient,
             config: () => config,
             cognitionStore: personalMemoryRuntime?.cognition?.store,
-            loadHistory: loadHostGroupHistory,
-            loadScheduledTarget: async (groupId, limit) => {
+            loadHistory: async (event, targetDay) => {
+                const record = event !== null && typeof event === 'object'
+                    ? event
+                    : {};
+                const group = record.group !== null && typeof record.group === 'object'
+                    ? record.group
+                    : undefined;
+                if (record.isGroup !== true || typeof group?.getChatHistory !== 'function') {
+                    return Object.freeze([]);
+                }
+                const getChatHistory = group.getChatHistory;
+                return await fetchFullDayGroupHistory({
+                    getChatHistory: async (cursor, count) => await getChatHistory.call(group, cursor, count),
+                    targetDay
+                }).catch(() => Object.freeze([]));
+            },
+            loadScheduledTarget: async (groupId, targetDay) => {
                 const bot = botPicker.pick(configuredBotId({}));
                 const group = bot?.pickGroup?.(Number(groupId) || groupId);
                 if (group === undefined || typeof group.sendMsg !== 'function')
                     return null;
                 const history = typeof group.getChatHistory === 'function'
-                    ? await fetchPaginatedGroupHistory({
+                    ? await fetchFullDayGroupHistory({
                         getChatHistory: async (cursor, count) => await group.getChatHistory(cursor, count),
-                        initialCursor: 0,
-                        targetCount: limit,
-                        pageSize: 100,
-                        maxPages: 10
-                    }).catch(() => [])
-                    : [];
+                        targetDay
+                    }).catch(() => Object.freeze([]))
+                    : Object.freeze([]);
                 const seg = dependencies.segment();
                 return {
                     groupName: typeof group.name === 'string' && group.name.trim() !== '' ? group.name.trim() : `群${groupId}`,
@@ -436,7 +454,8 @@ export async function bootstrapGroupMateHost(dependencies) {
             },
             analyzer: {
                 adapter: modelPort,
-                model: () => normalizedText(config.model, 128)
+                model: () => normalizedText(config.model, 128),
+                reasoning: () => resolveTierReasoningOptions(config, 'digest')
             },
             renderImage: async (html) => await renderGroupReportImage(html, {
                 manager: dependencies.loadBrowserManager,

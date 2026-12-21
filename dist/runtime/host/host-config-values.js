@@ -39,7 +39,7 @@ const THINKING_MODES = Object.freeze(['enabled', 'disabled']);
 export function configuredThinkingMode(value) {
     return THINKING_MODES.find(item => item === value) ?? 'default';
 }
-const REASONING_EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const REASONING_EFFORTS = Object.freeze(['none', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 export function configuredReasoningEffort(value) {
     return REASONING_EFFORTS.find(item => item === value) ?? 'default';
 }

@@ -17,6 +17,7 @@ import {
   resolveModelCapabilitySnapshot
 } from '../agent/model/model-capability.js'
 import { resolveOpenAICompatibleModelRuntimeConfig } from './model-runtime-config.js'
+import { DEFAULT_REASONING_TIER_EFFORTS, resolveLegacyTierReasoning } from './reasoning-tier.js'
 import { configBoolean, configInteger, configNumber, configText, type RuntimeConfig } from './yunzai-bridge-config.js'
 import type { AdaptYunzaiRequestInput } from './yunzai-request-adapter.js'
 
@@ -120,16 +121,10 @@ export function providerConfigurationError (reason: string): ModelProviderError 
 function reasoningOptions (
   config: RuntimeConfig,
   options: YunzaiRequestProjectionOptions
-): Readonly<{ enabled: boolean; effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' }> {
+) {
   const mode = options.thinkingMode ?? config.apiThinkingMode
   const effort = options.reasoningEffort ?? config.apiReasoningEffort
-  const normalizedEffort = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(String(effort))
-    ? effort as 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
-    : undefined
-  return Object.freeze({
-    enabled: mode === 'enabled',
-    ...(normalizedEffort === undefined ? {} : { effort: normalizedEffort })
-  })
+  return resolveLegacyTierReasoning(mode, effort, DEFAULT_REASONING_TIER_EFFORTS.chat)
 }
 
 function requestSystemInstructions (

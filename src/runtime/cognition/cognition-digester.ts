@@ -1,4 +1,5 @@
-import type { ModelAdapter, ModelRequest, ModelUsage } from '../../agent/model/model-adapter.js'
+import type { ModelAdapter, ModelReasoningOptions, ModelRequest, ModelUsage } from '../../agent/model/model-adapter.js'
+import { resolveReasoningOutputLimit } from '../reasoning-tier.js'
 import { memoryCredentialRejectionReasonV1 } from '../../agent/memory/memory-candidate-pipeline.js'
 import type {
   BufferedGroupMessage,
@@ -9,6 +10,7 @@ import type {
 export interface CognitionDigestModelPort {
   readonly adapter: Pick<ModelAdapter, 'complete'>
   readonly model: () => string
+  readonly reasoning?: () => ModelReasoningOptions
   readonly timeoutMs?: number
   readonly onUsage?: (usage: ModelUsage | undefined, messageCount: number) => void
   readonly onFailure?: (reason: string) => void
@@ -58,6 +60,8 @@ export async function runPrivateCognitionDigest (input: Readonly<{
     ...transcriptLines
   ].join('\n')
 
+  const privateReasoning = input.port.reasoning?.() ?? Object.freeze({ enabled: false })
+  const outputLimit = resolveReasoningOutputLimit(privateReasoning, 2_048, 4_096)
   const request: ModelRequest = Object.freeze({
     model,
     messages: Object.freeze([
@@ -67,8 +71,8 @@ export async function runPrivateCognitionDigest (input: Readonly<{
     tools: Object.freeze([]),
     toolMode: 'disabled',
     streaming: false,
-    maxOutputTokens: 2_048,
-    reasoning: Object.freeze({ enabled: false }),
+    maxOutputTokens: outputLimit,
+    reasoning: privateReasoning,
     temperature: 0.2
   })
 
@@ -263,6 +267,7 @@ export async function runCognitionDigest (input: Readonly<{
     ...transcriptLines
   ].join('\n')
 
+  const groupReasoning = input.port.reasoning?.() ?? Object.freeze({ enabled: false })
   const request: ModelRequest = Object.freeze({
     model,
     messages: Object.freeze([
@@ -273,7 +278,7 @@ export async function runCognitionDigest (input: Readonly<{
     toolMode: 'disabled',
     streaming: false,
     maxOutputTokens: 8_192,
-    reasoning: Object.freeze({ enabled: false }),
+    reasoning: groupReasoning,
     temperature: 0.2
   })
 

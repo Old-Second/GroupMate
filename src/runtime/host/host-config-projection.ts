@@ -135,7 +135,6 @@ export function projectBymPolicySnapshot (config: HostConfigSource): BymPolicySn
     retaliationRecallSeconds: finiteInteger(config.bymFuckRecallTime, 100, 1, 3_600),
     ...(config.bymSmartGateEnabled === undefined ? {} : { smartGateEnabled: config.bymSmartGateEnabled === true }),
     ...(config.bymCooldownSeconds === undefined ? {} : { cooldownSeconds: finiteInteger(config.bymCooldownSeconds, 45, 0, 600) }),
-    ...(config.bymGateSampleRate === undefined ? {} : { gateSampleRate: finiteNumber(config.bymGateSampleRate, 35, 0, 100) }),
-    ...(config.bymGateModel === undefined ? {} : { gateModel: normalizedText(config.bymGateModel, 256) })
+    ...(config.bymGateSampleRate === undefined ? {} : { gateSampleRate: finiteNumber(config.bymGateSampleRate, 35, 0, 100) })
   })
 }

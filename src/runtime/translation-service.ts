@@ -2,9 +2,11 @@ import { createHash } from 'node:crypto'
 import {
   ModelProviderError,
   type ModelAdapter,
+  type ModelReasoningOptions,
   type ModelRequest,
   type ModelTurn
 } from '../agent/model/model-adapter.js'
+import { resolveReasoningOutputLimit } from './reasoning-tier.js'
 
 export const translateLangSupports = Object.freeze([
   Object.freeze({ code: 'ar', label: '阿拉伯语', abbr: '阿', alphabet: 'A' }),
@@ -38,6 +40,7 @@ export interface TranslationModelOptions {
   readonly adapter: Pick<ModelAdapter, 'complete'>
   readonly timeoutMs?: number | (() => number)
   readonly temperature?: number | (() => number)
+  readonly reasoning?: ModelReasoningOptions | (() => ModelReasoningOptions)
 }
 
 export interface TranslationFetchResponse {
@@ -104,6 +107,10 @@ function translationRequest (
   modelName: string
 ): ModelRequest {
   const temperature = boundedTemperature(model.temperature)
+  const reasoning = typeof model.reasoning === 'function'
+    ? model.reasoning()
+    : (model.reasoning ?? Object.freeze({ enabled: false }))
+  const outputLimit = resolveReasoningOutputLimit(reasoning, 2_048, 4_096)
   return Object.freeze({
     model: modelName,
     messages: Object.freeze([
@@ -116,8 +123,8 @@ function translationRequest (
     tools: Object.freeze([]),
     toolMode: 'disabled',
     streaming: false,
-    maxOutputTokens: 2_048,
-    reasoning: Object.freeze({ enabled: false }),
+    maxOutputTokens: outputLimit,
+    reasoning,
     ...(temperature === undefined ? {} : { temperature })
   })
 }

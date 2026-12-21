@@ -1,9 +1,10 @@
-import type { ModelAdapter, ModelRequest } from '../agent/model/model-adapter.js'
+import type { ModelAdapter, ModelReasoningOptions, ModelRequest } from '../agent/model/model-adapter.js'
 import type { ToolDefinition } from '../agent/tools/tool-definition.js'
 import { PolicyFetch } from '../runtime/tools/policy-fetch.js'
 import { readResourceKeys } from '../agent/tools/resource-key.js'
 import { detectImageMagic } from '../runtime/stickers/sticker-ingestor.js'
 import { prepareBoundedImageDataUrl } from '../runtime/image-dimensions.js'
+import { resolveReasoningOutputLimit } from '../runtime/reasoning-tier.js'
 import {
   decodeText, fixedOriginPolicy, isToolResult, openImagePolicy, readOnlyDefinition,
   request, textResult, upstreamFailure
@@ -12,6 +13,7 @@ import {
 export interface ImageCaptionVisionModelPort {
   readonly adapter: Pick<ModelAdapter, 'complete'>
   readonly model: () => string
+  readonly reasoning?: () => ModelReasoningOptions
 }
 
 export interface ImageCaptionToolOptions {
@@ -109,26 +111,28 @@ export function createImageCaptionTool (options: ImageCaptionToolOptions): ToolD
         const prompt = question !== ''
           ? `请结合这张图片准确简洁地回答：${question}`
           : '请简明准确地描述这张图片的主要画面与图中文字。'
-        const visionRequest: ModelRequest = Object.freeze({
-          model: visionModelName,
-          messages: Object.freeze([
-            Object.freeze({
-              role: 'system' as const,
-              content: '你是图片内容识别助手，只客观描述图片里看得到的内容并回答问题，不要编造未出现的细节。'
-            }),
-            Object.freeze({
-              role: 'user' as const,
-              content: prompt,
-              imageDataUrls: Object.freeze([dataUrl])
-            })
-          ]),
-          tools: Object.freeze([]),
-          toolMode: 'disabled',
-          streaming: false,
-          maxOutputTokens: 1_024,
-          reasoning: Object.freeze({ enabled: false }),
-          temperature: 0.2
-        })
+          const visionReasoning = options.visionModel?.reasoning?.() ?? Object.freeze({ enabled: false })
+          const outputLimit = resolveReasoningOutputLimit(visionReasoning, 1_024, 2_048)
+          const visionRequest: ModelRequest = Object.freeze({
+            model: visionModelName,
+            messages: Object.freeze([
+              Object.freeze({
+                role: 'system' as const,
+                content: '你是图片内容识别助手，只客观描述图片里看得到的内容并回答问题，不要编造未出现的细节。'
+              }),
+              Object.freeze({
+                role: 'user' as const,
+                content: prompt,
+                imageDataUrls: Object.freeze([dataUrl])
+              })
+            ]),
+            tools: Object.freeze([]),
+            toolMode: 'disabled',
+            streaming: false,
+            maxOutputTokens: outputLimit,
+            reasoning: visionReasoning,
+            temperature: 0.2
+          })
         try {
           const turn = await options.visionModel!.adapter.complete(visionRequest, context.signal)
           const text = typeof turn.text === 'string' ? turn.text.trim() : ''

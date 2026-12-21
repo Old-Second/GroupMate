@@ -99,7 +99,6 @@ const preservedFields = [
   'contextCompactionSummaryMaxChars',
   'contextPrefixCacheIdleMinutes',
   'contextCompactionMinReclaimTokens',
-  'apiThinkingMode',
   'apiReasoningEffort',
   'azureTTSKey',
   'azureTTSRegion',
@@ -126,7 +125,6 @@ const requiredGuobaFields = [
   'observabilityLevel',
   'observationSuccessSampleRate',
   'usageAggregationEnabled',
-  'enableToolbox',
   'closeBrowserAfterRender',
   'apiKey',
   'openAiBaseUrl',
@@ -143,8 +141,10 @@ const requiredGuobaFields = [
   'contextCompactionSummaryMaxChars',
   'contextPrefixCacheIdleMinutes',
   'contextCompactionMinReclaimTokens',
-  'apiThinkingMode',
   'apiReasoningEffort',
+  'lightweightReasoningEffort',
+  'digestReasoningEffort',
+  'visionReasoningEffort',
   'promptPrefixOverride',
   'temperature',
   'forwardReasoning',
@@ -202,7 +202,6 @@ const requiredGuobaFields = [
   'enableToolVideoDownload',
   'toolVideoMaxMB',
   'amapKey',
-  'azSerpKey',
   'tavilyApiKey',
   'braveSearchApiKey',
   'serpSource',
@@ -235,14 +234,6 @@ const requiredGuobaFields = [
   'cloudRender',
   'cloudDPR',
   'chatViewBotName',
-  'groupAdminPage',
-  'live2d',
-  'live2dModel',
-  'live2dOption_scale',
-  'live2dOption_positionX',
-  'live2dOption_positionY',
-  'live2dOption_rotation',
-  'live2dOption_alpha',
   'defaultUseTTS',
   'alsoSendText',
   'ttsMode',
@@ -280,9 +271,7 @@ const requiredGuobaFields = [
   'bymSmartGateEnabled',
   'bymCooldownSeconds',
   'bymGateSampleRate',
-  'bymGateModel',
   'bymDisableGroup',
-  'bymThinkingMode',
   'bymReasoningEffort',
   'bymPreset',
   'bymFuckPrompt',
@@ -316,7 +305,8 @@ const expectedGuobaGroups = [
       'toggleMode', 'assistantLabel', 'enablePrivateChat', 'enableRobotAt', 'turnConfirm',
       'apiKey', 'openAiBaseUrl', 'openAiCompatibilityProfile', 'model',
       'promptPrefixOverride', 'temperature',
-      'apiStream', 'apiMaxToken', 'apiContextWindowTokens', 'apiThinkingMode', 'apiReasoningEffort',
+      'apiStream', 'apiMaxToken', 'apiContextWindowTokens',
+      'apiReasoningEffort', 'lightweightReasoningEffort', 'digestReasoningEffort', 'visionReasoningEffort',
       'forwardReasoning', 'forwardToolDetails', 'openAiForceUseReverse', 'enableGroupContext',
       'groupContextLength', 'groupContextTip', 'groupMerge',
       'hostImageLinkRefresh', 'lazyHistoryImages', 'maxVisionImageDimension',
@@ -341,7 +331,7 @@ const expectedGuobaGroups = [
     fields: [
       'initiativeChatGroups', 'helloProbability', 'helloInterval',
       'greetingDailyPerGroup', 'proactiveHourlyGlobal', 'helloPrompt', 'helloUseGroupContext',
-      'enableBYM', 'bymRecognizeLeadingAlias', 'participationMode', 'participationActiveGroups', 'bymRate', 'bymSmartGateEnabled', 'bymCooldownSeconds', 'bymGateSampleRate', 'bymGateModel', 'bymDisableGroup', 'bymThinkingMode',
+      'enableBYM', 'bymRecognizeLeadingAlias', 'participationMode', 'participationActiveGroups', 'bymRate', 'bymSmartGateEnabled', 'bymCooldownSeconds', 'bymGateSampleRate', 'bymDisableGroup',
       'bymReasoningEffort', 'bymPreset', 'bymFuckList', 'bymFuckBlacklist',
       'bymFuckPrompt', 'bymFuckRecall', 'bymFuckRecallTime',
       'enablePokeReply', 'pokeCooldownSeconds', 'pokeBackProbability',
@@ -398,7 +388,7 @@ const expectedGuobaGroups = [
       'enableToolVideoDownload', 'toolVideoMaxMB', 'serpSource',
       'deepseekToolsApiKey', 'deepseekToolsBaseUrl', 'preferDeepSeekFetch', 'enableVoiceAsr', 'enableDeepSeekOcr',
       'tavilyApiKey',
-      'azSerpKey', 'imageSearchSource', 'braveSearchApiKey', 'amapKey',
+      'imageSearchSource', 'braveSearchApiKey', 'amapKey',
       'githubAPIKey', 'extraUrl'
     ]
   },
@@ -418,10 +408,7 @@ const expectedGuobaGroups = [
   {
     label: '渲染服务与外观',
     fields: [
-      'viewHost', 'cloudRender', 'serverHost', 'serverPort', 'showQRCode',
-      'enableToolbox', 'groupAdminPage', 'live2d', 'live2dModel',
-      'live2dOption_scale', 'live2dOption_positionX', 'live2dOption_positionY',
-      'live2dOption_rotation', 'live2dOption_alpha'
+      'viewHost', 'cloudRender', 'serverHost', 'serverPort', 'showQRCode'
     ]
   },
   {
@@ -578,11 +565,14 @@ test('Guoba exposes every reasoning effort the runtime accepts', () => {
     vitsRoleOptions: [], voicevoxRoleOptions: [], azureRoleOptions: []
   }).flatMap(schema => schema.field ? [[schema.field, schema] as const] : []))
 
-  for (const field of ['apiReasoningEffort', 'bymReasoningEffort']) {
+  for (const field of [
+    'apiReasoningEffort', 'bymReasoningEffort', 'lightweightReasoningEffort',
+    'digestReasoningEffort', 'visionReasoningEffort'
+  ]) {
     assert.deepEqual(
       (fields.get(field)?.componentProps?.options as Array<{ value: string }>).map(option => option.value),
-      ['default', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
-      `${field} must offer every effort value the runtime normalizes`
+      ['none', 'low', 'high', 'max'],
+      `${field} must offer unified none/low/high/max effort values`
     )
   }
 })
@@ -618,12 +608,11 @@ test('Guoba accurately marks restart-only and deferred rendering settings', asyn
     assert.match(fields.get(field)?.bottomHelpMessage ?? '', /重启/)
   }
   for (const field of [
+    'bymGateModel', 'enableToolbox', 'groupAdminPage', 'azSerpKey',
     'live2d', 'live2dModel', 'live2dOption_scale', 'live2dOption_positionX',
     'live2dOption_positionY', 'live2dOption_rotation', 'live2dOption_alpha'
   ]) {
-    const schema = fields.get(field)
-    assert.equal(schema?.componentProps?.disabled, true)
-    assert.match(`${schema?.label ?? ''}${schema?.bottomHelpMessage ?? ''}`, /暂不可用|后续/)
+    assert.equal(fields.has(field), false, `${field} must be removed from Guoba UI`)
   }
 
   const support = await readSource('guoba.support.js')
@@ -693,7 +682,6 @@ test('Guoba external service fields provide actionable setup references', () => 
   ))
   const expectedReferences = {
     amapKey: 'https://lbs.amap.com/api/webservice/guide/create-project/get-key',
-    azSerpKey: 'https://learn.microsoft.com/en-us/lifecycle/announcements/bing-search-api-retirement',
     tavilyApiKey: 'https://app.tavily.com/home',
     braveSearchApiKey: 'https://api-dashboard.search.brave.com/app/keys',
     extraUrl: 'https://github.com/ikechan8370/chatgpt-plugin-extras',
@@ -809,7 +797,11 @@ test('Guoba masks every password field and routes saves through the reviewed pat
   const passwordFields = schemas.flatMap(schema => (
     schema.component === 'InputPassword' && schema.field !== undefined ? [schema.field] : []
   )).sort()
-  assert.deepEqual(passwordFields, [...GUOBA_MASKED_SECRET_FIELDS].sort())
+  assert.deepEqual(
+    passwordFields,
+    GUOBA_MASKED_SECRET_FIELDS.filter(field => field !== 'azSerpKey').sort()
+  )
+  assert.equal(GUOBA_MASKED_SECRET_FIELDS.includes('azSerpKey'), true)
 
   const support = await readSource('guoba.support.js')
   assert.match(support, /projectAdminConfig\(Config, supportedConfigKeys\)/)

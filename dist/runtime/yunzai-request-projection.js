@@ -4,6 +4,7 @@ import { SESSION_HISTORY_EARLY_RECLAIM_TOKENS, SESSION_HISTORY_HIGH_WATER_PERCEN
 import { HISTORY_SUMMARY_HARD_MAX_CHARS, HISTORY_SUMMARY_MAX_CHARS } from '../agent/session/session-history-summary.js';
 import { MAX_CAPABILITY_TOKENS, resolveModelCapabilitySnapshot } from '../agent/model/model-capability.js';
 import { resolveOpenAICompatibleModelRuntimeConfig } from './model-runtime-config.js';
+import { DEFAULT_REASONING_TIER_EFFORTS, resolveLegacyTierReasoning } from './reasoning-tier.js';
 import { configBoolean, configInteger, configNumber, configText } from './yunzai-bridge-config.js';
 const DEFAULT_SYSTEM_INSTRUCTION = 'You are GroupMate, a capable member of a QQ group. Prefer concise Chinese replies, participate naturally, and use tools when an action or current external information is required.';
 // The default persona is configurable, so the group-member voice is stated
@@ -85,13 +86,7 @@ export function providerConfigurationError(reason) {
 function reasoningOptions(config, options) {
     const mode = options.thinkingMode ?? config.apiThinkingMode;
     const effort = options.reasoningEffort ?? config.apiReasoningEffort;
-    const normalizedEffort = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(String(effort))
-        ? effort
-        : undefined;
-    return Object.freeze({
-        enabled: mode === 'enabled',
-        ...(normalizedEffort === undefined ? {} : { effort: normalizedEffort })
-    });
+    return resolveLegacyTierReasoning(mode, effort, DEFAULT_REASONING_TIER_EFFORTS.chat);
 }
 function requestSystemInstructions(config, options, toolRun) {
     const configured = options.systemInstructions === undefined

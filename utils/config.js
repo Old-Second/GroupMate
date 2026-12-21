@@ -156,7 +156,6 @@ const defaultConfig = {
   bymSmartGateEnabled: true,
   bymCooldownSeconds: 45,
   bymGateSampleRate: 35,
-  bymGateModel: '',
   bymDisableGroup: [],
   // 伪人模式触发骂人反击的关键词
   bymFuckList: [
@@ -176,16 +175,22 @@ const defaultConfig = {
   // 伪人额外设定
   bymPreset: '',
   bymThinkingMode: 'default',
-  // 伪人模式OpenAI兼容API思考强度：default/low/medium/high/xhigh/max/ultra（DeepSeek兼容仅 low/high/max）
-  bymReasoningEffort: 'default',
+  // 随机参与（BYM）思考强度：none/low/high/max（默认 low）
+  bymReasoningEffort: 'low',
   // 思考过程转发
   forwardReasoning: true,
   // 脱敏后的工具执行详情转发
   forwardToolDetails: true,
-  // OpenAI兼容API思考模式开关：default/enabled/disabled
+  // OpenAI兼容API思考模式开关（遗留兼容，默认 default 由下方思考强度决定）
   apiThinkingMode: 'default',
-  // OpenAI兼容API思考强度：default/low/medium/high/xhigh/max/ultra（DeepSeek兼容仅 low/high/max）
-  apiReasoningEffort: 'default',
+  // 普通对话思考强度：none/low/high/max（默认 high）
+  apiReasoningEffort: 'high',
+  // 轻量即时交互（打招呼/戳一戳/翻译/建议回复/智能门控）思考强度：none/low/high/max（默认 none）
+  lightweightReasoningEffort: 'none',
+  // 离线总结与记忆（个人/群记忆抽取、群认知与私聊画像归纳、群聊日报）思考强度：none/low/high/max（默认 low）
+  digestReasoningEffort: 'low',
+  // 视觉识图（表情包打标、内置 imageCaption）思考强度：none/low/high/max（默认 low）
+  visionReasoningEffort: 'low',
   apiMaxToken: 4096,
   // 0 使用模型 Profile/安全默认值，正整数可缩小或显式放大窗口，对重启后创建的新任务生效。
   apiContextWindowTokens: 0,

@@ -39,24 +39,15 @@ function field (
   }
 }
 
-const thinkingModeOptions = [
-  { label: '默认', value: 'default' },
-  { label: '开启', value: 'enabled' },
-  { label: '关闭', value: 'disabled' }
-]
-
-const reasoningEffortOptions = [
-  { label: '默认', value: 'default' },
-  { label: 'low', value: 'low' },
-  { label: 'medium', value: 'medium' },
-  { label: 'high', value: 'high' },
-  { label: 'xhigh', value: 'xhigh' },
-  { label: 'max', value: 'max' },
-  { label: 'ultra', value: 'ultra' }
+const reasoningTierOptions = [
+  { label: 'none（关闭思考）', value: 'none' },
+  { label: 'low（轻思考）', value: 'low' },
+  { label: 'high（标准思考）', value: 'high' },
+  { label: 'max（深度思考）', value: 'max' }
 ]
 
 const reasoningEffortHelp =
-  '标准 OpenAI-compatible 支持 low / medium / high / xhigh / max / ultra，DeepSeek 兼容仅支持 low / high / max（medium、xhigh 按 high，ultra 按 max 传递）；默认表示由服务端决定。'
+  '统一使用单档位枚举：none（关闭）/ low（轻思考）/ high（标准）/ max（深度）；DeepSeek 官方兼容层走 Responses API（reasoning.effort），标准 OpenAI-compatible 按兼容字段映射。'
 
 const crossChannelPolicyOptions = [
   { label: '完全不允许', value: 'disabled' },
@@ -133,8 +124,10 @@ export function buildGuobaSchemas ({
       { min: 0, max: 16_777_216, step: 1 }
     ),
 
-    field('apiThinkingMode', '思考模式', '向支持该扩展的 OpenAI-compatible 服务传递 thinking.type。默认不主动开启思考：DeepSeek 兼容会显式传 disabled（官方默认是开启且 effort=high，会显著增加费用与延迟），标准 OpenAI-compatible 不传该参数、由服务端决定。', 'Select', { options: thinkingModeOptions }),
-    field('apiReasoningEffort', '思考强度', `向支持该扩展的模型传递 reasoning_effort；${reasoningEffortHelp}`, 'Select', { options: reasoningEffortOptions }),
+    field('apiReasoningEffort', '普通对话思考强度', `普通对话（@机器人 / #chat / #chat1 与工具调用）思考强度，默认 high；${reasoningEffortHelp}`, 'Select', { options: reasoningTierOptions }),
+    field('lightweightReasoningEffort', '轻量即时交互思考强度', '定时打招呼、戳一戳回复、翻译、建议回复与随机参与智能门控统一使用的思考强度，默认 none。', 'Select', { options: reasoningTierOptions }),
+    field('digestReasoningEffort', '离线总结与记忆思考强度', '个人/群记忆抽取、群认知与私聊画像归纳、群聊日报 AI 总结统一使用的思考强度，默认 low。', 'Select', { options: reasoningTierOptions }),
+    field('visionReasoningEffort', '视觉识图思考强度', '表情包视觉打标与内置 imageCaption 识图统一使用的思考强度，默认 low。', 'Select', { options: reasoningTierOptions }),
     field('forwardReasoning', '转发思考过程', '将兼容服务返回的 reasoning_content 以转发消息展示；可能增加消息数量并暴露模型推理文本。', 'Switch'),
     field('forwardToolDetails', '转发工具执行详情', '以转发消息展示脱敏后的工具名、参数和结果摘要；仍可能暴露用户输入、任务目标和执行结果，群聊中请按需开启。', 'Switch'),
     field('openAiForceUseReverse', '强制保留自定义 API 地址', '开启后即使设置了代理或环境可直连，也始终使用上方自定义 API Base URL。', 'Switch'),
@@ -221,10 +214,8 @@ export function buildGuobaSchemas ({
     field('bymSmartGateEnabled', '随机参与智能门控', '开启后未点名的随机参与候选消息先经轻量判断，再决定回复、贴表情或安静跳过（失败默认跳过，减少尬聊刷屏）。', 'Switch'),
     field('bymCooldownSeconds', '随机参与礼貌冷却（秒）', '同一群主动插话或贴表情后的冷却时间（默认 45，范围 0–600）；被直接点名不受冷却限制。', 'InputNumber', { min: 0, max: 600 }),
     field('bymGateSampleRate', '智能门控预筛采样率（%）', '未点名消息进入轻量判断前的抽样比例（默认 35，0–100）。', 'InputNumber', { min: 0, max: 100 }),
-    field('bymGateModel', '智能门控专用轻量模型', '可选：留空时复用主对话模型；填写后用该模型做低成本参与判断。', 'Input'),
     field('bymDisableGroup', '随机参与禁用群', '这些群不会触发随机参与；输入群号标签。', 'GTags', { allowAdd: true, closable: true }),
-    field('bymThinkingMode', '随机参与思考模式', '随机参与请求单独使用的 thinking.type。默认不主动开启思考：DeepSeek 兼容会显式传 disabled（官方默认是开启且 effort=high），标准 OpenAI-compatible 不传该参数。', 'Select', { options: thinkingModeOptions }),
-    field('bymReasoningEffort', '随机参与思考强度', `随机参与请求单独使用的 reasoning_effort；${reasoningEffortHelp}`, 'Select', { options: reasoningEffortOptions }),
+    field('bymReasoningEffort', '随机参与思考强度', `随机参与回复单独使用的思考强度，默认 low；${reasoningEffortHelp}`, 'Select', { options: reasoningTierOptions }),
     field('bymPreset', '随机参与额外设定', '附加到随机参与系统提示后的角色或群聊风格设定。', 'InputTextArea'),
     field('bymFuckList', '反击触发词', '命中任一词时启用反击设定；使用标签或分隔符输入。', 'GTags', { allowAdd: true, closable: true }),
     field('bymFuckBlacklist', '反击豁免 QQ', '这些 QQ 号不会触发反击，但仍可触发普通随机参与。', 'GTags', { allowAdd: true, closable: true }),
@@ -331,7 +322,6 @@ export function buildGuobaSchemas ({
     field('enableVoiceAsr', '入站语音条转文字（DeepSeek ASR）', '开启且 DeepSeek 工具可用时，对点名/私聊及引用的 QQ 语音条自动转写为文字，不扫描群内无关闲聊语音。', 'Switch'),
     field('enableDeepSeekOcr', '启用 DeepSeek OCR', '开启且 DeepSeek 工具可用时，#ocr 与图片 OCR 优先使用 /v1/tools/ocr（并支持 readDocument 读取群内 PDF/Office/图片文件）。', 'Switch'),
     field('tavilyApiKey', 'Tavily API Key', '用于网页搜索和图片搜索。获取或管理 Key：https://app.tavily.com/home', 'InputPassword'),
-    field('azSerpKey', 'Bing Web Search Key（已退役）', '仅兼容旧配置；Bing Search API 已于 2025-08-11 退役，无法新申请，建议改用 Tavily。微软公告：https://learn.microsoft.com/en-us/lifecycle/announcements/bing-search-api-retirement', 'InputPassword'),
     field('imageSearchSource', '图片搜索来源', '选择图片搜索工具使用的后端；自动模式会按已配置密钥选择。', 'Select', {
       options: [
         { label: '自动', value: 'auto' },
@@ -370,17 +360,8 @@ export function buildGuobaSchemas ({
     field('viewHost', '独立渲染服务地址', '可选的完整渲染服务 URL；填写后聊天图片缓存和页面请求会发往该地址。'),
     field('cloudRender', '公开本机渲染资源', '将本机渲染地址替换为外部可访问地址；需要正确配置端口、防火墙和 serverHost。', 'Switch'),
     field('serverHost', '本机服务外部主机', '旧管理和云渲染对外访问的 host[:port]，不要填写 http:// 前缀。'),
-    field('serverPort', '旧管理与渲染服务端口', 'Fastify 旧管理和本地渲染服务监听端口；修改后需重启。', 'InputNumber', { min: 1, max: 65535 }),
+    field('serverPort', '渲染服务端口', '本地安全图片渲染服务监听端口；修改后需重启。', 'InputNumber', { min: 1, max: 65535 }),
     field('showQRCode', '图片显示访问二维码', '在渲染图片中加入缓存页面二维码；二维码可能让持有者访问对应的渲染内容。', 'Switch'),
-    field('enableToolbox', '旧管理面板（已退役）', '旧 Fastify 管理面板已退役（此前启动会增加端口、文件监听和内存占用），请改用原生锅巴管理；配置仅保留兼容，不再启动旧服务。修改后需重启。', 'Switch', { disabled: true }),
-    field('groupAdminPage', '允许群内获取旧面板地址', '开启后可在群聊中获取旧管理面板地址；关闭时仅允许私聊获取。', 'Switch'),
-    field('live2d', '图片显示 Live2D（暂不可用）', '新安全图片链尚未接入可审计的独立 Live2D renderer；当前固定降级为无装饰图片，配置保留但不可编辑。', 'Switch', { disabled: true }),
-    field('live2dModel', 'Live2D 模型路径（暂不可用）', '配置仅为后续独立 Live2D renderer 保留，当前不会加载；真实配置中的原值不会被删除。', 'Input', { disabled: true }),
-    field('live2dOption_scale', 'Live2D 缩放（暂不可用）', '配置仅为后续独立 Live2D renderer 保留。', 'InputNumber', { min: 0, disabled: true }),
-    field('live2dOption_positionX', 'Live2D 横向位置（暂不可用）', '配置仅为后续独立 Live2D renderer 保留。', 'InputNumber', { disabled: true }),
-    field('live2dOption_positionY', 'Live2D 纵向位置（暂不可用）', '配置仅为后续独立 Live2D renderer 保留。', 'InputNumber', { disabled: true }),
-    field('live2dOption_rotation', 'Live2D 旋转角度（暂不可用）', '配置仅为后续独立 Live2D renderer 保留。', 'InputNumber', { disabled: true }),
-    field('live2dOption_alpha', 'Live2D 透明度（暂不可用）', '配置仅为后续独立 Live2D renderer 保留。', 'InputNumber', { min: 0, max: 1, step: 0.1, disabled: true }),
 
     divider('语音回复'),
     field('defaultUseTTS', '默认语音回复', '将普通模型回复默认转换为语音；可通过聊天命令临时切换。', 'Switch'),

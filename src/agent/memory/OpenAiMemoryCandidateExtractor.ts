@@ -1,4 +1,4 @@
-import type { ModelAdapter, ModelUsage } from '../model/model-adapter.js'
+import type { ModelAdapter, ModelReasoningOptions, ModelUsage } from '../model/model-adapter.js'
 import { calculateModelCost, type ModelCost } from '../model/model-cost.js'
 import type { ModelPriceSnapshotV1 } from '../model/model-price-catalog.js'
 import { inspectMemoryArray, inspectMemoryRecord } from './memory-namespace.js'
@@ -15,6 +15,7 @@ import {
 export interface MemoryCandidateModelV1 {
   readonly adapter: ModelAdapter
   readonly model: () => string
+  readonly reasoning?: () => ModelReasoningOptions
   readonly resolveModelPrice?: (model: string, now: Date) => ModelPriceSnapshotV1 | undefined
   readonly onUsage?: (usage: ModelUsage | undefined, cost: ModelCost) => void
 }
@@ -94,6 +95,8 @@ export function createOpenAiMemoryCandidateExtractorV1 (options: MemoryCandidate
           modelProfile: model, status: 'no_op', reason }, job)
       if (excludedSelfExcerpt(job.source.normalizedText)) return noOp('no_durable_fact')
       const startedAt = new Date()
+      const reasoning = options.reasoning?.() ?? { enabled: false }
+      const outputLimit = reasoning.enabled ? 2_048 : 1_024
       const turn = await options.adapter.complete({
         model,
         messages: [
@@ -101,7 +104,7 @@ export function createOpenAiMemoryCandidateExtractorV1 (options: MemoryCandidate
           { role: 'user', content: JSON.stringify({ currentMessage: job.source.normalizedText }) }
         ],
         tools: [], toolMode: 'disabled', streaming: false,
-        maxOutputTokens: 1_024, reasoning: { enabled: false }
+        maxOutputTokens: outputLimit, reasoning
       }, signal ?? new AbortController().signal)
       // Usage must be reported even when the price catalog cannot answer; otherwise an accounting
       // failure silently hides the extraction's token cost.

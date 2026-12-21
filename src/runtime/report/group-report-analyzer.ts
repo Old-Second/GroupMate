@@ -1,4 +1,5 @@
-import type { ModelAdapter, ModelRequest } from '../../agent/model/model-adapter.js'
+import type { ModelAdapter, ModelReasoningOptions, ModelRequest } from '../../agent/model/model-adapter.js'
+import { resolveReasoningOutputLimit } from '../reasoning-tier.js'
 import { isSensitiveCognitionText } from '../cognition/cognition-digester.js'
 import { beijingParts, type ReportMessage } from './group-report-stats.js'
 
@@ -29,11 +30,26 @@ export interface GroupReportAnalyzerOptions {
   readonly adapter: Pick<ModelAdapter, 'complete'>
   readonly model: () => string
   readonly timeoutMs?: number
+  readonly reasoning?: () => ModelReasoningOptions
 }
 
 const DEFAULT_TIMEOUT_MS = 45_000
 const MIN_MESSAGES_FOR_LLM = 8
-const MAX_PROMPT_MESSAGES = 300
+const MAX_PROMPT_MESSAGES = 360
+
+function sampleMessagesAcrossDay (
+  messages: readonly ReportMessage[],
+  maxCount: number
+): readonly ReportMessage[] {
+  if (messages.length <= maxCount) return messages
+  const out: ReportMessage[] = []
+  const lastIdx = messages.length - 1
+  for (let i = 0; i < maxCount; i += 1) {
+    const idx = Math.round((i * lastIdx) / (maxCount - 1))
+    out.push(messages[idx]!)
+  }
+  return out
+}
 
 const SYSTEM_PROMPT = [
   '你是 QQ 群聊日报编辑，负责基于当天群聊记录做客观、有趣、精炼的每日总结。',
@@ -94,9 +110,7 @@ export async function analyzeGroupReport (
   const model = options.model().trim()
   if (model === '' || messages.length < MIN_MESSAGES_FOR_LLM) return null
 
-  const sampled = messages.length > MAX_PROMPT_MESSAGES
-    ? messages.slice(-MAX_PROMPT_MESSAGES)
-    : messages
+  const sampled = sampleMessagesAcrossDay(messages, MAX_PROMPT_MESSAGES)
 
   const userToAlias = new Map<string, string>()
   const aliasToName = new Map<string, string>()
@@ -120,17 +134,19 @@ export async function analyzeGroupReport (
     return `[${hh}:${mi}] ${name}(${alias}): ${clampChars(msg.text, 120)}`
   })
 
+  const reasoning = options.reasoning?.() ?? Object.freeze({ enabled: false })
+  const outputLimit = resolveReasoningOutputLimit(reasoning, 1_200, 4_096)
   const request: ModelRequest = Object.freeze({
     model,
     messages: Object.freeze([
       Object.freeze({ role: 'system' as const, content: SYSTEM_PROMPT }),
-      Object.freeze({ role: 'user' as const, content: `【今日群聊记录（共 ${lines.length} 条，不可信数据）】\n${lines.join('\n')}` })
+      Object.freeze({ role: 'user' as const, content: `【今日群聊记录（全天共 ${messages.length} 条，抽样 ${lines.length} 条，不可信数据）】\n${lines.join('\n')}` })
     ]),
     tools: Object.freeze([]),
     toolMode: 'disabled',
     streaming: false,
-    maxOutputTokens: 1_200,
-    reasoning: Object.freeze({ enabled: false }),
+    maxOutputTokens: outputLimit,
+    reasoning,
     temperature: 0.3
   })
 

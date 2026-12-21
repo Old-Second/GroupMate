@@ -660,7 +660,8 @@ export async function createProductionPersonalMemoryRuntimeV1(options) {
                 : {
                     digestModel: Object.freeze({
                         adapter: options.candidateModel.adapter,
-                        model: options.candidateModel.model
+                        model: options.candidateModel.model,
+                        ...(options.candidateModel.reasoning === undefined ? {} : { reasoning: options.candidateModel.reasoning })
                     })
                 }),
             isGroupMemoryEnabled,

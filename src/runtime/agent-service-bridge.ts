@@ -1,4 +1,5 @@
 import { configText, configBoolean, configInteger, configNumber, configStringList, type RuntimeConfig } from './yunzai-bridge-config.js'
+import { resolveTierReasoningOptions } from './reasoning-tier.js'
 import { MAX_GROUP_CONTEXT_ITEMS, projectGroupContext, runtimeIdentityItem } from './yunzai-context-projection.js'
 import {
   MAX_CONFIGURED_OUTPUT_TOKENS,
@@ -1441,7 +1442,8 @@ export function createYunzaiAgentServiceBridge (
     logger: options.logger,
     visionModel: Object.freeze({
       adapter: dependencies.modelAdapter,
-      model: () => typeof options.config.model === 'string' ? options.config.model.trim() : ''
+      model: () => typeof options.config.model === 'string' ? options.config.model.trim() : '',
+      reasoning: () => resolveTierReasoningOptions(options.config, 'vision')
     })
   })
   const runStore = dependencies.runStore ?? new RedisRunStore({ client: options.redis })

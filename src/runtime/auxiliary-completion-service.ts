@@ -1,9 +1,11 @@
 import type {
   ModelAdapter,
   ModelMessage,
+  ModelReasoningOptions,
   ModelRequest,
   ModelTurn
 } from '../agent/model/model-adapter.js'
+import { resolveReasoningOutputLimit } from './reasoning-tier.js'
 
 export type AuxiliaryCompletionPurpose = 'random_greeting' | 'suggestion' | 'poke_reply' | 'bym_gate'
 
@@ -22,6 +24,7 @@ export interface AuxiliaryCompletionServiceOptions {
   readonly adapter: Pick<ModelAdapter, 'complete'>
   readonly timeoutMs?: number | (() => number)
   readonly temperature?: number | (() => number)
+  readonly reasoning?: ModelReasoningOptions | (() => ModelReasoningOptions)
 }
 
 const DEFAULT_OUTPUT_TOKENS: Readonly<Record<AuxiliaryCompletionPurpose, number>> =
@@ -82,11 +85,15 @@ function requestFor (
     input.messages.length === 0 || input.messages.length > 64) {
     throw new TypeError('auxiliary completion input is invalid')
   }
-  const maxOutputTokens = input.maxOutputTokens ?? DEFAULT_OUTPUT_TOKENS[input.purpose]
-  if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens <= 0 ||
-    maxOutputTokens > 4_096) {
+  const baseLimit = input.maxOutputTokens ?? DEFAULT_OUTPUT_TOKENS[input.purpose]
+  if (!Number.isSafeInteger(baseLimit) || baseLimit <= 0 ||
+    baseLimit > 4_096) {
     throw new TypeError('auxiliary output token limit is invalid')
   }
+  const reasoning = typeof options.reasoning === 'function'
+    ? options.reasoning()
+    : (options.reasoning ?? Object.freeze({ enabled: false }))
+  const limit = resolveReasoningOutputLimit(reasoning, baseLimit, 1_024)
   const temperature = boundedTemperature(options.temperature)
   const messages = Object.freeze(input.messages.map(cloneMessage))
   const inputBytes = messages.reduce(
@@ -103,8 +110,8 @@ function requestFor (
     tools: Object.freeze([]),
     toolMode: 'disabled',
     streaming: false,
-    maxOutputTokens,
-    reasoning: Object.freeze({ enabled: false }),
+    maxOutputTokens: limit,
+    reasoning,
     ...(temperature === undefined ? {} : { temperature })
   })
 }

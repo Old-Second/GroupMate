@@ -7,6 +7,7 @@ import type { ModelAdapter } from '../agent/model/model-adapter.js'
 import type { SessionAddress } from '../agent/contracts/identity.js'
 import { RunAdmission } from '../agent/run/run-admission.js'
 import { createBymGatekeeper } from './participation/BymGatekeeper.js'
+import { resolveTierReasoningOptions } from './reasoning-tier.js'
 import { ProactiveCoordination, type ProactiveLease } from './participation/ProactiveCoordination.js'
 import { currentGroupMember } from './CurrentGroupMember.js'
 import { ActivityStore } from './activities/ActivityStore.js'
@@ -1055,6 +1056,7 @@ export function createProductionYunzaiAgent (
       const raw = options.bridge.config.model
       return typeof raw === 'string' ? raw.trim().slice(0, 256) : ''
     },
+    reasoning: () => resolveTierReasoningOptions(options.bridge.config, 'lightweight'),
     now: () => now().getTime()
   })
   const bymController = createYunzaiBymController({
