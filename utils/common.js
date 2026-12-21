@@ -1,16 +1,13 @@
 import lodash from 'lodash'
 import fs from 'node:fs'
 import path from 'node:path'
-import buffer from 'buffer'
 import yaml from 'yaml'
 import puppeteer from '../../../lib/puppeteer/puppeteer.js'
 import common from '../../../lib/common/common.js'
 import { Config } from './config.js'
-import { convertSpeaker, generateVitsAudio, speakers as vitsRoleList } from './tts.js'
-import VoiceVoxTTS, { supportConfigurations as voxRoleList } from './tts/voicevox.js'
-import AzureTTS, { supportConfigurations as azureRoleList } from './tts/microsoft-azure.js'
-import { translate } from '../dist/runtime/translation-service.js'
-import uploadRecord from './uploadRecord.js'
+import { speakers as vitsRoleList } from './tts.js'
+import { supportConfigurations as voxRoleList } from './tts/voicevox.js'
+import { supportConfigurations as azureRoleList } from './tts/microsoft-azure.js'
 import {
   createBrowserReleaseLog,
   releaseBrowserAfterRender
@@ -19,6 +16,14 @@ import { createChatErrorLog } from '../dist/runtime/safe-chat-logging.js'
 import { safeActorId } from '../dist/runtime/web-request-guards.js'
 import fetch, { FormData, fileFromSync } from 'node-fetch'
 import https from 'https'
+export {
+  formatDuration,
+  limitString,
+  maskEmail,
+  maskQQ,
+  parseDuration,
+  wrapTextByLanguage
+} from '../dist/runtime/common-text-helpers.js'
 let _puppeteer
 try {
   const Puppeteer = (await import('../../../renderers/puppeteer/lib/puppeteer.js')).default
@@ -38,42 +43,10 @@ try {
 }
 
 let localIP = ''
-export function escapeHtml (str) {
-  const htmlEntities = {
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;',
-    '/': '&#x2F;'
-  }
-  return str.replace(/[&<>"'/]/g, (match) => htmlEntities[match])
-}
-
-export function randomString (length = 5) {
-  let str = ''
-  for (let i = 0; i < length; i++) {
-    str += lodash.random(36).toString(36)
-  }
-  return str.substr(0, length)
-}
-
-export async function tryTimes (promiseFn, maxTries = 10) {
-  try {
-    return await promiseFn()
-  } catch (e) {
-    if (maxTries > 0) {
-      logger.warn('Failed, retry ' + maxTries)
-      return tryTimes(promiseFn, maxTries - 1)
-    }
-    throw e
-  }
-}
 
 export async function makeForwardMsg (e, msg = [], dec = '') {
   return common.makeForwardMsg(e, msg, dec)
 }
-
 
 export function mkdirs (dirname) {
   if (fs.existsSync(dirname)) {
@@ -84,17 +57,6 @@ export function mkdirs (dirname) {
       return true
     }
   }
-}
-
-export function formatDate (date) {
-  const year = date.getFullYear()
-  const month = date.getMonth() + 1 // Note that getMonth() returns a zero-based index
-  const day = date.getDate()
-  const hour = date.getHours()
-  const minute = date.getMinutes()
-
-  const formattedDate = `${year}年${month}月${day}日 ${hour}:${minute}`
-  return formattedDate
 }
 
 export async function getMasterQQ () {
@@ -255,177 +217,6 @@ export function getDefaultReplySetting () {
     ttsRole: Config.defaultTTSRole,
     ttsRoleAzure: Config.azureTTSSpeaker,
     ttsRoleVoiceVox: Config.voicevoxTTSSpeaker
-  }
-}
-
-export function parseDuration (duration) {
-  const timeMap = {
-    秒: 1,
-    分: 60,
-    小时: 60 * 60
-  }
-
-  // 去掉多余的空格并将单位转化为小写字母
-  duration = duration.trim().toLowerCase()
-
-  // 去掉末尾的 "钟" 字符
-  if (duration.endsWith('钟')) {
-    duration = duration.slice(0, -1)
-  }
-
-  // 提取数字和单位
-  const match = duration.match(/^(\d+)\s*([\u4e00-\u9fa5]+)$/)
-
-  if (!match) {
-    throw new Error('Invalid duration string: ' + duration)
-  }
-
-  const num = parseInt(match[1], 10)
-  const unit = match[2]
-
-  if (!(unit in timeMap)) {
-    throw new Error('Unknown time unit: ' + unit)
-  }
-
-  return num * timeMap[unit]
-}
-
-export function formatDuration (duration) {
-  const timeMap = {
-    小时: 60 * 60,
-    分钟: 60,
-    秒钟: 1
-  }
-
-  const units = Object.keys(timeMap)
-  let result = ''
-
-  for (let i = 0; i < units.length; i++) {
-    const unit = units[i]
-    const value = Math.floor(duration / timeMap[unit])
-
-    if (value > 0) {
-      result += value + unit
-      duration -= value * timeMap[unit]
-    }
-  }
-
-  return result || '0秒钟'
-}
-
-export function limitString (str, maxLength, addDots = true) {
-  if (str.length <= maxLength) {
-    return str
-  } else {
-    if (addDots) {
-      return str.slice(0, maxLength) + '...'
-    } else {
-      return str.slice(0, maxLength)
-    }
-  }
-}
-
-/**
- * ```
- * var text = '你好，こんにちは，Hello！';
- * var wrappedText = wrapTextByLanguage(text);
- * console.log(wrappedText);
- * ```
- * @param text
- * @returns {string}
- */
-export function wrapTextByLanguage (text) {
-  // 根据标点符号分割句子
-  const symbols = /([。！？，])/
-  let sentences = text.split(symbols)
-  sentences = sentences.reduce((acc, cur, index) => {
-    if (symbols.test(cur)) {
-      // 如果当前字符串是标点符号，则将其添加到前一个字符串的末尾
-      acc[acc.length - 1] += cur
-    } else {
-      // 否则，将当前字符串添加到结果数组中
-      acc.push(cur)
-    }
-
-    return acc
-  }, [])
-  let wrappedSentences = []
-  for (let i = 0; i < sentences.length; i++) {
-    let sentence = sentences[i]
-
-    // 如果是标点符号，则跳过
-    if (sentence === '。' || sentence === '！' || sentence === '？' || sentence === '，') {
-      continue
-    }
-    const pattern = /[a-zA-Z]/g
-    sentence = sentence.replace(pattern, '')
-    // 判断这一句话是中文还是日语
-    let isChinese = true
-    let isJapanese = false
-    for (let j = 0; j < sentence.length; j++) {
-      let char = sentence.charAt(j)
-      if (char.match(/[\u3040-\u309F\u30A0-\u30FF]/)) {
-        isJapanese = true
-        isChinese = false
-        break
-      }
-    }
-
-    // 包裹句子
-    if (isChinese) {
-      sentence = `[ZH]${sentence}[ZH]`
-    } else if (isJapanese) {
-      sentence = `[JA]${sentence}[JA]`
-    }
-
-    wrappedSentences.push(sentence)
-  }
-
-  const mergedSentences = wrappedSentences.reduce((acc, cur) => {
-    if (cur === '') {
-      // 如果当前字符串为空或者是标点符号，则直接将其添加到结果数组中
-      acc.push(cur)
-    } else {
-      // 否则，判断前一个字符串和当前字符串是否为同种语言
-      const prev = acc[acc.length - 1]
-      let curPrefix = `${cur.slice(0, 4)}`
-      if (prev && prev.startsWith(curPrefix)) {
-        // 如果前一个字符串和当前字符串为同种语言，则将它们合并
-        let a = (acc[acc.length - 1] + cur)
-        a = lodash.replace(a, curPrefix + curPrefix, '')
-        acc[acc.length - 1] = a
-      } else {
-        // 否则，将当前字符串添加到结果数组中
-        acc.push(cur)
-      }
-    }
-
-    return acc
-  }, [])
-
-  return mergedSentences.join('')
-}
-
-// console.log(wrapTextByLanguage('你好，这里是哈哈，こんにちは，Hello！'))
-
-export function maskQQ (qq) {
-  if (!qq) {
-    return '未知'
-  }
-  let len = qq.length // QQ号长度
-  let newqq = qq.slice(0, 3) + '*'.repeat(len - 7) + qq.slice(len - 3) // 替换中间3位为*
-  return newqq
-}
-
-export async function isImage (link) {
-  try {
-    let response = await fetch(link)
-    let body = await response.arrayBuffer()
-    let buf = buffer.Buffer.from(body)
-    let magic = buf.toString('hex', 0, 4)
-    return ['ffd8', '8950', '4749'].includes(magic)
-  } catch (error) {
-    return false
   }
 }
 
@@ -596,142 +387,6 @@ export function getUin (e) {
 }
 
 /**
- * 生成当前语音模式下可发送的音频信息
- * @param e - 上下文对象
- * @param pendingText - 待处理文本
- * @param speakingEmotion - AzureTTSMode中的发言人情绪
- * @param emotionDegree - AzureTTSMode中的发言人情绪强度
- * @returns {Promise<{file: string, type: string}|undefined|boolean>}
- */
-export async function generateAudio (e, pendingText, speakingEmotion, emotionDegree = 1) {
-  if (!Config.ttsSpace && !Config.azureTTSKey && !Config.voicevoxSpace) return false
-  let wav
-  const speaker = getUserSpeaker(await getUserReplySetting(e))
-  let ignoreEncode = e.adapter === 'shamrock'
-  try {
-    if (Config.ttsMode === 'vits-uma-genshin-honkai' && Config.ttsSpace) {
-      if (Config.autoJapanese) {
-        try {
-          pendingText = await translate(pendingText, '日')
-        } catch (err) {
-          logger.warn(err.message + '\n将使用原始文本合成语音...')
-          return false
-        }
-      }
-      wav = await generateVitsAudio(pendingText, speaker, '中日混合（中文用[ZH][ZH]包裹起来，日文用[JA][JA]包裹起来）')
-    } else if (Config.ttsMode === 'azure' && Config.azureTTSKey) {
-      return await generateAzureAudio(pendingText, speaker, speakingEmotion, emotionDegree, ignoreEncode)
-    } else if (Config.ttsMode === 'voicevox' && Config.voicevoxSpace) {
-      pendingText = (await translate(pendingText, '日')).replace('\n', '')
-      wav = await VoiceVoxTTS.generateAudio(pendingText, {
-        speaker
-      })
-    }
-  } catch (err) {
-    logger.error(err)
-    return false
-  }
-  let sendable
-  try {
-    try {
-      sendable = await uploadRecord(wav, Config.ttsMode, ignoreEncode)
-      if (!sendable) {
-        // 如果合成失败，尝试使用ffmpeg合成
-        sendable = segment.record(wav)
-      }
-    } catch (err) {
-      logger.error(err)
-      sendable = segment.record(wav)
-    }
-  } catch (err) {
-    logger.error(err)
-    return false
-  }
-  if (Config.ttsMode === 'azure' && Config.azureTTSKey) {
-    // 清理文件
-    try {
-      fs.unlinkSync(wav)
-    } catch (err) {
-      logger.warn(err)
-    }
-  }
-  return sendable
-}
-
-/**
- * 生成可发送的AzureTTS音频
- * @param pendingText - 待转换文本
- * @param role - 发言人
- * @param speakingEmotion - 发言人情绪
- * @param emotionDegree - 发言人情绪强度
- * @param ignoreEncode - 不在客户端处理编码
- * @returns {Promise<{file: string, type: string}|boolean>}
- */
-export async function generateAzureAudio (pendingText, role = '随机', speakingEmotion, emotionDegree = 1, ignoreEncode = false) {
-  if (!Config.azureTTSKey) return false
-  let speaker
-  try {
-    if (role !== '随机') {
-      // 判断传入的是不是code
-      if (azureRoleList.find(s => s.code === role.trim())) {
-        speaker = role
-      } else {
-        speaker = azureRoleList.find(s => s.roleInfo.includes(role.trim()))
-        if (!speaker) {
-          logger.warn('找不到名为' + role + '的发言人,将使用默认发言人 晓晓 发送音频.')
-          speaker = 'zh-CN-XiaoxiaoNeural'
-        } else {
-          speaker = speaker.code
-        }
-      }
-      let languagePrefix = azureRoleList.find(config => config.code === speaker).languageDetail.charAt(0)
-      languagePrefix = languagePrefix.startsWith('E') ? '英' : languagePrefix
-      pendingText = (await translate(pendingText, languagePrefix)).replace('\n', '')
-    } else {
-      let role, languagePrefix
-      role = azureRoleList[Math.floor(Math.random() * azureRoleList.length)]
-      speaker = role.code
-      languagePrefix = role.languageDetail.charAt(0).startsWith('E') ? '英' : role.languageDetail.charAt(0)
-      pendingText = (await translate(pendingText, languagePrefix)).replace('\n', '')
-      if (role?.emotion) {
-        const keys = Object.keys(role.emotion)
-        speakingEmotion = keys[Math.floor(Math.random() * keys.length)]
-      }
-      emotionDegree = 2
-      logger.info('using speaker: ' + speaker)
-      logger.info('using language: ' + languagePrefix)
-      logger.info('using emotion: ' + speakingEmotion)
-    }
-    let ssml = AzureTTS.generateSsml(pendingText, {
-      speaker,
-      emotion: speakingEmotion,
-      pendingText,
-      emotionDegree
-    })
-    let record = await AzureTTS.generateAudio(pendingText, {
-      speaker
-    }, await ssml)
-    return await uploadRecord(
-      record
-      , Config.ttsMode,
-      ignoreEncode
-    )
-  } catch (err) {
-    logger.error(err)
-    return false
-  }
-}
-export function getUserSpeaker (userSetting) {
-  if (Config.ttsMode === 'vits-uma-genshin-honkai') {
-    return convertSpeaker(userSetting.ttsRole || Config.defaultTTSRole)
-  } else if (Config.ttsMode === 'azure') {
-    return userSetting.ttsRoleAzure || Config.azureTTSSpeaker
-  } else if (Config.ttsMode === 'voicevox') {
-    return userSetting.ttsRoleVoiceVox || Config.voicevoxTTSSpeaker
-  }
-}
-
-/**
  *
  * @param url 要下载的文件链接
  * @param destPath 目标路径，如received/abc.pdf. 目前如果文件名重复会覆盖。
@@ -773,53 +428,4 @@ export async function downloadFile (url, destPath, absolute = false, ignoreCerti
   })
   logger.info(`File downloaded successfully! URL: ${url}, Destination: ${dest}`)
   return dest
-}
-
-/**
- * generated by ai
- * @param email
- * @returns {string}
- */
-export function maskEmail (email) {
-  // 使用正则表达式匹配电子邮件地址的用户名和域名部分
-  const regex = /^([^@]+)@([^@]+)$/
-  const match = email.match(regex)
-
-  if (!match) {
-    throw new Error('Invalid email format')
-  }
-
-  // 获取用户名和域名
-  const username = match[1]
-  const domain = match[2]
-
-  // 对用户名部分进行部分打码
-  const maskedUsername = maskString(username)
-
-  // 对域名部分进行部分打码
-  const maskedDomain = maskString(domain)
-
-  // 构造新的电子邮件地址
-  const maskedEmail = maskedUsername + '@' + maskedDomain
-
-  return maskedEmail
-}
-
-/**
- * generated by ai
- * @param str
- * @returns {*|string}
- */
-function maskString (str) {
-  // 如果字符串长度小于等于2，直接返回原字符串
-  if (str.length <= 2) {
-    return str
-  }
-
-  // 取字符串的前三个字符和后三个字符，中间使用*代替
-  const firstThreeChars = str.substring(0, 3)
-  const lastThreeChars = str.substring(str.length - 3)
-  const maskedChars = '*'.repeat(str.length - 6)
-
-  return firstThreeChars + maskedChars + lastThreeChars
 }

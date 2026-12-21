@@ -1,114 +1,70 @@
 import plugin from '../../../lib/plugins/plugin.js'
 import { Config } from '../utils/config.js'
-import { getMasterQQ, limitString, makeForwardMsg, maskQQ, getUin } from '../utils/common.js'
+import { getMasterQQ, makeForwardMsg, getUin } from '../utils/common.js'
 import { deleteOnePrompt, getPromptByName, readPrompts, saveOnePrompt } from '../utils/prompts.js'
 import { safePromptName } from '../dist/runtime/web-request-guards.js'
 import AzureTTS from '../utils/tts/microsoft-azure.js'
 import { resolvePluginPath } from '../dist/runtime/plugin-context.js'
+import {
+  buildCloudPromptUrl,
+  buildPromptExamples,
+  formatCloudPromptDetail,
+  formatCloudPromptList,
+  formatLocalPromptList,
+  formatPromptDetail,
+  parseBrowsePromptQuery,
+  parsePromptNameCommand,
+  validateLocalPromptName
+} from '../dist/runtime/yunzai-prompts-controller.js'
+
 export class help extends plugin {
-  constructor (e) {
+  constructor () {
     super({
       name: 'ChatGPT-Plugin 人物设定',
       dsc: '让你的聊天更加有趣！本插件支持丰富的人物设定拓展，可以在线浏览并导入喜欢的设定和上传自己的设定。让你的聊天更加生动有趣！',
       event: 'message',
       priority: 500,
       rule: [
-        {
-          reg: '^#(chatgpt|ChatGPT)设定列表$',
-          fnc: 'listPrompts',
-          permission: 'master'
-        },
-        {
-          reg: '^#(chatgpt|ChatGPT)查看设定',
-          fnc: 'detailPrompt',
-          permission: 'master'
-        },
-        {
-          reg: '^#(chatgpt|ChatGPT)使用设定',
-          fnc: 'usePrompt',
-          permission: 'master'
-        },
-        {
-          reg: '^#(chatgpt|ChatGPT)添加设定',
-          fnc: 'addPrompt',
-          permission: 'master'
-        },
-        {
-          reg: '^#(chatgpt|ChatGPT)(删除|移除)设定',
-          fnc: 'removePrompt',
-          permission: 'master'
-        },
-        {
-          reg: '^#(chatgpt|ChatGPT)(上传|分享|共享)设定',
-          fnc: 'uploadPrompt',
-          permission: 'master'
-        },
-        {
-          reg: '^#(chatgpt|ChatGPT)(删除|取消|撤销)共享设定',
-          fnc: 'removeSharePrompt',
-          permission: 'master'
-        },
-        {
-          reg: '^#(chatgpt|ChatGPT)导入设定',
-          fnc: 'importPrompt',
-          permission: 'master'
-        },
-        {
-          reg: '^#(chatgpt|ChatGPT)(在线)?(浏览|查找)设定',
-          fnc: 'browsePrompt'
-        },
-        {
-          reg: '^#(chatgpt|ChatGPT)(在线)?预览设定详情',
-          fnc: 'detailCloudPrompt'
-        },
-        {
-          reg: '^#(chatgpt|ChatGPT)设定帮助$',
-          fnc: 'helpPrompt',
-          permission: 'master'
-        }
+        { reg: '^#(chatgpt|ChatGPT)设定列表$', fnc: 'listPrompts', permission: 'master' },
+        { reg: '^#(chatgpt|ChatGPT)查看设定', fnc: 'detailPrompt', permission: 'master' },
+        { reg: '^#(chatgpt|ChatGPT)使用设定', fnc: 'usePrompt', permission: 'master' },
+        { reg: '^#(chatgpt|ChatGPT)添加设定', fnc: 'addPrompt', permission: 'master' },
+        { reg: '^#(chatgpt|ChatGPT)(删除|移除)设定', fnc: 'removePrompt', permission: 'master' },
+        { reg: '^#(chatgpt|ChatGPT)(上传|分享|共享)设定', fnc: 'uploadPrompt', permission: 'master' },
+        { reg: '^#(chatgpt|ChatGPT)(删除|取消|撤销)共享设定', fnc: 'removeSharePrompt', permission: 'master' },
+        { reg: '^#(chatgpt|ChatGPT)导入设定', fnc: 'importPrompt', permission: 'master' },
+        { reg: '^#(chatgpt|ChatGPT)(在线)?(浏览|查找)设定', fnc: 'browsePrompt' },
+        { reg: '^#(chatgpt|ChatGPT)(在线)?预览设定详情', fnc: 'detailCloudPrompt' },
+        { reg: '^#(chatgpt|ChatGPT)设定帮助$', fnc: 'helpPrompt', permission: 'master' }
       ]
     })
   }
 
   async listPrompts (e) {
-    let prompts = []
-    let defaultPrompt = {
-      name: 'API默认',
-      content: Config.promptPrefixOverride
-    }
-    prompts.push(defaultPrompt)
-    prompts.push(...readPrompts())
-    console.log(prompts)
-    e.reply(await makeForwardMsg(e, prompts.map(p => `《${p.name}》\n${limitString(p.content, 100)}`), '设定列表'))
+    const lines = formatLocalPromptList(Config.promptPrefixOverride || '', readPrompts())
+    await e.reply(await makeForwardMsg(e, lines, '设定列表'))
   }
 
   async detailPrompt (e) {
-    let promptName = e.msg.replace(/^#(chatgpt|ChatGPT)查看设定/, '').trim()
+    const promptName = parsePromptNameCommand(e.msg, /^#(chatgpt|ChatGPT)查看设定/)
     let prompt = getPromptByName(promptName)
     if (!prompt) {
       if (promptName === 'API默认') {
-        prompt = {
-          name: 'API默认',
-          content: Config.promptPrefixOverride
-        }
+        prompt = { name: 'API默认', content: Config.promptPrefixOverride || '' }
       } else {
         await e.reply('没有这个设定', true)
         return
       }
     }
-    await e.reply(`《${prompt.name}》\n${limitString(prompt.content, 500)}`, true)
+    await e.reply(formatPromptDetail(prompt), true)
   }
 
   async usePrompt (e) {
-    let promptName = e.msg.replace(/^#(chatgpt|ChatGPT)使用设定/, '').trim()
+    const promptName = parsePromptNameCommand(e.msg, /^#(chatgpt|ChatGPT)使用设定/)
     let prompt = getPromptByName(promptName)
     if (!prompt) {
-      console.log(promptName)
       if (promptName === 'API默认') {
-        prompt = {
-          name: 'API默认',
-          content: Config.promptPrefixOverride
-        }
+        prompt = { name: 'API默认', content: Config.promptPrefixOverride || '' }
       } else {
         e.msg = `#chatgpt导入设定${promptName}`
         await this.importPrompt(e)
@@ -129,12 +85,12 @@ export class help extends plugin {
   }
 
   async removePrompt (e) {
-    let promptName = e.msg.replace(/^#(chatgpt|ChatGPT)(删除|移除)设定/, '')
+    const promptName = e.msg.replace(/^#(chatgpt|ChatGPT)(删除|移除)设定/, '')
     if (!promptName) {
       await e.reply('你要删除哪个设定呢？')
       return
     }
-    if (!safePromptName(promptName)) {
+    if (!validateLocalPromptName(promptName)) {
       await e.reply('设定名称不合法，请换一个不含路径分隔符的名称。')
       return
     }
@@ -142,21 +98,18 @@ export class help extends plugin {
     await e.reply(`设定${promptName}已删除。`)
   }
 
-  async addPrompt (e) {
+  async addPrompt () {
     this.setContext('addPromptName')
-    await e.reply('请输入设定名称', true)
+    await this.reply('请输入设定名称', true)
   }
 
   async addPromptName () {
     if (!this.e.msg) return
-    let name = this.e.msg
-    let prompt = getPromptByName(name)
-    if (prompt) {
+    const name = this.e.msg
+    if (getPromptByName(name)) {
       await this.e.reply('【警告】该设定已存在，新增的内容将会覆盖之前的设定', true)
-      // this.finish('addPromptName')
-      // return
     }
-    if (!safePromptName(name)) {
+    if (!validateLocalPromptName(name)) {
       await this.reply('设定名称不合法，请换一个不含路径分隔符的名称。', true)
       this.finish('addPromptName')
       return
@@ -169,36 +122,29 @@ export class help extends plugin {
 
   async addPromptContext () {
     if (!this.e.msg) return
-    let content = this.e.msg
-    let name = await redis.get('CHATGPT:ADD_PROMPT_NAME')
-    if (!safePromptName(name)) {
+    const name = await redis.get('CHATGPT:ADD_PROMPT_NAME')
+    if (!validateLocalPromptName(name)) {
       await redis.del('CHATGPT:ADD_PROMPT_NAME')
       await this.reply('设定名称不合法，已取消本次添加。', true)
       this.finish('addPromptContext')
       return
     }
-    saveOnePrompt(name, content)
+    saveOnePrompt(name, this.e.msg)
     await redis.del('CHATGPT:ADD_PROMPT_NAME')
     await this.reply('设定添加成功', true)
     this.finish('addPromptContext')
   }
 
   async removeSharePrompt (e) {
-    let master = (await getMasterQQ())[0]
-    let name = e.msg.replace(/^#(chatgpt|ChatGPT)(删除|取消|撤销)共享设定/, '')
-    let response = await fetch(`https://prompt.ikechan8370.com/prompt?name=${name}&qq=${master || (getUin(e) + '')}`, {
+    const master = (await getMasterQQ())[0]
+    const name = e.msg.replace(/^#(chatgpt|ChatGPT)(删除|取消|撤销)共享设定/, '')
+    const response = await fetch(buildCloudPromptUrl(name, master || String(getUin(e))), {
       method: 'DELETE',
-      headers: {
-        'FROM-CHATGPT': 'ikechan8370'
-      }
+      headers: { 'FROM-CHATGPT': 'ikechan8370' }
     })
     if (response.status === 200) {
-      let json = await response.json()
-      if (json.code === 200 && json.data) {
-        await e.reply('已从云端删除该设定')
-      } else {
-        await e.reply('操作失败：' + json.msg)
-      }
+      const json = await response.json()
+      await e.reply(json.code === 200 && json.data ? '已从云端删除该设定' : '操作失败：' + json.msg)
     } else {
       await e.reply('操作失败：' + await response.text())
     }
@@ -207,33 +153,25 @@ export class help extends plugin {
   async uploadPrompt (e) {
     if (await redis.get('CHATGPT:UPLOAD_PROMPT')) {
       await redis.del('CHATGPT:UPLOAD_PROMPT')
-      // await this.reply('本机器人存在其他人正在上传设定，请稍后')
-      // return
     }
     const use = 'api'
     let currentUse = e.msg.replace(/^#(chatgpt|ChatGPT)(上传|分享|共享)设定/, '')
-    if (!currentUse) {
-      currentUse = await redis.get(`CHATGPT:PROMPT_USE_${use}`)
-    }
+    if (!currentUse) currentUse = await redis.get(`CHATGPT:PROMPT_USE_${use}`)
     await this.reply(`即将向云端上传设定${currentUse}，确定请回复确定，取消请回复取消，或者回复其他本地存在设定的名字`, true)
-    let extraData = {
-      currentUse,
-      use
-    }
-    await redis.set('CHATGPT:UPLOAD_PROMPT', JSON.stringify(extraData), 300)
+    await redis.set('CHATGPT:UPLOAD_PROMPT', JSON.stringify({ currentUse, use }), 300)
     this.setContext('uploadPromptConfirm')
   }
 
   async uploadPromptConfirm () {
     if (!this.e.msg) return
-    let name = this.e.msg.trim()
+    const name = this.e.msg.trim()
     if (name === '取消') {
       await redis.del('CHATGPT:UPLOAD_PROMPT')
       await this.reply('已取消上传', true)
       this.finish('uploadPromptConfirm')
       return
     }
-    let extraData = JSON.parse(await redis.get('CHATGPT:UPLOAD_PROMPT'))
+    const extraData = JSON.parse(await redis.get('CHATGPT:UPLOAD_PROMPT'))
     if (name !== '确定') {
       extraData.currentUse = name
       await redis.set('CHATGPT:UPLOAD_PROMPT', JSON.stringify(extraData), 300)
@@ -244,7 +182,6 @@ export class help extends plugin {
       this.finish('uploadPromptConfirm')
       return
     }
-    // await redis.set('CHATGPT:UPLOAD_PROMPT', JSON.stringify(extraData), 300)
     await this.reply('请输入对该设定的描述或备注，便于其他人快速了解该设定', true)
     this.finish('uploadPromptConfirm')
     this.setContext('uploadPromptDescription')
@@ -252,14 +189,13 @@ export class help extends plugin {
 
   async uploadPromptDescription () {
     if (!this.e.msg) return
-    let description = this.e.msg.trim()
+    const description = this.e.msg.trim()
     if (description === '取消') {
-      // await redis.del('CHATGPT:UPLOAD_PROMPT')
       await this.reply('已取消上传', true)
       this.finish('uploadPromptDescription')
       return
     }
-    let extraData = JSON.parse(await redis.get('CHATGPT:UPLOAD_PROMPT'))
+    const extraData = JSON.parse(await redis.get('CHATGPT:UPLOAD_PROMPT'))
     extraData.description = description
     await redis.set('CHATGPT:UPLOAD_PROMPT', JSON.stringify(extraData), 300)
     await this.reply('该设定是否是R18设定？请回复是或否', true)
@@ -268,44 +204,30 @@ export class help extends plugin {
   }
 
   async uploadPromptR18 () {
-    let master = (await getMasterQQ())[0]
-    if (Config.debug) {
-      logger.mark('主人qq号：' + master)
-    }
+    const master = (await getMasterQQ())[0]
+    if (Config.debug) logger.mark('主人qq号：' + master)
     if (this.e.msg.trim() === '取消') {
       await redis.del('CHATGPT:UPLOAD_PROMPT')
       await this.reply('已取消上传', true)
       this.finish('uploadPromptR18')
       return
     }
-    if (!this.e.msg || (this.e.msg !== '是' && this.e.msg !== '否')) {
-      return
-    }
-    let r18 = this.e.msg.trim() === '是'
+    if (!this.e.msg || (this.e.msg !== '是' && this.e.msg !== '否')) return
+    const r18 = this.e.msg.trim() === '是'
     await this.reply('资料录入完成，正在上传中……', true)
-    let extraData = JSON.parse(await redis.get('CHATGPT:UPLOAD_PROMPT'))
-    const { currentUse, description } = extraData
+    const { currentUse, description } = JSON.parse(await redis.get('CHATGPT:UPLOAD_PROMPT'))
     const { content } = getPromptByName(currentUse)
-    let examples = []
-    for (let i = 1; i < 4; i++) {
-      if (Config[`chatExampleUser${i}`]) {
-        examples.push({
-          user: Config[`chatExampleUser${i}`],
-          bot: Config[`chatExampleBot${i}`]
-        })
-      }
-    }
-    let toUploadBody = {
+    const toUploadBody = {
       title: currentUse,
       prompt: content,
-      qq: master || (getUin(this.e) + ''), // 上传者设定为主人qq或机器人qq
+      qq: master || String(getUin(this.e)),
       use: 'ChatGPT',
       r18,
       description,
-      examples
+      examples: buildPromptExamples(Config)
     }
     logger.info(toUploadBody)
-    let response = await fetch('https://prompt.ikechan8370.com/prompt', {
+    const response = await fetch('https://prompt.ikechan8370.com/prompt', {
       method: 'POST',
       body: JSON.stringify(toUploadBody),
       headers: {
@@ -315,12 +237,13 @@ export class help extends plugin {
     })
     await redis.del('CHATGPT:UPLOAD_PROMPT')
     if (response.status === 200) {
-      response = await response.json()
-      if (response.data === true) {
-        await this.reply(`设定${currentUse}已上传，其他人可以通过#chatgpt导入设定${currentUse} 来快速导入该设定。感谢您的分享。`, true)
-      } else {
-        await this.reply(`设定上传失败，原因：${response.msg}`)
-      }
+      const result = await response.json()
+      await this.reply(
+        result.data === true
+          ? `设定${currentUse}已上传，其他人可以通过#chatgpt导入设定${currentUse} 来快速导入该设定。感谢您的分享。`
+          : `设定上传失败，原因：${result.msg}`,
+        result.data === true
+      )
     } else {
       await this.reply(`设定上传失败: ${await response.text()}`)
     }
@@ -328,70 +251,45 @@ export class help extends plugin {
   }
 
   async detailCloudPrompt (e) {
-    let name = e.msg.replace(/^#(chatgpt|ChatGPT)(在线)?预览设定详情/, '')
-    let response = await fetch('https://prompt.ikechan8370.com/prompt?name=' + name, {
+    const name = e.msg.replace(/^#(chatgpt|ChatGPT)(在线)?预览设定详情/, '')
+    const response = await fetch(buildCloudPromptUrl(name), {
       method: 'GET',
-      headers: {
-        'FROM-CHATGPT': 'ikechan8370'
-      }
+      headers: { 'FROM-CHATGPT': 'ikechan8370' }
     })
     if (response.status === 200) {
-      let r = await response.json()
-      if (r.code === 200) {
-        const { prompt, title, description, r18, qq, use } = r.data
-        await e.reply(`设定名称：【${title}】\n贡献者：${qq}\n作者备注：${description}\n是否r18：${r18 ? '是' : '否'}\n建议使用场景：${use}\n设定内容预览：${limitString(prompt, 500)}`)
-      } else {
-        await e.reply('获取设定详情失败：' + r.msg)
-      }
+      const r = await response.json()
+      await e.reply(r.code === 200 ? formatCloudPromptDetail(r.data) : '获取设定详情失败：' + r.msg)
     } else {
       await this.reply('获取设定详情失败：' + await response.text())
     }
   }
 
   async browsePrompt (e) {
-    let search = e.msg.replace(/^#(chatgpt|ChatGPT)(在线)?(浏览|查找)设定/, '')
-    let split = search.split('页码')
-    let page = 1
-    if (split.length > 1) {
-      search = split[0]
-      page = parseInt(split[1])
-    }
-    let response = await fetch('https://prompt.ikechan8370.com/prompt/list?search=' + search + `&page=${page - 1}`, {
+    const { url } = parseBrowsePromptQuery(e.msg)
+    const response = await fetch(url, {
       method: 'GET',
-      headers: {
-        'FROM-CHATGPT': 'ikechan8370'
-      }
+      headers: { 'FROM-CHATGPT': 'ikechan8370' }
     })
     if (response.status === 200) {
       const { totalElements, content, pageable } = (await response.json()).data
-      let output = '| 【设定名称】 |  上传者QQ  |  上传时间  ｜  是否R18  ｜  使用场景  ｜\n'
-      output += '----------------------------------------------------------------------------------------\n'
-      content.forEach(c => {
-        output += `|  【${c.title}】  |  ${maskQQ(c.qq)}  | ${c.createTime} | ${c.r18} | ${c.use}｜\n`
-      })
-      output += '**************************************************************************\n'
-      output += `                       当前为第${pageable.pageNumber + 1}页，共${totalElements}个设定\n`
-      output += `                       您可以使用#chatgpt浏览设定页码${pageable.pageNumber + 2}跳转到第${pageable.pageNumber + 2}页\n`
-      await this.reply(output)
+      await this.reply(formatCloudPromptList(content, pageable.pageNumber, totalElements))
     } else {
       await this.reply('查询失败：' + await response.text())
     }
   }
 
   async importPrompt (e) {
-    let promptName = e.msg.replace(/^#(chatgpt|ChatGPT)导入设定/, '')
+    const promptName = e.msg.replace(/^#(chatgpt|ChatGPT)导入设定/, '')
     if (!promptName) {
       await e.reply('设定名字呢？', true)
       return true
     }
-    let response = await fetch('https://prompt.ikechan8370.com/prompt?name=' + promptName, {
+    const response = await fetch(buildCloudPromptUrl(promptName), {
       method: 'GET',
-      headers: {
-        'FROM-CHATGPT': 'ikechan8370'
-      }
+      headers: { 'FROM-CHATGPT': 'ikechan8370' }
     })
     if (response.status === 200) {
-      let r = await response.json()
+      const r = await response.json()
       if (r.code === 200) {
         if (!r.data) {
           await e.reply('没有这个设定', true)
@@ -404,14 +302,13 @@ export class help extends plugin {
           return true
         }
         saveOnePrompt(title, prompt, examples)
-        e.reply(`导入成功。您现在可以使用 #chatgpt使用设定${title} 来体验这个设定了。`)
+        await e.reply(`导入成功。您现在可以使用 #chatgpt使用设定${title} 来体验这个设定了。`)
       } else {
         await e.reply('导入失败：' + r.msg)
       }
     } else {
       await this.reply('导入失败：' + await response.text())
     }
-    // await this.reply('敬请期待', true)
   }
 
   async helpPrompt () {
