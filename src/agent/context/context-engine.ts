@@ -29,6 +29,7 @@ import {
 
 export interface ContextEngineOptions {
   readonly estimator: TokenEstimator
+  readonly lazyHistoryImages?: boolean
 }
 
 interface EstimatedItem {
@@ -286,7 +287,11 @@ function modelImageUrls (message: AgentMessage, referenceAtMs: number): readonly
   return Object.freeze(imageUrls)
 }
 
-function ordinaryModelMessage (item: ContextItem, referenceAtMs: number): ModelMessage {
+function ordinaryModelMessage (
+  item: ContextItem,
+  referenceAtMs: number,
+  lazyHistoryImages = false
+): ModelMessage {
   const content = agentMessageText(item.message)
   if (item.source === 'system_instruction') {
     return Object.freeze({ role: 'system' as const, content })
@@ -294,6 +299,9 @@ function ordinaryModelMessage (item: ContextItem, referenceAtMs: number): ModelM
   if (item.source === 'session_history' && item.message.role === 'assistant') {
     return Object.freeze({ role: 'assistant' as const, content,
       ...(item.assistantState === undefined ? {} : { providerState: item.assistantState }) })
+  }
+  if (lazyHistoryImages && item.source === 'session_history') {
+    return Object.freeze({ role: 'user' as const, content })
   }
   const imageUrls = modelImageUrls(item.message, referenceAtMs)
   return imageUrls.length === 0
@@ -371,13 +379,15 @@ function ordinaryProjection (
   item: ContextItem,
   namespaceRef: string,
   semanticOrder: number,
-  referenceAtMs: number
+  referenceAtMs: number,
+  lazyHistoryImages = false
 ): StrictProjection {
   return ordinaryGroupProjection(
     Object.freeze([item]),
     namespaceRef,
     semanticOrder,
-    referenceAtMs
+    referenceAtMs,
+    lazyHistoryImages
   )
 }
 
@@ -385,7 +395,8 @@ function ordinaryGroupProjection (
   items: readonly ContextItem[],
   namespaceRef: string,
   semanticOrder: number,
-  referenceAtMs: number
+  referenceAtMs: number,
+  lazyHistoryImages = false
 ): StrictProjection {
   const first = items[0]
   if (first === undefined || items.some(item => item.source !== first.source) ||
@@ -428,7 +439,7 @@ function ordinaryGroupProjection (
       if (!refs.has(sourceRef.ref)) refs.set(sourceRef.ref, sourceRef)
     }
   }
-  const messages = Object.freeze(items.map(item => ordinaryModelMessage(item, referenceAtMs)))
+  const messages = Object.freeze(items.map(item => ordinaryModelMessage(item, referenceAtMs, lazyHistoryImages)))
   const safeItems = Object.freeze(items.map((item, index) => safeOrdinaryItem(
     item,
     first.source,
@@ -540,7 +551,8 @@ function protocolProjection (
 
 function strictProjections (
   items: readonly ContextItem[],
-  namespaceRef: string
+  namespaceRef: string,
+  lazyHistoryImages = false
 ): readonly StrictProjection[] {
   const protocolGroups = new Map<string, ContextItem[]>()
   const atomicGroups = new Map<string, ContextItem[]>()
@@ -588,7 +600,7 @@ function strictProjections (
     }
     projections.push({
       order: index,
-      value: ordinaryProjection(item, namespaceRef, index + 1, referenceAtMs)
+      value: ordinaryProjection(item, namespaceRef, index + 1, referenceAtMs, lazyHistoryImages)
     })
   }
   for (const [spanId, group] of protocolGroups) {
@@ -606,7 +618,8 @@ function strictProjections (
         Object.freeze(group),
         namespaceRef,
         order + 1,
-        referenceAtMs
+        referenceAtMs,
+        lazyHistoryImages
       )
     })
   }
@@ -616,13 +629,14 @@ function strictProjections (
 function strictPlannerGate (
   items: readonly ContextItem[],
   currentRequestId: string,
-  maxMessages: number
+  maxMessages: number,
+  lazyHistoryImages = false
 ): Readonly<{ items: readonly ContextItem[]; omittedIds: readonly string[] }> {
   let projections: readonly StrictProjection[]
   let result: ReturnType<typeof planModelTurn>
   try {
     const namespaceRef = legacyRef('namespace', currentRequestId)
-    projections = strictProjections(items, namespaceRef)
+    projections = strictProjections(items, namespaceRef, lazyHistoryImages)
     const capabilityHash = legacyHash('capability', 'context-engine-v1')
     result = planModelTurn(Object.freeze({
       schemaVersion: 1 as const,
@@ -688,9 +702,11 @@ function strictPlannerGate (
 
 export class ContextEngine {
   private readonly estimator: TokenEstimator
+  private readonly lazyHistoryImages: boolean
 
   constructor (options: ContextEngineOptions) {
     this.estimator = options.estimator
+    this.lazyHistoryImages = options.lazyHistoryImages === true
   }
 
   projectSourceSpans (
@@ -744,7 +760,8 @@ export class ContextEngine {
     assertNotAborted(signal)
     return Object.freeze(strictProjections(
       Object.freeze(unique),
-      namespaceRef
+      namespaceRef,
+      this.lazyHistoryImages
     ).map(projection => projection.span))
   }
 
@@ -846,7 +863,8 @@ export class ContextEngine {
     const strict = strictPlannerGate(
       legacyItems,
       input.currentRequest.id,
-      budget.maxItems
+      budget.maxItems,
+      this.lazyHistoryImages
     )
     const strictOmitted = strict.omittedIds.map(id => Object.freeze({
       id,

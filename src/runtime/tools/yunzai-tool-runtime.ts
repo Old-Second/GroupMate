@@ -76,6 +76,7 @@ import { materializeYunzaiMusicSegment } from '../presentation/yunzai-music-segm
 import { assertPreparedEvidence, type PreparedYunzaiMessageEvidenceV1 } from '../message-input.js'
 import type { GroupActivityService } from '../activities/GroupActivityService.js'
 import type { StickerService } from '../stickers/sticker-service.js'
+import type { ImageCaptionVisionModelPort } from '../../tools/ImageCaptionTool.js'
 
 type YunzaiValue = string | number
 type YunzaiRecord = Record<string, any>
@@ -86,6 +87,7 @@ export interface YunzaiToolRuntimeBridgeOptions {
   readonly groupActivities?: GroupActivityService
   readonly stickerService?: StickerService
   readonly cognitionService?: CognitionService
+  readonly visionModel?: ImageCaptionVisionModelPort
   readonly policyFetch?: PolicyFetch
   readonly getMasterIds: () => Promise<readonly YunzaiValue[]>
   readonly getBotId: (event: unknown) => YunzaiValue
@@ -1197,10 +1199,12 @@ export function createYunzaiToolRuntimeBridge (
         if (address === null) throw new TypeError('game image target is invalid')
         const delivery = await visibleToolServices.qq.sendImage(address, resource, signal)
         if (delivery.kind !== 'sent') throw new Error('game image delivery was not confirmed')
-      }
+      },
+      ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel })
     })
     const visible = createVisibleToolDefinitions(visibleToolServices)
-    const captionAvailable = pictureProcessor(policyFetch, configText(options.config, 'extraUrl')) !== undefined
+    const captionAvailable = pictureProcessor(policyFetch, configText(options.config, 'extraUrl')) !== undefined ||
+      (options.visionModel !== undefined && options.visionModel.model().trim() !== '')
     const management = createManagementToolDefinitions(managementCapabilities(event))
     const { definitions, registry } = createToolRuntimeRegistry(
       query.definitions,

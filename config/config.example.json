@@ -60,6 +60,7 @@
   "groupContextLength": 50,
   "groupMerge": false,
   "hostImageLinkRefresh": true,
+  "lazyHistoryImages": true,
   "hostImageLinkProbeBudgetMs": 500,
   "enableRobotAt": true,
   "maxNumUserMessagesInConversation": 20,

@@ -973,10 +973,12 @@ export function createYunzaiToolRuntimeBridge(options) {
                 const delivery = await visibleToolServices.qq.sendImage(address, resource, signal);
                 if (delivery.kind !== 'sent')
                     throw new Error('game image delivery was not confirmed');
-            }
+            },
+            ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel })
         });
         const visible = createVisibleToolDefinitions(visibleToolServices);
-        const captionAvailable = pictureProcessor(policyFetch, configText(options.config, 'extraUrl')) !== undefined;
+        const captionAvailable = pictureProcessor(policyFetch, configText(options.config, 'extraUrl')) !== undefined ||
+            (options.visionModel !== undefined && options.visionModel.model().trim() !== '');
         const management = createManagementToolDefinitions(managementCapabilities(event));
         const { definitions, registry } = createToolRuntimeRegistry(query.definitions, visible, management, createGroupActivityDefinitions(options.groupActivities, facts => ({
             members: async (signal) => facts.channel.kind === 'group'

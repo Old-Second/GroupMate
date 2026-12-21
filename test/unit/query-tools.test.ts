@@ -756,6 +756,37 @@ test('website preserves semantic links and public images while filtering unsafe 
   assert.doesNotMatch(res.content[0].text, /javascript:|data:image/)
 })
 
+test('imageCaption falls back to built-in visionModel with inline base64 data URL when extraUrl is unset', async () => {
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52])
+  const fixture = policyFetchFixture(() => ({
+    status: 200,
+    statusText: 'OK',
+    headers: { 'content-type': 'image/png' },
+    body: (async function * () { yield pngBytes })()
+  }))
+  let capturedDataUrls: readonly string[] = []
+  const created = createQueryToolRuntime({
+    ...runtimeOptions(fixture.policyFetch),
+    config: { ...runtimeOptions(fixture.policyFetch).config, extraUrl: '' },
+    visionModel: {
+      model: () => 'vision-test-model',
+      adapter: {
+        complete: async req => {
+          const user = req.messages.find(m => m.role === 'user')
+          capturedDataUrls = user && 'imageDataUrls' in user ? (user.imageDataUrls ?? []) : []
+          return { text: '一只橘猫趴在键盘上', finishReason: 'stop', toolCalls: [] }
+        }
+      }
+    }
+  })
+  const tool = created.definitions.find(t => t.name === 'imageCaption')!
+  const result = await tool.execute({ imageUrl: 'https://cdn.example/cat.png', userId: '', question: '图里有什么？' }, context)
+  assert.equal(result.status, 'success')
+  assert.equal(capturedDataUrls.length, 1)
+  assert.match(capturedDataUrls[0] ?? '', /^data:image\/png;base64,/)
+  assert.match(JSON.stringify(result), /一只橘猫趴在键盘上/)
+})
+
 function runtimeOptions (policyFetch: PolicyFetch): Parameters<typeof createQueryToolRuntime>[0] {
   return {
     policyFetch,

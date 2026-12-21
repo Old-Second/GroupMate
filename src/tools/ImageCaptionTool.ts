@@ -1,15 +1,26 @@
+import type { ModelAdapter, ModelRequest } from '../agent/model/model-adapter.js'
 import type { ToolDefinition } from '../agent/tools/tool-definition.js'
 import { PolicyFetch } from '../runtime/tools/policy-fetch.js'
 import { readResourceKeys } from '../agent/tools/resource-key.js'
+import { detectImageMagic } from '../runtime/stickers/sticker-ingestor.js'
 import {
   decodeText, fixedOriginPolicy, isToolResult, openImagePolicy, readOnlyDefinition,
   request, textResult, upstreamFailure
 } from './query-tool-support.js'
 
+export interface ImageCaptionVisionModelPort {
+  readonly adapter: Pick<ModelAdapter, 'complete'>
+  readonly model: () => string
+}
+
 export interface ImageCaptionToolOptions {
   readonly policyFetch: PolicyFetch
   readonly apiBaseUrl: string
+  readonly visionModel?: ImageCaptionVisionModelPort
 }
+
+const MAX_VISION_INLINE_BYTES = 6 * 1_024 * 1_024
+const SUPPORTED_VISION_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
 const inputSchema = {
   type: 'object',
@@ -37,11 +48,13 @@ export function createImageCaptionTool (options: ImageCaptionToolOptions): ToolD
     )
   } catch { /* An unavailable optional service must not break other tools. */ }
   return readOnlyDefinition({
-    name: 'imageCaption', description: '识别公开图片内容或回答有关图片的问题。',
-    inputSchema, network: 'open_http', timeoutMs: 20_000, retrySafe: false,
+    name: 'imageCaption', description: '识别公开图片内容或回答有关图片的问题（支持公开图片链接或用户头像）。',
+    inputSchema, network: 'open_http', timeoutMs: 25_000, retrySafe: false,
     resourceKeys: input => readResourceKeys('imageCaption', input),
     execute: async (input, context) => {
-      if (api === null) {
+      const visionModelName = options.visionModel?.model().trim() ?? ''
+      const useBuiltinVision = api === null && options.visionModel !== undefined && visionModelName !== ''
+      if (api === null && !useBuiltinVision) {
         return {
           status: 'failed', effect: 'none', errorCode: 'configuration_missing',
           userMessage: '图片识别服务尚未配置。', retryable: false
@@ -56,10 +69,53 @@ export function createImageCaptionTool (options: ImageCaptionToolOptions): ToolD
       })
       if (isToolResult(image)) return image
       if (image.status < 200 || image.status >= 300) return upstreamFailure('图片暂时无法读取。')
+
+      if (useBuiltinVision) {
+        if (image.body.byteLength === 0 || image.body.byteLength > MAX_VISION_INLINE_BYTES) {
+          return upstreamFailure('图片体积过大或为空，暂时无法识别。', false)
+        }
+        const detected = detectImageMagic(image.body)
+        const mime = detected?.mimeType ?? image.contentType
+        if (!SUPPORTED_VISION_MIME.has(mime)) {
+          return upstreamFailure('暂不支持该图片格式的视觉识别。', false)
+        }
+        const dataUrl = `data:${mime};base64,${Buffer.from(image.body).toString('base64')}`
+        const prompt = question !== ''
+          ? `请结合这张图片准确简洁地回答：${question}`
+          : '请简明准确地描述这张图片的主要画面与图中文字。'
+        const visionRequest: ModelRequest = Object.freeze({
+          model: visionModelName,
+          messages: Object.freeze([
+            Object.freeze({
+              role: 'system' as const,
+              content: '你是图片内容识别助手，只客观描述图片里看得到的内容并回答问题，不要编造未出现的细节。'
+            }),
+            Object.freeze({
+              role: 'user' as const,
+              content: prompt,
+              imageDataUrls: Object.freeze([dataUrl])
+            })
+          ]),
+          tools: Object.freeze([]),
+          toolMode: 'disabled',
+          streaming: false,
+          maxOutputTokens: 1_024,
+          reasoning: Object.freeze({ enabled: false }),
+          temperature: 0.2
+        })
+        try {
+          const turn = await options.visionModel!.adapter.complete(visionRequest, context.signal)
+          const text = typeof turn.text === 'string' ? turn.text.trim() : ''
+          return text === '' ? upstreamFailure('图片识别服务未返回结果。', false) : textResult(text.slice(0, 12_000))
+        } catch {
+          return upstreamFailure('图片识别服务暂时不可用。')
+        }
+      }
+
       const boundary = `groupmate-${context.callId.replace(/[^A-Za-z0-9]/g, '').slice(0, 40) || 'call'}`
       const endpoint = question === '' ? '/image-captioning' : `/visual-qa?q=${encodeURIComponent(question)}`
       const caption = await request(options.policyFetch, {
-        url: `${api.origin}${endpoint}`, policy: api.policy, timeoutMs: 20_000,
+        url: `${api!.origin}${endpoint}`, policy: api!.policy, timeoutMs: 20_000,
         signal: context.signal, method: 'POST',
         headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
         body: multipart(image.body, image.contentType || 'application/octet-stream', boundary)

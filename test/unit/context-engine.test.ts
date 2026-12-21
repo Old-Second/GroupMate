@@ -887,3 +887,44 @@ test('source projection creates deterministic immutable spans before planner sel
   assert.equal(first.every(span => span.namespaceRef === 'run:source-projection'), true)
   assert.equal(first.every(span => span.originGeneration === 0), true)
 })
+
+test('lazyHistoryImages omits imageUrls from session_history while keeping current_request images and stable labels', async () => {
+  const histUrl = 'https://cdn.example.test/history-photo.png'
+  const curUrl = 'https://cdn.example.test/current-photo.png'
+  const baseHist = item('old-pic', 'session_history', '旧图', undefined, '2026-07-12T00:00:00.000Z')
+  const history = Object.freeze({
+    ...baseHist,
+    message: Object.freeze({
+      ...baseHist.message,
+      parts: Object.freeze([
+        ...baseHist.message.parts,
+        Object.freeze({ type: 'resource_ref' as const, resourceType: 'image' as const, resourceId: histUrl })
+      ])
+    })
+  })
+  const baseCur = item('cur-pic', 'current_request', '新图', undefined, '2026-07-13T00:00:00.000Z')
+  const currentRequest = Object.freeze({
+    ...baseCur,
+    message: Object.freeze({
+      ...baseCur.message,
+      parts: Object.freeze([
+        ...baseCur.message.parts,
+        Object.freeze({ type: 'resource_ref' as const, resourceType: 'image' as const, resourceId: curUrl })
+      ])
+    })
+  })
+  const engine = new ContextEngine({ estimator, lazyHistoryImages: true })
+  const snapshot = await engine.prepare(input({ sessionHistory: [history], currentRequest }), budget(100))
+
+  const histMsg = snapshot.items.find(v => v.id === 'old-pic')?.modelMessage
+  const curMsg = snapshot.items.find(v => v.id === 'cur-pic')?.modelMessage
+  assert.deepEqual(histMsg, {
+    role: 'user',
+    content: `旧图\n[image: #${resourceReferenceLabel('message-old-pic', 1)}]`
+  })
+  assert.deepEqual(curMsg, {
+    role: 'user',
+    content: `新图\n[image: #${resourceReferenceLabel('message-cur-pic', 1)}]`,
+    imageUrls: [curUrl]
+  })
+})

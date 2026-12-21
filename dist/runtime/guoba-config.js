@@ -98,6 +98,7 @@ export const RESTART_REQUIRED_CONFIG_FIELDS = new Set([
     'personalMemoryRecallMaxTokens',
     'personalMemoryRecallTimeoutMs',
     'hostImageLinkRefresh',
+    'lazyHistoryImages',
     'hostImageLinkProbeBudgetMs'
 ]);
 const SAVED_MESSAGE = '保存成功~';
@@ -337,6 +338,12 @@ export function normalizeGuobaConfigValue(key, value) {
     if (key === 'hostImageLinkRefresh') {
         if (typeof value !== 'boolean') {
             throw new TypeError('历史图片链接续签配置无效。');
+        }
+        return value;
+    }
+    if (key === 'lazyHistoryImages') {
+        if (typeof value !== 'boolean') {
+            throw new TypeError('历史图片懒加载配置无效。');
         }
         return value;
     }

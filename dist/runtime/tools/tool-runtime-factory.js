@@ -102,7 +102,11 @@ export function createQueryToolRuntime(options) {
         }),
         createSearchVideoTool({ ...common, fallbackSearch: search }),
         createSearchMusicTool(common),
-        createImageCaptionTool({ ...common, apiBaseUrl: options.config.extraUrl })
+        createImageCaptionTool({
+            ...common,
+            apiBaseUrl: options.config.extraUrl,
+            ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel })
+        })
     ]);
     return createToolRuntimeRegistry(definitions);
 }

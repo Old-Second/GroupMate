@@ -229,7 +229,7 @@ function modelImageUrls(message, referenceAtMs) {
     }
     return Object.freeze(imageUrls);
 }
-function ordinaryModelMessage(item, referenceAtMs) {
+function ordinaryModelMessage(item, referenceAtMs, lazyHistoryImages = false) {
     const content = agentMessageText(item.message);
     if (item.source === 'system_instruction') {
         return Object.freeze({ role: 'system', content });
@@ -237,6 +237,9 @@ function ordinaryModelMessage(item, referenceAtMs) {
     if (item.source === 'session_history' && item.message.role === 'assistant') {
         return Object.freeze({ role: 'assistant', content,
             ...(item.assistantState === undefined ? {} : { providerState: item.assistantState }) });
+    }
+    if (lazyHistoryImages && item.source === 'session_history') {
+        return Object.freeze({ role: 'user', content });
     }
     const imageUrls = modelImageUrls(item.message, referenceAtMs);
     return imageUrls.length === 0
@@ -303,10 +306,10 @@ function provenanceKind(source) {
         return 'tool_ledger';
     return 'run';
 }
-function ordinaryProjection(item, namespaceRef, semanticOrder, referenceAtMs) {
-    return ordinaryGroupProjection(Object.freeze([item]), namespaceRef, semanticOrder, referenceAtMs);
+function ordinaryProjection(item, namespaceRef, semanticOrder, referenceAtMs, lazyHistoryImages = false) {
+    return ordinaryGroupProjection(Object.freeze([item]), namespaceRef, semanticOrder, referenceAtMs, lazyHistoryImages);
 }
-function ordinaryGroupProjection(items, namespaceRef, semanticOrder, referenceAtMs) {
+function ordinaryGroupProjection(items, namespaceRef, semanticOrder, referenceAtMs, lazyHistoryImages = false) {
     const first = items[0];
     if (first === undefined || items.some(item => item.source !== first.source) ||
         (first.source === 'current_request' && items.length !== 1) ||
@@ -347,7 +350,7 @@ function ordinaryGroupProjection(items, namespaceRef, semanticOrder, referenceAt
                 refs.set(sourceRef.ref, sourceRef);
         }
     }
-    const messages = Object.freeze(items.map(item => ordinaryModelMessage(item, referenceAtMs)));
+    const messages = Object.freeze(items.map(item => ordinaryModelMessage(item, referenceAtMs, lazyHistoryImages)));
     const safeItems = Object.freeze(items.map((item, index) => safeOrdinaryItem(item, first.source, trust, messages[index])));
     const span = createContextSpanV1(Object.freeze({
         spanId: contextItemSpanId(first),
@@ -447,7 +450,7 @@ function protocolProjection(items, namespaceRef, semanticOrder) {
     }));
     return Object.freeze({ span, items: canonicalItems });
 }
-function strictProjections(items, namespaceRef) {
+function strictProjections(items, namespaceRef, lazyHistoryImages = false) {
     const protocolGroups = new Map();
     const atomicGroups = new Map();
     const protocolLastIndex = new Map();
@@ -498,7 +501,7 @@ function strictProjections(items, namespaceRef) {
         }
         projections.push({
             order: index,
-            value: ordinaryProjection(item, namespaceRef, index + 1, referenceAtMs)
+            value: ordinaryProjection(item, namespaceRef, index + 1, referenceAtMs, lazyHistoryImages)
         });
     }
     for (const [spanId, group] of protocolGroups) {
@@ -512,17 +515,17 @@ function strictProjections(items, namespaceRef) {
         const order = items.findIndex(item => item.atomicGroupId === groupId);
         projections.push({
             order,
-            value: ordinaryGroupProjection(Object.freeze(group), namespaceRef, order + 1, referenceAtMs)
+            value: ordinaryGroupProjection(Object.freeze(group), namespaceRef, order + 1, referenceAtMs, lazyHistoryImages)
         });
     }
     return Object.freeze(projections.sort((left, right) => left.order - right.order).map(entry => entry.value));
 }
-function strictPlannerGate(items, currentRequestId, maxMessages) {
+function strictPlannerGate(items, currentRequestId, maxMessages, lazyHistoryImages = false) {
     let projections;
     let result;
     try {
         const namespaceRef = legacyRef('namespace', currentRequestId);
-        projections = strictProjections(items, namespaceRef);
+        projections = strictProjections(items, namespaceRef, lazyHistoryImages);
         const capabilityHash = legacyHash('capability', 'context-engine-v1');
         result = planModelTurn(Object.freeze({
             schemaVersion: 1,
@@ -589,8 +592,10 @@ function strictPlannerGate(items, currentRequestId, maxMessages) {
 }
 export class ContextEngine {
     estimator;
+    lazyHistoryImages;
     constructor(options) {
         this.estimator = options.estimator;
+        this.lazyHistoryImages = options.lazyHistoryImages === true;
     }
     projectSourceSpans(input, namespaceRef, signal) {
         assertNotAborted(signal);
@@ -638,7 +643,7 @@ export class ContextEngine {
             }
         }
         assertNotAborted(signal);
-        return Object.freeze(strictProjections(Object.freeze(unique), namespaceRef).map(projection => projection.span));
+        return Object.freeze(strictProjections(Object.freeze(unique), namespaceRef, this.lazyHistoryImages).map(projection => projection.span));
     }
     async prepare(input, budget, signal) {
         assertNotAborted(signal);
@@ -724,7 +729,7 @@ export class ContextEngine {
             .filter(value => !selectedIds.has(value.item.id))
             .sort((left, right) => left.semanticIndex - right.semanticIndex)
             .map(value => Object.freeze({ id: value.item.id, reason: 'budget' }));
-        const strict = strictPlannerGate(legacyItems, input.currentRequest.id, budget.maxItems);
+        const strict = strictPlannerGate(legacyItems, input.currentRequest.id, budget.maxItems, this.lazyHistoryImages);
         const strictOmitted = strict.omittedIds.map(id => Object.freeze({
             id,
             reason: 'budget'

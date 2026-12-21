@@ -984,7 +984,11 @@ export function createYunzaiAgentServiceBridge(options, dependencies) {
         config: options.config,
         redis: options.redis,
         outboundFactory,
-        logger: options.logger
+        logger: options.logger,
+        visionModel: Object.freeze({
+            adapter: dependencies.modelAdapter,
+            model: () => typeof options.config.model === 'string' ? options.config.model.trim() : ''
+        })
     });
     const runStore = dependencies.runStore ?? new RedisRunStore({ client: options.redis });
     const admission = dependencies.admission ?? new RunAdmission({
@@ -1042,6 +1046,7 @@ export function createYunzaiAgentServiceBridge(options, dependencies) {
         runStore,
         admission,
         contextEngine: new ContextEngine({
+            lazyHistoryImages: configBoolean(options.config, 'lazyHistoryImages', true),
             estimator: {
                 estimate: message => Math.max(1, Math.ceil(Buffer.byteLength(JSON.stringify(message), 'utf8') / 4)),
                 estimateModelMessage: message => Math.max(1, Math.ceil(Buffer.byteLength(JSON.stringify(message), 'utf8') / 4))

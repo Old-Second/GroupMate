@@ -157,6 +157,7 @@ const requiredGuobaFields = [
   'groupContextLength',
   'groupMerge',
   'hostImageLinkRefresh',
+  'lazyHistoryImages',
   'hostImageLinkProbeBudgetMs',
   'conversationPreserveTime',
   'personalMemoryMode',
@@ -298,7 +299,7 @@ const expectedGuobaGroups = [
       'apiStream', 'apiMaxToken', 'apiContextWindowTokens', 'apiThinkingMode', 'apiReasoningEffort',
       'forwardReasoning', 'forwardToolDetails', 'openAiForceUseReverse', 'enableGroupContext',
       'groupContextLength', 'groupContextTip', 'groupMerge',
-      'hostImageLinkRefresh', 'hostImageLinkProbeBudgetMs',
+      'hostImageLinkRefresh', 'lazyHistoryImages', 'hostImageLinkProbeBudgetMs',
       'conversationPreserveTime'
     ]
   },

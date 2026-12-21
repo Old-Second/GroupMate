@@ -43,6 +43,7 @@ import { createUnitConvertTool } from '../../tools/UnitConvertTool.js'
 import { createGroupPollTool, createScheduledTaskTool } from '../../tools/GroupActivityTool.js'
 import { createSearchStickersTool, createSendStickerTool } from '../../tools/StickerTool.js'
 import { createSaveNoteTool } from '../../tools/NoteTool.js'
+import type { ImageCaptionVisionModelPort } from '../../tools/ImageCaptionTool.js'
 import type { ActivityRecipientLookup, GroupActivityService } from '../activities/GroupActivityService.js'
 import type { StickerService } from '../stickers/sticker-service.js'
 import type { CognitionService } from '../cognition/cognition-service.js'
@@ -75,6 +76,7 @@ export interface QueryToolRuntimeOptions {
     target: ToolTarget,
     signal: AbortSignal
   ) => Promise<void>
+  readonly visionModel?: ImageCaptionVisionModelPort
 }
 
 export interface QueryToolRuntime {
@@ -169,7 +171,11 @@ export function createQueryToolRuntime (options: QueryToolRuntimeOptions): Query
     }),
     createSearchVideoTool({ ...common, fallbackSearch: search }),
     createSearchMusicTool(common),
-    createImageCaptionTool({ ...common, apiBaseUrl: options.config.extraUrl })
+    createImageCaptionTool({
+      ...common,
+      apiBaseUrl: options.config.extraUrl,
+      ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel })
+    })
   ])
   return createToolRuntimeRegistry(definitions)
 }

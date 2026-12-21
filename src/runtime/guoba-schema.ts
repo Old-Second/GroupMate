@@ -143,6 +143,7 @@ export function buildGuobaSchemas ({
     field('groupContextTip', '群聊上下文提示词', '读取群聊记录时附加给模型的说明，用于强调身份区分和上下文使用方式。', 'InputTextArea'),
     field('groupMerge', '群会话合并', '开启后同一群成员共享模型会话；关闭后按群和用户隔离。', 'Switch'),
     field('hostImageLinkRefresh', '历史图片链接续签', '重放会话历史里的图片时，用宿主当前的签名参数换掉捕获时那一份。QQ 图片链接的签名约 57 分钟轮换一次，不续签会让整条请求被模型服务判为格式错误。关闭后历史图片按捕获时的链接原样重放，超过 10 分钟的会只保留文字。修改后需重启。', 'Switch'),
+    field('lazyHistoryImages', '历史图片懒加载（省流稳缓存）', '开启后仅当轮直接发送图片给模型，历史轮次图片只保留轻量文字标记，显著降低视觉 Token 消耗、避免旧图链接过期并稳住前缀缓存；需要时模型可按需调用 imageCaption 识图。修改后需重启。', 'Switch'),
     field('hostImageLinkProbeBudgetMs', '历史图片存活探测预算', '续签后仍可能遇到宿主已经删除的图片文件，这类链接会一直让请求失败。这里是每次请求用于确认历史图片是否还在的总时间预算，范围 0 到 3000 毫秒；默认 500，0 表示不探测。超出预算就按可用处理，不影响回复。修改后需重启。', 'InputNumber', { min: 0, max: 3_000, step: 50 }),
     field('conversationPreserveTime', '会话保留秒数', 'Redis 会话过期时间；大于 0 时按秒过期，0 表示不设置自动过期。', 'InputNumber', { min: 0 }),
 
@@ -351,7 +352,7 @@ export function buildGuobaSchemas ({
     field('serverHost', '本机服务外部主机', '旧管理和云渲染对外访问的 host[:port]，不要填写 http:// 前缀。'),
     field('serverPort', '旧管理与渲染服务端口', 'Fastify 旧管理和本地渲染服务监听端口；修改后需重启。', 'InputNumber', { min: 1, max: 65535 }),
     field('showQRCode', '图片显示访问二维码', '在渲染图片中加入缓存页面二维码；二维码可能让持有者访问对应的渲染内容。', 'Switch'),
-    field('enableToolbox', '开启旧管理面板', '启动 Fastify 旧管理面板，会增加端口、文件监听和内存占用；修改后需重启。', 'Switch'),
+    field('enableToolbox', '旧管理面板（已退役）', '旧 Fastify 管理面板已退役（此前启动会增加端口、文件监听和内存占用），请改用原生锅巴管理；配置仅保留兼容，不再启动旧服务。修改后需重启。', 'Switch', { disabled: true }),
     field('groupAdminPage', '允许群内获取旧面板地址', '开启后可在群聊中获取旧管理面板地址；关闭时仅允许私聊获取。', 'Switch'),
     field('live2d', '图片显示 Live2D（暂不可用）', '新安全图片链尚未接入可审计的独立 Live2D renderer；当前固定降级为无装饰图片，配置保留但不可编辑。', 'Switch', { disabled: true }),
     field('live2dModel', 'Live2D 模型路径（暂不可用）', '配置仅为后续独立 Live2D renderer 保留，当前不会加载；真实配置中的原值不会被删除。', 'Input', { disabled: true }),
