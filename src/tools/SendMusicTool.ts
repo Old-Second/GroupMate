@@ -2,7 +2,8 @@ import type { ToolDefinition } from '../agent/tools/tool-definition.js'
 import { currentChannelResourceKeys } from '../agent/tools/resource-key.js'
 import { invalidArguments } from './query-tool-support.js'
 import {
-  cancelledResult, dispatchVisible, executionFailure, sessionAddressForTarget, visibleDefinition,
+  cancelledResult, dispatchVisible, executionFailure, indeterminateResult,
+  sessionAddressForTarget, visibleDefinition, visibleResult,
   type VisibleToolServices
 } from './visible-tool-support.js'
 
@@ -13,7 +14,7 @@ const inputSchema = {
 
 export function createSendMusicTool (services: VisibleToolServices): ToolDefinition {
   return visibleDefinition({
-    name: 'sendMusic', description: '向当前会话分享已搜索到的网易云音乐。', inputSchema,
+    name: 'sendMusic', description: '向当前会话分享已搜索到的网易云音乐；音乐卡片不可用时自动降级发送直链。', inputSchema,
     resourceKeys: currentChannelResourceKeys,
     execute: async (input, context) => {
       const id = String(input.id ?? '').trim()
@@ -21,8 +22,20 @@ export function createSendMusicTool (services: VisibleToolServices): ToolDefinit
       try {
         const target = sessionAddressForTarget(context.facts.botId, context.target)
         if (target === null) return executionFailure('音乐发送失败。')
-        return await dispatchVisible(() => services.qq.sendMusic(target, { provider: '163', id }, context.signal),
-          '音乐已发送。', '音乐发送失败。')
+        let delivery
+        try {
+          delivery = await services.qq.sendMusic(target, { provider: '163', id }, context.signal)
+        } catch {
+          return indeterminateResult()
+        }
+        if (delivery.kind === 'sent') return visibleResult('音乐已发送。')
+        if (delivery.kind === 'outcome_unknown') return indeterminateResult()
+        if (context.signal.aborted) return executionFailure('音乐发送失败。')
+        return await dispatchVisible(
+          () => services.qq.sendText(target, `网易云音乐：https://music.163.com/#/song?id=${id}`, context.signal),
+          '音乐卡片不可用，已改为发送网易云音乐链接。',
+          '音乐发送失败。'
+        )
       } catch {
         return context.signal.aborted ? cancelledResult() : executionFailure('音乐发送失败。')
       }

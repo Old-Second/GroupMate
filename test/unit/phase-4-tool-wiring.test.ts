@@ -265,8 +265,8 @@ test('runtime discovery excludes missing optional capabilities and preserves inj
     const run = await bridge.prepareAgentRun({ event, prompt: '发一张图片' })
     const names = run.snapshot.modelTools.map(tool => tool.function.name)
     for (const name of ['draw', 'queryGenshin', 'queryStarRail']) assert.equal(names.includes(name), injected, name)
-    for (const name of ['weather', 'imageCaption', 'processPicture']) assert.equal(names.includes(name), false, name)
-    for (const name of ['sendPicture', 'sendAvatar', 'website']) assert.equal(names.includes(name), true, name)
+    for (const name of ['imageCaption', 'processPicture']) assert.equal(names.includes(name), false, name)
+    for (const name of ['weather', 'sendPicture', 'sendAvatar', 'website']) assert.equal(names.includes(name), true, name)
   }
 })
 

@@ -1,10 +1,19 @@
 import { readResourceKeys } from '../agent/tools/resource-key.js';
 import { clipText, httpUrl, urlIdentity } from './search-result-support.js';
 import { clampInteger, configurationFailure, fixedOriginPolicy, invalidArguments, isToolResult, parseJsonResponse, readOnlyDefinition, request, textResult } from './query-tool-support.js';
+const ALLOWED_TOPICS = new Set(['general', 'news', 'finance']);
+const ALLOWED_TIME_RANGES = new Set(['day', 'week', 'month', 'year']);
+const ALLOWED_DEPTHS = new Set(['basic', 'advanced']);
 const inputSchema = {
     type: 'object',
-    properties: { q: { type: 'string' }, num: { type: 'integer' } },
-    required: ['q', 'num'], additionalProperties: false
+    properties: {
+        q: { type: 'string' },
+        num: { type: 'integer' },
+        topic: { type: 'string', enum: ['', 'general', 'news', 'finance'] },
+        timeRange: { type: 'string', enum: ['', 'day', 'week', 'month', 'year'] },
+        searchDepth: { type: 'string', enum: ['', 'basic', 'advanced'] }
+    },
+    required: ['q', 'num', 'topic', 'timeRange', 'searchDepth'], additionalProperties: false
 };
 const OUTPUT_LIMIT_BYTES = 16 * 1024;
 function normalizedResults(data, limit) {
@@ -81,7 +90,7 @@ export function createSearchTool(options) {
     ]);
     return readOnlyDefinition({
         name: 'search',
-        description: '搜索互联网公开信息；需要最新资料或不了解问题时直接使用，无需先问是否联网。num为1～8，通常3～5条即可。结果过长会缩短摘要并保留完整来源链接，truncated表示已压缩；先利用已有结果，不因压缩重复同一搜索。',
+        description: '搜索互联网公开信息；需要最新资料或不了解问题时直接使用，无需先问是否联网。num为1～8（通常3～5条）；topic可选空串/general/news/finance，timeRange可选空串/day/week/month/year，searchDepth可选空串/basic/advanced（默认传空串即可）。结果过长会缩短摘要并保留完整来源链接，truncated表示已压缩；先利用已有结果，不因压缩重复同一搜索。',
         inputSchema,
         network: 'fixed_hosts',
         maxOutputBytes: OUTPUT_LIMIT_BYTES,
@@ -96,11 +105,25 @@ export function createSearchTool(options) {
             if (options.backend === 'tavily') {
                 if (options.tavilyApiKey === '')
                     return configurationFailure('搜索服务尚未配置。');
+                const rawTopic = typeof input.topic === 'string' ? input.topic.trim() : '';
+                const rawTimeRange = typeof input.timeRange === 'string' ? input.timeRange.trim() : '';
+                const rawDepth = typeof input.searchDepth === 'string' ? input.searchDepth.trim() : '';
+                const topic = ALLOWED_TOPICS.has(rawTopic) ? rawTopic : undefined;
+                const timeRange = ALLOWED_TIME_RANGES.has(rawTimeRange) ? rawTimeRange : undefined;
+                const searchDepth = ALLOWED_DEPTHS.has(rawDepth) ? rawDepth : 'basic';
+                const payload = {
+                    query: q,
+                    max_results: num,
+                    search_depth: searchDepth,
+                    include_answer: 'basic',
+                    ...(topic === undefined ? {} : { topic }),
+                    ...(timeRange === undefined ? {} : { time_range: timeRange })
+                };
                 response = await request(options.policyFetch, {
                     url: `${tavily.origin}/search`, policy: tavily.policy, timeoutMs: 10_000,
                     signal: context.signal, method: 'POST',
                     headers: { authorization: `Bearer ${options.tavilyApiKey}`, 'content-type': 'application/json' },
-                    body: JSON.stringify({ query: q, max_results: num, search_depth: 'basic', include_answer: 'basic' })
+                    body: JSON.stringify(payload)
                 });
             }
             else if (options.backend === 'bing') {

@@ -638,6 +638,124 @@ test('empty query strings are denied before any network request', async () => {
   assert.equal(fixture.calls.length, 0)
 })
 
+test('weather falls back to keyless Open-Meteo when amapKey is empty or Amap has no district match', async () => {
+  const fixture = policyFetchFixture(req => {
+    if (req.url.hostname === 'restapi.amap.com') return response({ districts: [] })
+    if (req.url.hostname === 'geocoding-api.open-meteo.com') {
+      return response({ results: [{ name: 'Tokyo', admin1: 'Tokyo', country: 'Japan', latitude: 35.68, longitude: 139.69 }] })
+    }
+    return response({
+      current: { temperature_2m: 14.5, relative_humidity_2m: 55, wind_speed_10m: 8.2 },
+      current_units: { temperature_2m: '°C' }
+    })
+  })
+  const keyless = runtime({ policyFetch: fixture.policyFetch, amapKey: '' }).definitions.find(t => t.name === 'weather')!
+  const res1 = await keyless.execute({ city: 'Tokyo' }, context)
+  assert.equal(res1.status, 'success')
+  assert.match(JSON.stringify(res1), /open-meteo/)
+  assert.equal(fixture.calls.every(c => c.url.hostname.endsWith('open-meteo.com')), true)
+
+  fixture.calls.length = 0
+  const overseas = runtime({ policyFetch: fixture.policyFetch, amapKey: 'amap-key' }).definitions.find(t => t.name === 'weather')!
+  const res2 = await overseas.execute({ city: 'Tokyo' }, context)
+  assert.equal(res2.status, 'success')
+  assert.deepEqual(fixture.calls.map(c => c.url.hostname), [
+    'restapi.amap.com', 'geocoding-api.open-meteo.com', 'api.open-meteo.com'
+  ])
+})
+
+test('searchVideo performs Bilibili buvid3 spi handshake on -412 and returns enriched fields', async () => {
+  let searchAttempts = 0
+  const fixture = policyFetchFixture(req => {
+    if (req.url.pathname === '/x/frontend/finger/spi') {
+      return response({ code: 0, data: { b_3: 'BUVID3_TEST_TOKEN_1234', b_4: 'BUVID4_TEST_TOKEN_5678' } })
+    }
+    searchAttempts += 1
+    if (searchAttempts === 1) {
+      return response({ code: -412, message: 'risk control' })
+    }
+    assert.match(req.headers.cookie ?? '', /buvid3=BUVID3_TEST_TOKEN_1234/)
+    return response({
+      code: 0,
+      data: {
+        result: [{
+          bvid: 'BV1xx411c7mD', title: '<em>B站实测</em>', author: 'UP',
+          play: 1234, like: 88, duration: '03:45', pic: '//i0.hdslb.com/bfs/cover.jpg', pubdate: 1
+        }]
+      }
+    })
+  })
+  const tool = runtime({ policyFetch: fixture.policyFetch }).definitions.find(t => t.name === 'searchVideo')!
+  const res = await tool.execute({ keyword: '实测', limit: 2 }, context)
+  assert.equal(res.status, 'success')
+  if (res.status !== 'success' || res.content[0]?.type !== 'text') assert.fail('expected video list')
+  const items = JSON.parse(res.content[0].text)
+  assert.equal(items[0].duration, '03:45')
+  assert.equal(items[0].like, 88)
+  assert.equal(items[0].cover, 'https://i0.hdslb.com/bfs/cover.jpg')
+})
+
+test('search forwards Tavily topic, timeRange and searchDepth and searchImage falls back from Tavily to Brave', async () => {
+  const fixture = policyFetchFixture(req => {
+    if (req.url.hostname === 'api.tavily.com') {
+      const body = JSON.parse(String(req.body))
+      if (body.include_images === true) {
+        return response({ images: [], results: [] })
+      }
+      return response({ answer: 'ok', results: [{ title: 'News', url: 'https://news.example/1', content: 'fresh' }] })
+    }
+    return response({
+      results: [{ title: 'Fallback Cat', properties: { url: 'https://cdn.example/brave-cat.jpg' } }]
+    })
+  })
+  const rt = runtime({
+    policyFetch: fixture.policyFetch,
+    searchSource: 'tavily',
+    imageSearchSource: 'tavily',
+    tavilyApiKey: 't-key',
+    braveSearchApiKey: 'b-key'
+  })
+  const search = rt.definitions.find(t => t.name === 'search')!
+  const sRes = await search.execute({ q: 'AI', num: 3, topic: 'news', timeRange: 'week', searchDepth: 'advanced' }, context)
+  assert.equal(sRes.status, 'success')
+  const sentBody = JSON.parse(String(fixture.calls[0]?.body))
+  assert.equal(sentBody.topic, 'news')
+  assert.equal(sentBody.time_range, 'week')
+  assert.equal(sentBody.search_depth, 'advanced')
+
+  const img = rt.definitions.find(t => t.name === 'searchImage')!
+  const iRes = await img.execute({ q: 'cat', limit: 1 }, context)
+  assert.equal(iRes.status, 'success')
+  assert.match(JSON.stringify(iRes), /brave-cat\.jpg/)
+
+  // Also test nested results[].images extraction in Tavily
+  const nestedFixture = policyFetchFixture(() => response({
+    results: [{ url: 'https://page.example/post', title: 'Post', images: ['https://cdn.example/nested.png'] }]
+  }))
+  const nestedImg = runtime({
+    policyFetch: nestedFixture.policyFetch, imageSearchSource: 'tavily', tavilyApiKey: 't-key'
+  }).definitions.find(t => t.name === 'searchImage')!
+  const nestedRes = await nestedImg.execute({ q: 'nested', limit: 1 }, context)
+  assert.equal(nestedRes.status, 'success')
+  assert.match(JSON.stringify(nestedRes), /nested\.png/)
+})
+
+test('website preserves semantic links and public images while filtering unsafe URIs and using browser UA', async () => {
+  const fixture = policyFetchFixture(() => response(
+    '<html><body><h1>标题</h1><p>查看<a href="/docs">文档</a>和<a href="javascript:alert(1)">脚本</a></p>' +
+    '<img src="/pic.png" alt="示例"><img src="data:image/png;base64,AAA"></body></html>',
+    { contentType: 'text/html' }
+  ))
+  const website = runtime({ policyFetch: fixture.policyFetch }).definitions.find(t => t.name === 'website')!
+  const res = await website.execute({ url: 'https://example.com/page' }, context)
+  assert.equal(res.status, 'success')
+  if (res.status !== 'success' || res.content[0]?.type !== 'text') assert.fail('expected website text')
+  assert.match(fixture.calls[0]?.headers['user-agent'] ?? '', /Mozilla\/5\.0/)
+  assert.match(res.content[0].text, /文档 \(https:\/\/example\.com\/docs\)/)
+  assert.match(res.content[0].text, /\[图: 示例\]\(https:\/\/example\.com\/pic\.png\)/)
+  assert.doesNotMatch(res.content[0].text, /javascript:|data:image/)
+})
+
 function runtimeOptions (policyFetch: PolicyFetch): Parameters<typeof createQueryToolRuntime>[0] {
   return {
     policyFetch,

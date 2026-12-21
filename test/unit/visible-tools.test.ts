@@ -339,28 +339,44 @@ test('sendMessage repeats master authorization at the capability boundary', asyn
   }])
 })
 
-test('visible tools mark only confirmed deliveries visible', async () => {
+test('visible tools mark only confirmed deliveries visible and sendMusic degrades only on definite card failure', async () => {
   const calls: Array<{ kind: string; target: SessionAddress; value: unknown }> = []
   const services = visibleOptions(calls)
-  const results: DeliveryResult<'music'>[] = [
-    sentDelivery('music'), definiteDelivery('music'), unknownDelivery('music')
+  const musicResults: DeliveryResult<'music'>[] = [
+    sentDelivery('music'), definiteDelivery('music'), definiteDelivery('music'), unknownDelivery('music')
+  ]
+  const textResults: DeliveryResult<'text'>[] = [
+    sentDelivery('text'), definiteDelivery('text')
   ]
   const definitions = createVisibleToolDefinitions({
     ...services,
     qq: {
       ...services.qq,
-      sendMusic: async () => results.shift() ?? unknownDelivery('music')
+      sendMusic: async (target, value) => {
+        calls.push({ kind: 'music', target, value })
+        return musicResults.shift() ?? unknownDelivery('music')
+      },
+      sendText: async (target, value) => {
+        calls.push({ kind: 'text', target, value })
+        return textResults.shift() ?? definiteDelivery('text')
+      }
     }
   })
   const confirmed = await byName(definitions, 'sendMusic').execute({ id: '1' }, context)
+  const degraded = await byName(definitions, 'sendMusic').execute({ id: '12345' }, context)
   const rejected = await byName(definitions, 'sendMusic').execute({ id: '1' }, context)
   const unknown = await byName(definitions, 'sendMusic').execute({ id: '1' }, context)
   assert.equal(confirmed.status, 'success')
   if (confirmed.status === 'success') assert.equal(confirmed.effect, 'visible')
+  assert.equal(degraded.status, 'success')
+  if (degraded.status === 'success') assert.equal(degraded.effect, 'visible')
+  assert.equal(calls.filter(c => c.kind === 'text')[0]?.value, '网易云音乐：https://music.163.com/#/song?id=12345')
   assert.equal(rejected.status, 'failed')
   if (rejected.status === 'failed') assert.equal(rejected.errorCode, 'tool_execution_failed')
   assert.equal(unknown.status, 'indeterminate')
   if (unknown.status === 'indeterminate') assert.equal(unknown.errorCode, 'tool_outcome_unknown')
+  // Unknown music card outcome must NOT dispatch a duplicate text link fallback
+  assert.equal(calls.filter(c => c.kind === 'text').length, 2)
 })
 
 test('typed effect finalizes only successful visible results', () => {

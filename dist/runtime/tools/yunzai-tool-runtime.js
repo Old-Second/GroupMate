@@ -713,12 +713,13 @@ async function resolveBilibiliVideo(policyFetch, id, download, signal) {
         maxBytes: 256 * 1024,
         allowedContentTypes: ['application/json']
     };
+    const browserUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
     let parsed;
     try {
         const view = await policyFetch.request({
             url: `https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(id)}`,
             policy, timeoutMs: 5_000, signal,
-            headers: { referer: 'https://www.bilibili.com', 'user-agent': 'GroupMate/0.1' }
+            headers: { referer: 'https://www.bilibili.com', 'user-agent': browserUa }
         });
         parsed = JSON.parse(Buffer.from(view.body).toString('utf8'));
         if (view.status < 200 || view.status >= 300 || parsed.code !== 0 || parsed.data === null || typeof parsed.data !== 'object') {
@@ -732,14 +733,21 @@ async function resolveBilibiliVideo(policyFetch, id, download, signal) {
     const data = parsed.data;
     const title = String(data.title ?? '').replace(/<[^>]+>/g, '').slice(0, 300);
     const author = String(data.owner?.name ?? '').slice(0, 100);
+    const stat = data.stat !== null && typeof data.stat === 'object' ? data.stat : undefined;
+    const statParts = [];
+    if (typeof stat?.view === 'number' && Number.isFinite(stat.view))
+        statParts.push(`播放 ${stat.view}`);
+    if (typeof stat?.like === 'number' && Number.isFinite(stat.like))
+        statParts.push(`点赞 ${stat.like}`);
     const url = `https://www.bilibili.com/video/${encodeURIComponent(id)}`;
-    const shareText = `${title}\nUP主：${author}\n${url}\n${String(data.desc ?? '').slice(0, 1_000)}`.trim();
+    const metaLine = statParts.length > 0 ? `UP主：${author}（${statParts.join('｜')}）` : `UP主：${author}`;
+    const shareText = `${title}\n${metaLine}\n${url}\n${String(data.desc ?? '').slice(0, 1_000)}`.trim();
     if (!download)
         return Object.freeze({ id, shareText });
     const play = await policyFetch.request({
         url: `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(id)}&cid=${encodeURIComponent(String(data.cid ?? ''))}`,
         policy, timeoutMs: 10_000, signal,
-        headers: { referer: 'https://www.bilibili.com', 'user-agent': 'GroupMate/0.1' }
+        headers: { referer: 'https://www.bilibili.com', 'user-agent': browserUa }
     });
     const playData = JSON.parse(Buffer.from(play.body).toString('utf8'));
     const videoUrl = playData.data?.durl?.[0]?.url;
@@ -998,8 +1006,6 @@ export function createYunzaiToolRuntimeBridge(options) {
             if (definition.name === 'imageCaption') {
                 return captionAvailable;
             }
-            if (definition.name === 'weather')
-                return configText(options.config, 'amapKey') !== '';
             if (definition.name === 'queryGenshin' || definition.name === 'queryStarRail') {
                 return options.queryGame !== undefined || gameEntries.every(path => existsSync(new URL(path)));
             }

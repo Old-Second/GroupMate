@@ -103,7 +103,7 @@ const validInputs: Readonly<Record<string, Readonly<Record<string, unknown>>>> =
   jinyan: { userId: '70002', seconds: 60 }, kickOut: { userId: '70002' },
   setTitle: { userId: '70002', title: 'title' },
   handleMsg: { type: 'recall', messageId: 'message-123' },
-  search: { q: 'private search query', num: 3 },
+  search: { q: 'private search query', num: 3, topic: '', timeRange: '', searchDepth: '' },
   website: { url: 'https://first.example/private/path?secret=value' },
   weather: { city: 'private city' },
   github: { q: 'private repository', type: 'repositories', num: 3, path: '' },

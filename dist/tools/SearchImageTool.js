@@ -10,11 +10,31 @@ function normalize(data, backend, limit) {
     if (data === null || typeof data !== 'object')
         return { images: [], truncated: false };
     const record = data;
-    const candidates = backend === 'tavily'
+    const topCandidates = backend === 'tavily'
         ? (Array.isArray(record.images) ? record.images : [])
         : backend === 'brave'
             ? (Array.isArray(record.results) ? record.results : [])
             : (Array.isArray(record.data) ? record.data : Array.isArray(record.results) ? record.results : []);
+    const nestedCandidates = [];
+    if (backend === 'tavily' && Array.isArray(record.results)) {
+        for (const row of record.results.slice(0, 16)) {
+            if (row !== null && typeof row === 'object' && Array.isArray(row.images)) {
+                const rowObj = row;
+                for (const img of rowObj.images.slice(0, 8)) {
+                    if (typeof img === 'string') {
+                        nestedCandidates.push({ url: img, title: rowObj.title, purl: rowObj.url });
+                    }
+                    else if (img !== null && typeof img === 'object') {
+                        nestedCandidates.push({
+                            ...img,
+                            ...(img.purl === undefined ? { purl: rowObj.url } : {})
+                        });
+                    }
+                }
+            }
+        }
+    }
+    const candidates = nestedCandidates.length > 0 ? [...topCandidates, ...nestedCandidates] : topCandidates;
     const images = [], seen = new Set();
     let truncated = false;
     for (const item of candidates.slice(0, 64)) {
@@ -82,26 +102,57 @@ export function createSearchImageTool(options) {
             const limit = clampInteger(input.limit, 1, 6, 2);
             if (q === '')
                 return invalidArguments('图片搜索关键词不能为空。');
-            let response;
+            const fetchBrave = async () => await request(options.policyFetch, {
+                url: `${brave.origin}/res/v1/images/search?q=${encodeURIComponent(q)}&count=${limit}&safesearch=moderate`,
+                policy: brave.policy, timeoutMs: 8_000, signal: context.signal, diagnosticTag: 'image_search',
+                headers: { accept: 'application/json', 'x-subscription-token': options.braveApiKey }
+            });
             if (options.backend === 'tavily') {
-                if (options.tavilyApiKey === '')
+                if (options.tavilyApiKey === '' && options.braveApiKey === '') {
                     return configurationFailure('图片搜索服务尚未配置。');
-                response = await request(options.policyFetch, {
-                    url: `${tavily.origin}/search`, policy: tavily.policy, timeoutMs: 8_000, diagnosticTag: 'image_search',
-                    signal: context.signal, method: 'POST',
-                    headers: { authorization: `Bearer ${options.tavilyApiKey}`, 'content-type': 'application/json' },
-                    // Sending images needs candidate URLs, not the additional description work.
-                    body: JSON.stringify({ query: q, max_results: limit, include_images: true, include_image_descriptions: false })
-                });
+                }
+                let primaryFailure = null;
+                if (options.tavilyApiKey !== '') {
+                    const response = await request(options.policyFetch, {
+                        url: `${tavily.origin}/search`, policy: tavily.policy, timeoutMs: 8_000, diagnosticTag: 'image_search',
+                        signal: context.signal, method: 'POST',
+                        headers: { authorization: `Bearer ${options.tavilyApiKey}`, 'content-type': 'application/json' },
+                        // Sending images needs candidate URLs, not the additional description work.
+                        body: JSON.stringify({ query: q, max_results: limit, include_images: true, include_image_descriptions: false })
+                    });
+                    if (!isToolResult(response)) {
+                        const parsed = parseJsonResponse(response);
+                        if (!isToolResult(parsed)) {
+                            const { images, truncated } = normalize(parsed, 'tavily', limit);
+                            if (images.length > 0)
+                                return imageResult(images, truncated);
+                        }
+                        else {
+                            primaryFailure = parsed;
+                        }
+                    }
+                    else {
+                        primaryFailure = response;
+                    }
+                }
+                if (!context.signal.aborted && options.braveApiKey !== '') {
+                    const braveResponse = await fetchBrave();
+                    if (!isToolResult(braveResponse)) {
+                        const braveParsed = parseJsonResponse(braveResponse);
+                        if (!isToolResult(braveParsed)) {
+                            const { images, truncated } = normalize(braveParsed, 'brave', limit);
+                            if (images.length > 0)
+                                return imageResult(images, truncated);
+                        }
+                    }
+                }
+                return primaryFailure ?? upstreamFailure('图片搜索暂时没有结果。', false);
             }
-            else if (options.backend === 'brave') {
+            let response;
+            if (options.backend === 'brave') {
                 if (options.braveApiKey === '')
                     return configurationFailure('图片搜索服务尚未配置。');
-                response = await request(options.policyFetch, {
-                    url: `${brave.origin}/res/v1/images/search?q=${encodeURIComponent(q)}&count=${limit}&safesearch=moderate`,
-                    policy: brave.policy, timeoutMs: 8_000, signal: context.signal, diagnosticTag: 'image_search',
-                    headers: { accept: 'application/json', 'x-subscription-token': options.braveApiKey }
-                });
+                response = await fetchBrave();
             }
             else {
                 response = await request(options.policyFetch, {
