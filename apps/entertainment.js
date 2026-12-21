@@ -3,10 +3,10 @@ import { Config } from '../utils/config.js'
 import { generateHello } from '../utils/randomMessage.js'
 import { generateVitsAudio } from '../utils/tts.js'
 import fs from 'fs'
-import { emojiRegex, googleRequestUrl } from '../utils/emoj/index.js'
-import { getImageOcrText, getImg, makeForwardMsg, mkdirs, renderUrl } from '../utils/common.js'
+import { emojiRegex, googleRequestUrl } from '../dist/runtime/emoji-kitchen.js'
+import { getImageOcrText, getImg, makeForwardMsg, mkdirs, render, renderUrl } from '../utils/common.js'
 import uploadRecord from '../utils/uploadRecord.js'
-import { makeWordcloud } from '../utils/wordcloud/wordcloud.js'
+import { makeWordcloud } from '../dist/runtime/wordcloud.js'
 import { translate, translateLangSupports } from '../dist/runtime/translation-service.js'
 import AzureTTS from '../utils/tts/microsoft-azure.js'
 import VoiceVoxTTS from '../utils/tts/voicevox.js'
@@ -229,7 +229,7 @@ ${translateLangLabels}
       await redis.set(`CHATGPT:WORDCLOUD:${groupId}`, '1', { EX: 600 })
       try {
         // makeWordcloud 只返回图片，必须在这里投递，否则命令没有任何结果
-        let img = await makeWordcloud(e, e.group_id, duration)
+        let img = await makeWordcloud(e, e.group_id, duration, undefined, { render, debug: Config.debug, logger })
         await this.reply(img, true)
       } catch (err) {
         logger.error(err)
@@ -281,7 +281,7 @@ ${translateLangLabels}
       await redis.set(`CHATGPT:WORDCLOUD_NEW:${groupId}_${userId || 'all'}`, '1', { EX: 600 })
       try {
         // makeWordcloud 只返回图片，必须在这里投递，否则命令没有任何结果
-        let img = await makeWordcloud(e, e.group_id, duration, userId)
+        let img = await makeWordcloud(e, e.group_id, duration, userId, { render, debug: Config.debug, logger })
         await this.reply(img, true)
       } catch (err) {
         logger.error(err)
@@ -316,13 +316,13 @@ ${translateLangLabels}
     if (emojDataJson[right]) {
       let find = emojDataJson[right].find(item => item.leftEmoji === left)
       if (find) {
-        url = googleRequestUrl(find)
+        url = googleRequestUrl(find, Config.emojiBaseURL)
       }
     }
     if (!url && emojDataJson[left]) {
       let find = emojDataJson[left].find(item => item.leftEmoji === right)
       if (find) {
-        url = googleRequestUrl(find)
+        url = googleRequestUrl(find, Config.emojiBaseURL)
       }
     }
     if (!url) {

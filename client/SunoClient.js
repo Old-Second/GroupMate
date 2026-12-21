@@ -1,7 +1,7 @@
 import { recordSunoDiagnostic } from '../dist/runtime/SunoDiagnostics.js'
 import { newFetch } from '../utils/proxy.js'
 import common from '../../../lib/common/common.js'
-import { decrypt } from '../utils/jwt.js'
+import { decrypt } from '../dist/runtime/jwt-payload.js'
 import { FormData } from 'node-fetch'
 
 export class SunoClient {

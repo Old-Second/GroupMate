@@ -3,33 +3,38 @@ import { Config, supportedConfigKeys } from '../utils/config.js'
 import {
   formatDuration,
   getAzureRoleList,
-  getPublicIP,
   getUserReplySetting,
   getVitsRoleList,
   getVoicevoxRoleList,
   makeForwardMsg,
-  parseDuration,
-  renderUrl,
-  randomString
+  parseDuration
 } from '../utils/common.js'
 import { convertSpeaker, speakers as vitsRoleList } from '../utils/tts.js'
-import md5 from 'md5'
-import path from 'path'
 import fs from 'fs'
 import loader from '../../../lib/plugins/loader.js'
-import VoiceVoxTTS, { supportConfigurations as voxRoleList } from '../utils/tts/voicevox.js'
+import { supportConfigurations as voxRoleList } from '../utils/tts/voicevox.js'
 import { supportConfigurations as azureRoleList } from '../utils/tts/microsoft-azure.js'
 import fetch from 'node-fetch'
 import { resolvePluginPath } from '../dist/runtime/plugin-context.js'
 import { buildCommandHelp, commandHelpRule } from '../dist/runtime/command-help.js'
-import { selectImportableConfig } from '../dist/runtime/config-persistence.js'
-import { migrateLegacyCrossChannelPolicies } from '../dist/runtime/tools/cross-channel-policy.js'
 import { createPendingIndicatorConfigPort } from '../dist/runtime/presentation/pending-indicator-config.js'
 import {
-  providerModeMigrationEvent,
-  resolveProviderMode,
-  resolveProviderModeForRuntime
-} from '../dist/runtime/provider-mode-policy.js'
+  RETIRED_TOOLBOX_MESSAGES,
+  applyDefaultReplySetting,
+  applyImportedConfigData,
+  applyToggleSwitch,
+  applyTtsSwitch,
+  formatCurrentConfigSummary,
+  formatUserReplySetting,
+  formatVersionInfo,
+  handleListShutUpCommand,
+  handleOpenMouthCommand,
+  handleShutUpCommand,
+  readGuardedRuntimeMode,
+  resolveTtsRoleListQuery,
+  validateApiKeyInput,
+  validateOpenAiBaseUrlInput
+} from '../dist/runtime/yunzai-management-controller.js'
 
 const pendingIndicatorConfig = createPendingIndicatorConfigPort(redis)
 
@@ -41,175 +46,47 @@ export class ChatgptManagement extends plugin {
       event: 'message',
       priority: 500,
       rule: [
-        {
-          reg: '^#chatgpt开启(问题)?(回复)?确认',
-          fnc: 'turnOnConfirm',
-          permission: 'master'
-        },
-        {
-          reg: '^#chatgpt关闭(问题)?(回复)?确认',
-          fnc: 'turnOffConfirm',
-          permission: 'master'
-        },
-        {
-          reg: '^#chatgpt(模式(帮助)?|切换API)$',
-          fnc: 'modeHelp'
-        },
-        {
-          reg: '^#chatgpt版本(信息)',
-          fnc: 'versionChatGPTPlugin'
-        },
-        {
-          reg: '^#chatgpt(本群)?(群\\d+)?(闭嘴|关机|休眠|下班)',
-          fnc: 'shutUp',
-          permission: 'master'
-        },
-        {
-          reg: '^#chatgpt(本群)?(群\\d+)?(张嘴|开口|说话|上班)$',
-          fnc: 'openMouth',
-          permission: 'master'
-        },
-        {
-          reg: '^#chatgpt查看?(闭嘴|关机|休眠|下班)列表$',
-          fnc: 'listShutUp',
-          permission: 'master'
-        },
-        {
-          reg: '^#chatgpt设置(API|key)(Key|key)$',
-          fnc: 'setAPIKey',
-          permission: 'master'
-        },
-        {
-          reg: '^#chatgpt设置(API|api)设定$',
-          fnc: 'setAPIPromptPrefix',
-          permission: 'master'
-        },
-        {
-          reg: '^#chatgpt查看(API|api)设定$',
-          fnc: 'queryAPIPromptPrefix',
-          permission: 'master'
-        },
-        {
-          reg: '^#chatgpt(打开|关闭|设置)?全局((文本模式|图片模式|语音模式|((azure|vits|vox)?语音角色|角色语音|角色).*)|回复帮助)$',
-          fnc: 'setDefaultReplySetting',
-          permission: 'master'
-        },
-        {
-          /** 命令正则匹配 */
-          reg: '^#(chatgpt)?(关闭|打开)群聊上下文$',
-          /** 执行方法 */
-          fnc: 'enableGroupContext',
-          permission: 'master'
-        },
-        {
-          reg: '^#chatgpt(允许|禁止|打开|关闭|同意)私聊$',
-          fnc: 'enablePrivateChat',
-          permission: 'master'
-        },
-        {
-          reg: '^#(chatgpt)?(设置|修改)管理密码',
-          fnc: 'setAdminPassword',
-          permission: 'master'
-        },
-        {
-          reg: '^#(chatgpt)?(设置|修改)用户密码',
-          fnc: 'setUserPassword'
-        },
-        {
-          reg: '^#(chatgpt)?工具箱',
-          fnc: 'toolsPage',
-          permission: 'master'
-        },
-        {
-          reg: '^#chatgpt系统(设置|配置|管理)',
-          fnc: 'adminPage',
-          permission: 'master'
-        },
-        {
-          reg: '^#chatgpt用户(设置|配置|管理)',
-          fnc: 'userPage'
-        },
-        {
-          reg: commandHelpRule,
-          fnc: 'commandHelp'
-        },
-        {
-          reg: '^#(chatgpt)?语音切换.*',
-          fnc: 'ttsSwitch',
-          permission: 'master'
-        },
-        {
-          reg: '^#(chatgpt)?(vits|azure|vox)?语音(角色列表|服务)$',
-          fnc: 'getTTSRoleList'
-        },
-        {
-          reg: '^#(chatgpt)?查看回复设置$',
-          fnc: 'viewUserSetting'
-        },
-        {
-          reg: '^#chatgpt导出配置',
-          fnc: 'exportConfig',
-          permission: 'master'
-        },
-        {
-          reg: '^#chatgpt导入配置',
-          fnc: 'importConfig',
-          permission: 'master'
-        },
-        {
-          reg: '^#chatgpt模型列表$',
-          fnc: 'viewAPIModel'
-        },
-        {
-          reg: '^#chatgpt设置(API|api)模型$',
-          fnc: 'setAPIModel',
-          permission: 'master'
-        },
-        {
-          reg: '^#chatgpt设置(API|api)反代$',
-          fnc: 'setOpenAiBaseUrl',
-          permission: 'master'
-        },
-        {
-          reg: '^#chatgpt查看当前配置$',
-          fnc: 'queryConfig',
-          permission: 'master'
-        },
-        {
-          reg: '^#chatgpt(开启|关闭)(api|API)流$',
-          fnc: 'switchStream',
-          permission: 'master'
-        },
-        {
-          reg: '^#chatgpt(开启|关闭)(工具箱|后台服务)$',
-          fnc: 'switchToolbox',
-          permission: 'master'
-        },
-        {
-
-          reg: '^#chatgpt(开启|关闭)(伪人|bym)$',
-          fnc: 'switchBYM',
-          permission: 'master'
-        },
+        { reg: '^#chatgpt开启(问题)?(回复)?确认', fnc: 'turnOnConfirm', permission: 'master' },
+        { reg: '^#chatgpt关闭(问题)?(回复)?确认', fnc: 'turnOffConfirm', permission: 'master' },
+        { reg: '^#chatgpt(模式(帮助)?|切换API)$', fnc: 'modeHelp' },
+        { reg: '^#chatgpt版本(信息)', fnc: 'versionChatGPTPlugin' },
+        { reg: '^#chatgpt(本群)?(群\\d+)?(闭嘴|关机|休眠|下班)', fnc: 'shutUp', permission: 'master' },
+        { reg: '^#chatgpt(本群)?(群\\d+)?(张嘴|开口|说话|上班)$', fnc: 'openMouth', permission: 'master' },
+        { reg: '^#chatgpt查看?(闭嘴|关机|休眠|下班)列表$', fnc: 'listShutUp', permission: 'master' },
+        { reg: '^#chatgpt设置(API|key)(Key|key)$', fnc: 'setAPIKey', permission: 'master' },
+        { reg: '^#chatgpt设置(API|api)设定$', fnc: 'setAPIPromptPrefix', permission: 'master' },
+        { reg: '^#chatgpt查看(API|api)设定$', fnc: 'queryAPIPromptPrefix', permission: 'master' },
+        { reg: '^#chatgpt(打开|关闭|设置)?全局((文本模式|图片模式|语音模式|((azure|vits|vox)?语音角色|角色语音|角色).*)|回复帮助)$', fnc: 'setDefaultReplySetting', permission: 'master' },
+        { reg: '^#(chatgpt)?(关闭|打开)群聊上下文$', fnc: 'enableGroupContext', permission: 'master' },
+        { reg: '^#chatgpt(允许|禁止|打开|关闭|同意)私聊$', fnc: 'enablePrivateChat', permission: 'master' },
+        { reg: '^#(chatgpt)?(设置|修改)管理密码', fnc: 'setAdminPassword', permission: 'master' },
+        { reg: '^#(chatgpt)?(设置|修改)用户密码', fnc: 'setUserPassword' },
+        { reg: '^#(chatgpt)?工具箱', fnc: 'toolsPage', permission: 'master' },
+        { reg: '^#chatgpt系统(设置|配置|管理)', fnc: 'adminPage', permission: 'master' },
+        { reg: '^#chatgpt用户(设置|配置|管理)', fnc: 'userPage' },
+        { reg: commandHelpRule, fnc: 'commandHelp' },
+        { reg: '^#(chatgpt)?语音切换.*', fnc: 'ttsSwitch', permission: 'master' },
+        { reg: '^#(chatgpt)?(vits|azure|vox)?语音(角色列表|服务)$', fnc: 'getTTSRoleList' },
+        { reg: '^#(chatgpt)?查看回复设置$', fnc: 'viewUserSetting' },
+        { reg: '^#chatgpt导出配置', fnc: 'exportConfig', permission: 'master' },
+        { reg: '^#chatgpt导入配置', fnc: 'importConfig', permission: 'master' },
+        { reg: '^#chatgpt模型列表$', fnc: 'viewAPIModel' },
+        { reg: '^#chatgpt设置(API|api)模型$', fnc: 'setAPIModel', permission: 'master' },
+        { reg: '^#chatgpt设置(API|api)反代$', fnc: 'setOpenAiBaseUrl', permission: 'master' },
+        { reg: '^#chatgpt查看当前配置$', fnc: 'queryConfig', permission: 'master' },
+        { reg: '^#chatgpt(开启|关闭)(api|API)流$', fnc: 'switchStream', permission: 'master' },
+        { reg: '^#chatgpt(开启|关闭)(工具箱|后台服务)$', fnc: 'switchToolbox', permission: 'master' },
+        { reg: '^#chatgpt(开启|关闭)(伪人|bym)$', fnc: 'switchBYM', permission: 'master' }
       ]
     })
     this.task = []
     this.reply = async (msg, quote, data) => {
-      if (!Config.enableMd) {
-        return e.reply(msg, quote, data)
-      }
-      let handler = e.runtime?.handler || {}
+      if (!Config.enableMd) return e.reply(msg, quote, data)
+      const handler = e.runtime?.handler || {}
       const btns = await handler.call('chatgpt.button.post', this.e)
       if (btns) {
-        const btnElement = {
-          type: 'button',
-          content: btns
-        }
-        if (Array.isArray(msg)) {
-          msg.push(btnElement)
-        } else {
-          msg = [msg, btnElement]
-        }
+        const btnElement = { type: 'button', content: btns }
+        msg = Array.isArray(msg) ? [...msg, btnElement] : [msg, btnElement]
       }
       return e.reply(msg, quote, data)
     }
@@ -217,92 +94,29 @@ export class ChatgptManagement extends plugin {
 
   async viewUserSetting (e) {
     const userSetting = await getUserReplySetting(this.e)
-    const replyMsg = `${this.e.sender.user_id}的回复设置:
-图片模式: ${userSetting.usePicture === true ? '开启' : '关闭'}
-语音模式: ${userSetting.useTTS === true ? '开启' : '关闭'}
-Vits语音角色: ${userSetting.ttsRole}
-Azure语音角色: ${userSetting.ttsRoleAzure}
-VoiceVox语音角色: ${userSetting.ttsRoleVoiceVox}
-${userSetting.useTTS === true ? '当前语音模式为' + Config.ttsMode : ''}`
-    await this.reply(replyMsg.replace(/\n\s*$/, ''), e.isGroup)
+    await this.reply(formatUserReplySetting(this.e.sender.user_id, userSetting, Config.ttsMode), e.isGroup)
     return true
   }
 
   async getTTSRoleList (e) {
-    const matchCommand = e.msg.match(/^#(chatgpt)?(vits|azure|vox)?语音(服务|角色列表)/)
-    if (matchCommand[3] === '服务') {
-      await this.reply(`当前支持vox、vits、azure语音服务，可使用'#(vox|azure|vits)语音角色列表'查看支持的语音角色。
-
-vits语音：主要有赛马娘，原神中文，原神日语，崩坏 3 的音色、结果有随机性，语调可能很奇怪。
-
-vox语音：Voicevox 是一款由日本 DeNA 开发的语音合成软件，它可以将文本转换为自然流畅的语音。Voicevox 支持多种语言和声音，可以用于制作各种语音内容，如动画、游戏、广告等。Voicevox 还提供了丰富的调整选项，可以调整声音的音调、速度、音量等参数，以满足不同需求。除了桌面版软件外，Voicevox 还提供了 Web 版本和 API 接口，方便开发者在各种平台上使用。
-
-azure语音：Azure 语音是微软 Azure 平台提供的一项语音服务，它可以帮助开发者将语音转换为文本、将文本转换为语音、实现自然语言理解和对话等功能。Azure 语音支持多种语言和声音，可以用于构建各种语音应用程序，如智能客服、语音助手、自动化电话系统等。Azure 语音还提供了丰富的 API 和 SDK，方便开发者在各种平台上集成使用。
-      `)
+    const userReplySetting = await getUserReplySetting(this.e)
+    const result = resolveTtsRoleListQuery(e.msg, userReplySetting, Config.ttsMode, {
+      getAzureRoleList,
+      getVitsRoleList: () => getVitsRoleList(this.e),
+      getVoicevoxRoleList
+    })
+    if (result.kind === 'forward') {
+      await this.reply(await makeForwardMsg(e, [...result.chunks], result.title))
       return true
     }
-    let userReplySetting = await getUserReplySetting(this.e)
-    if (!userReplySetting.useTTS && matchCommand[2] === undefined) {
-      await this.reply('当前不是语音模式,如果想查看不同语音模式下支持的角色列表,可使用"#(vox|azure|vits)语音角色列表"查看')
-      return false
-    }
-    let ttsMode = Config.ttsMode
-    let roleList = []
-    if (matchCommand[2] === 'vits') {
-      roleList = getVitsRoleList(this.e)
-    } else if (matchCommand[2] === 'vox') {
-      roleList = getVoicevoxRoleList()
-    } else if (matchCommand[2] === 'azure') {
-      roleList = getAzureRoleList()
-    } else if (matchCommand[2] === undefined) {
-      switch (ttsMode) {
-        case 'vits-uma-genshin-honkai':
-          roleList = getVitsRoleList(this.e)
-          break
-        case 'voicevox':
-          roleList = getVoicevoxRoleList()
-          break
-        case 'azure':
-          roleList = getAzureRoleList()
-          break
-        default:
-          break
-      }
-    } else {
-      await this.reply('设置错误,请使用"#chatgpt语音服务"查看支持的语音配置')
-      return false
-    }
-    if (roleList.length > 300) {
-      let chunks = roleList.match(/[^、]+(?:、[^、]+){0,30}/g)
-      roleList = await makeForwardMsg(e, chunks, `${Config.ttsMode}语音角色列表`)
-    }
-    await this.reply(roleList)
+    await this.reply(result.text)
+    return result.handled
   }
 
   async ttsSwitch (e) {
-    let userReplySetting = await getUserReplySetting(this.e)
-    if (!userReplySetting.useTTS) {
-      let replyMsg
-      if (userReplySetting.usePicture) {
-        replyMsg = `当前为${!userReplySetting.useTTS ? '图片模式' : ''}，请先切换到语音模式吧~`
-      } else {
-        replyMsg = `当前为${!userReplySetting.useTTS ? '文本模式' : ''}，请先切换到语音模式吧~`
-      }
-      await this.reply(replyMsg, e.isGroup)
-      return false
-    }
-    let regExp = /#语音切换(.*)/
-    let ttsMode = e.msg.match(regExp)[1]
-    if (['vits', 'azure', 'voicevox'].includes(ttsMode)) {
-      if (ttsMode === 'vits') {
-        Config.ttsMode = 'vits-uma-genshin-honkai'
-      } else {
-        Config.ttsMode = ttsMode
-      }
-      await this.reply(`语音回复已切换至${Config.ttsMode}模式${Config.ttsMode === 'azure' ? '，建议重新开始对话以获得更好的对话效果！' : ''}`)
-    } else {
-      await this.reply('暂不支持此模式，当前支持vits，azure，voicevox。')
-    }
+    const userReplySetting = await getUserReplySetting(this.e)
+    const result = applyTtsSwitch(e.msg, userReplySetting, Config)
+    await this.reply(result.text, result.quoteGroup ? e.isGroup : false)
     return false
   }
 
@@ -331,304 +145,79 @@ azure语音：Azure 语音是微软 Azure 平台提供的一项语音服务，�
   }
 
   async enableGroupContext (e) {
-    const reg = /(关闭|打开)/
-    const match = e.msg.match(reg)
+    const match = e.msg.match(/(关闭|打开)/)
     if (match) {
-      const action = match[1]
-      if (action === '关闭') {
-        Config.enableGroupContext = false // 关闭
-        await this.reply('已关闭群聊上下文功能', true)
-      } else {
-        Config.enableGroupContext = true // 打开
-        await this.reply('已打开群聊上下文功能', true)
-      }
+      const opening = match[1] === '打开'
+      Config.enableGroupContext = opening
+      await this.reply(opening ? '已打开群聊上下文功能' : '已关闭群聊上下文功能', true)
     }
     return false
   }
 
   async setDefaultReplySetting (e) {
-    const reg = /^#chatgpt(打开|关闭|设置)?全局((文本模式|图片模式|语音模式|((azure|vits|vox)?语音角色|角色语音|角色)(.*))|回复帮助)/
-    const matchCommand = e.msg.match(reg)
-    const settingType = matchCommand[2]
-    let replyMsg = ''
-    let ttsSupportKinds = []
-    if (Config.azureTTSKey) ttsSupportKinds.push(1)
-    if (Config.ttsSpace) ttsSupportKinds.push(2)
-    if (Config.voicevoxSpace) ttsSupportKinds.push(3)
-    switch (settingType) {
-      case '图片模式':
-        if (matchCommand[1] === '打开') {
-          Config.defaultUsePicture = true
-          Config.defaultUseTTS = false
-          replyMsg = 'ChatGPT将默认以图片回复'
-        } else if (matchCommand[1] === '关闭') {
-          Config.defaultUsePicture = false
-          if (Config.defaultUseTTS) {
-            replyMsg = 'ChatGPT将默认以语音回复'
-          } else {
-            replyMsg = 'ChatGPT将默认以文本回复'
-          }
-        } else if (matchCommand[1] === '设置') {
-          replyMsg = '请使用“#chatgpt打开全局图片模式”或“#chatgpt关闭全局图片模式”命令来设置回复模式'
-        } break
-      case '文本模式':
-        if (matchCommand[1] === '打开') {
-          Config.defaultUsePicture = false
-          Config.defaultUseTTS = false
-          replyMsg = 'ChatGPT将默认以文本回复'
-        } else if (matchCommand[1] === '关闭') {
-          if (Config.defaultUseTTS) {
-            replyMsg = 'ChatGPT将默认以语音回复'
-          } else if (Config.defaultUsePicture) {
-            replyMsg = 'ChatGPT将默认以图片回复'
-          } else {
-            Config.defaultUseTTS = true
-            replyMsg = 'ChatGPT将默认以语音回复'
-          }
-        } else if (matchCommand[1] === '设置') {
-          replyMsg = '请使用“#chatgpt打开全局文本模式”或“#chatgpt关闭全局文本模式”命令来设置回复模式'
-        } break
-      case '语音模式':
-        if (!ttsSupportKinds.length) {
-          replyMsg = '您没有配置任何语音服务，请前往锅巴面板进行配置'
-          break
-        }
-        if (matchCommand[1] === '打开') {
-          Config.defaultUseTTS = true
-          Config.defaultUsePicture = false
-          replyMsg = 'ChatGPT将默认以语音回复'
-        } else if (matchCommand[1] === '关闭') {
-          Config.defaultUseTTS = false
-          if (Config.defaultUsePicture) {
-            replyMsg = 'ChatGPT将默认以图片回复'
-          } else {
-            replyMsg = 'ChatGPT将默认以文本回复'
-          }
-        } else if (matchCommand[1] === '设置') {
-          replyMsg = '请使用“#chatgpt打开全局语音模式”或“#chatgpt关闭全局语音模式”命令来设置回复模式'
-        } break
-      case '回复帮助':
-        replyMsg = '可使用以下命令配置全局回复:\n#chatgpt(打开/关闭)全局(语音/图片/文本)模式\n#chatgpt设置全局(vox|azure|vits)语音角色+角色名称(留空则为随机)\n'
-        break
-      default:
-        if (!ttsSupportKinds) {
-          replyMsg = '您没有配置任何语音服务，请前往锅巴面板进行配置'
-          break
-        }
-        if (settingType.match(/(语音角色|角色语音|角色)/)) {
-          const voiceKind = matchCommand[5]
-          let speaker = matchCommand[6] || ''
-          if (voiceKind === undefined) {
-            await this.reply('请选择需要设置的语音类型。使用"#chatgpt语音服务"查看支持的语音类型')
-            return false
-          }
-          if (!speaker.length || speaker === '随机') {
-            replyMsg = `设置成功,ChatGpt将在${voiceKind}语音模式下随机挑选角色进行回复`
-            if (voiceKind === 'vits') Config.defaultTTSRole = '随机'
-            if (voiceKind === 'azure') Config.azureTTSSpeaker = '随机'
-            if (voiceKind === 'vox') Config.voicevoxTTSSpeaker = '随机'
-          } else {
-            if (ttsSupportKinds.includes(1) && voiceKind === 'azure') {
-              if (getAzureRoleList().includes(speaker)) {
-                Config.defaultUseTTS = azureRoleList.filter(s => s.name === speaker)[0].code
-                replyMsg = `ChatGPT默认语音角色已被设置为“${speaker}”`
-              } else {
-                await this.reply(`抱歉，没有"${speaker}"这个角色，目前azure模式下支持的角色有${azureRoleList.map(item => item.name).join('、')}`)
-                return false
-              }
-            } else if (ttsSupportKinds.includes(2) && voiceKind === 'vits') {
-              const ttsRole = convertSpeaker(speaker)
-              if (vitsRoleList.includes(ttsRole)) {
-                Config.defaultTTSRole = ttsRole
-                replyMsg = `ChatGPT默认语音角色已被设置为“${ttsRole}”`
-              } else {
-                replyMsg = `抱歉，我还不认识“${ttsRole}”这个语音角色,可使用'#vits角色列表'查看可配置的角色`
-              }
-            } else if (ttsSupportKinds.includes(3) && voiceKind === 'vox') {
-              if (getVoicevoxRoleList().includes(speaker)) {
-                let regex = /^(.*?)-(.*)$/
-                let match = regex.exec(speaker)
-                let style = null
-                if (match) {
-                  speaker = match[1]
-                  style = match[2]
-                }
-                let chosen = VoiceVoxTTS.supportConfigurations.filter(s => s.name === speaker)
-                if (chosen.length === 0) {
-                  await this.reply(`抱歉，没有"${speaker}"这个角色，目前voicevox模式下支持的角色有${VoiceVoxTTS.supportConfigurations.map(item => item.name).join('、')}`)
-                  break
-                }
-                if (style && !chosen[0].styles.find(item => item.name === style)) {
-                  await this.reply(`抱歉，"${speaker}"这个角色没有"${style}"这个风格，目前支持的风格有${chosen[0].styles.map(item => item.name).join('、')}`)
-                  break
-                }
-                Config.ttsRoleVoiceVox = chosen[0].name + (style ? `-${style}` : '')
-                replyMsg = `ChatGPT默认语音角色已被设置为“${speaker}”`
-              } else {
-                await this.reply(`抱歉，没有"${speaker}"这个角色，目前voicevox模式下支持的角色有${voxRoleList.map(item => item.name).join('、')}`)
-                return false
-              }
-            } else {
-              replyMsg = `${voiceKind}语音角色设置错误,请检查语音配置~`
-            }
-          }
-        } else {
-          replyMsg = "无法识别的设置类型\n请使用'#chatgpt全局回复帮助'查看正确命令"
-        }
-    }
-    await this.reply(replyMsg, true)
+    const result = applyDefaultReplySetting(e.msg, Config, {
+      azureRoleList,
+      vitsRoleList,
+      voxRoleList,
+      getAzureRoleList,
+      getVitsRoleList: () => getVitsRoleList(this.e),
+      getVoicevoxRoleList,
+      convertSpeaker
+    })
+    await this.reply(result.text, result.quote)
   }
 
-  async turnOnConfirm (e) {
+  async turnOnConfirm () {
     await pendingIndicatorConfig.setEnabled(true)
     await this.reply('已开启显示正在思考提示', true)
     return false
   }
 
-  async turnOffConfirm (e) {
+  async turnOffConfirm () {
     await pendingIndicatorConfig.setEnabled(false)
     await this.reply('已关闭显示正在思考提示', true)
     return false
   }
 
-  async versionChatGPTPlugin (e) {
-    await this.reply([
-      `GroupMate 版本：v${Config.version}`,
-      '运行架构：OpenAI-compatible Agent Runtime',
-      '配置与管理：请使用原生锅巴面板（#锅巴登录）或发送 #GroupMate帮助 查看命令'
-    ].join('\n'))
+  async versionChatGPTPlugin () {
+    await this.reply(formatVersionInfo(Config.version))
   }
 
   async modeHelp () {
-    resolveProviderModeForRuntime(await redis.get('CHATGPT:USE'), logger)
+    await readGuardedRuntimeMode(redis, logger)
     await this.reply('GroupMate 当前仅支持 OpenAI-compatible API。')
   }
 
   async shutUp (e) {
-    let duration = e.msg.replace(/^#chatgpt(本群)?(群\d+)?(闭嘴|关机|休眠|下班)/, '')
-    let scope
-    let time = 3600000
-    if (duration === '永久') {
-      time = 0
-    } else if (duration) {
-      time = parseDuration(duration)
-    }
-    const match = e.msg.match(/^#chatgpt群(\d+)?(闭嘴|关机|休眠|下班)(.*)/)
-    if (e.msg.indexOf('本群') > -1) {
-      if (e.isGroup) {
-        scope = e.group.group_id
-        if (await redis.get(`CHATGPT:SHUT_UP:${scope}`)) {
-          await redis.del(`CHATGPT:SHUT_UP:${scope}`)
-          await redis.set(`CHATGPT:SHUT_UP:${scope}`, '1', { EX: time })
-          await this.reply(`好的，已切换休眠状态：倒计时${formatDuration(time)}`)
-        } else {
-          await redis.set(`CHATGPT:SHUT_UP:${scope}`, '1', { EX: time })
-          await this.reply(`好的，已切换休眠状态：倒计时${formatDuration(time)}`)
-        }
-      } else {
-        await this.reply('主人，这里好像不是群哦')
-        return false
-      }
-    } else if (match) {
-      const groupId = parseInt(match[1], 10)
-      if (e.bot.getGroupList().get(groupId)) {
-        if (await redis.get(`CHATGPT:SHUT_UP:${groupId}`)) {
-          await redis.del(`CHATGPT:SHUT_UP:${groupId}`)
-          await redis.set(`CHATGPT:SHUT_UP:${groupId}`, '1', { EX: time })
-          await this.reply(`好的，即将在群${groupId}中休眠${formatDuration(time)}`)
-        } else {
-          await redis.set(`CHATGPT:SHUT_UP:${groupId}`, '1', { EX: time })
-          await this.reply(`好的，即将在群${groupId}中休眠${formatDuration(time)}`)
-        }
-      } else {
-        await this.reply('主人还没告诉我群号呢')
-        return false
-      }
-    } else {
-      if (await redis.get('CHATGPT:SHUT_UP:ALL')) {
-        await redis.del('CHATGPT:SHUT_UP:ALL')
-        await redis.set('CHATGPT:SHUT_UP:ALL', '1', { EX: time })
-        await this.reply(`好的，我会延长休眠时间${formatDuration(time)}`)
-      } else {
-        await redis.set('CHATGPT:SHUT_UP:ALL', '1', { EX: time })
-        await this.reply(`好的，我会延长休眠时间${formatDuration(time)}`)
-      }
-    }
+    const result = await handleShutUpCommand(e.msg, {
+      isGroup: Boolean(e.isGroup),
+      groupId: e.group?.group_id,
+      hasGroup: groupId => Boolean(e.bot?.getGroupList?.().get(groupId)),
+      redis,
+      parseDuration,
+      formatDuration
+    })
+    await this.reply(result.text)
+    if (!result.handled) return false
   }
 
   async openMouth (e) {
-    const match = e.msg.match(/^#chatgpt群(\d+)/)
-    if (e.msg.indexOf('本群') > -1) {
-      if (await redis.get('CHATGPT:SHUT_UP:ALL')) {
-        await this.reply('当前为休眠模式，没办法做出回应呢')
-        return false
-      }
-      if (e.isGroup) {
-        let scope = e.group.group_id
-        if (await redis.get(`CHATGPT:SHUT_UP:${scope}`)) {
-          await redis.del(`CHATGPT:SHUT_UP:${scope}`)
-          await this.reply('好的主人，我又可以和大家聊天啦')
-        } else {
-          await this.reply('主人，我已经启动过了哦')
-        }
-      } else {
-        await this.reply('主人，这里好像不是群哦')
-        return false
-      }
-    } else if (match) {
-      if (await redis.get('CHATGPT:SHUT_UP:ALL')) {
-        await this.reply('当前为休眠模式，没办法做出回应呢')
-        return false
-      }
-      const groupId = parseInt(match[1], 10)
-      if (e.bot.getGroupList().get(groupId)) {
-        if (await redis.get(`CHATGPT:SHUT_UP:${groupId}`)) {
-          await redis.del(`CHATGPT:SHUT_UP:${groupId}`)
-          await this.reply(`好的主人，我终于又可以在群${groupId}和大家聊天了`)
-        } else {
-          await this.reply(`主人，我在群${groupId}中已经是启动状态了哦`)
-        }
-      } else {
-        await this.reply('主人还没告诉我群号呢')
-        return false
-      }
-    } else {
-      let keys = await redis.keys('CHATGPT:SHUT_UP:*')
-      if (await redis.get('CHATGPT:SHUT_UP:ALL')) {
-        await redis.del('CHATGPT:SHUT_UP:ALL')
-        for (let i = 0; i < keys.length; i++) {
-          await redis.del(keys[i])
-        }
-        await this.reply('好的，我会开启所有群聊响应')
-      } else if (keys || keys.length > 0) {
-        for (let i = 0; i < keys.length; i++) {
-          await redis.del(keys[i])
-        }
-        await this.reply('已经开启过全群响应啦')
-      } else {
-        await this.reply('我没有在任何群休眠哦')
-      }
-    }
+    const result = await handleOpenMouthCommand(e.msg, {
+      isGroup: Boolean(e.isGroup),
+      groupId: e.group?.group_id,
+      hasGroup: groupId => Boolean(e.bot?.getGroupList?.().get(groupId)),
+      redis
+    })
+    await this.reply(result.text)
+    if (!result.handled) return false
   }
 
   async listShutUp () {
-    let keys = await redis.keys('CHATGPT:SHUT_UP:*')
-    if (!keys || keys.length === 0) {
-      await this.reply('已经开启过全群响应啦', true)
-    } else {
-      let list = []
-      for (let i = 0; i < keys.length; i++) {
-        let key = keys[i]
-        let groupId = key.replace('CHATGPT:SHUT_UP:', '')
-        let ttl = await redis.ttl(key)
-        let ttlFormat = formatDuration(ttl)
-        list.push({ groupId, ttlFormat })
-      }
-      await this.reply(list.map(item => item.groupId !== 'ALL' ? `群聊${item.groupId}: ${item.ttlFormat}` : `全局: ${item.ttlFormat}`).join('\n'))
-    }
+    const result = await handleListShutUpCommand({ redis, formatDuration })
+    await this.reply(result.text, result.quote)
   }
 
-  async setAPIKey (e) {
+  async setAPIKey () {
     this.setContext('saveAPIKey')
     await this.reply('请发送OpenAI API Key.', true)
     return false
@@ -636,63 +225,61 @@ azure语音：Azure 语音是微软 Azure 平台提供的一项语音服务，�
 
   async saveAPIKey () {
     if (!this.e.msg) return
-    let token = this.e.msg
-    if (!token.startsWith('sk-') && !token.startsWith('sess-')) {
-      await this.reply('OpenAI API Key格式错误。如果是格式特殊的非官方Key请前往锅巴或工具箱手动设置', true)
+    const invalid = validateApiKeyInput(this.e.msg)
+    if (invalid) {
+      await this.reply(invalid, true)
       this.finish('saveAPIKey')
       return
     }
-    // todo
-    Config.apiKey = token
+    Config.apiKey = this.e.msg
     await this.reply('OpenAI API Key设置成功', true)
     this.finish('saveAPIKey')
   }
 
-  async setAPIPromptPrefix (e) {
+  async setAPIPromptPrefix () {
     this.setContext('saveAPIPromptPrefix')
     await this.reply('请发送用于API模式的设定', true)
     return false
   }
 
-  async saveAPIPromptPrefix (e) {
+  async saveAPIPromptPrefix () {
     if (!this.e.msg) return
     if (this.e.msg === '取消') {
       await this.reply('已取消设置API设定', true)
       this.finish('saveAPIPromptPrefix')
       return
     }
-    // todo
     Config.promptPrefixOverride = this.e.msg
     await this.reply('API模式的设定设置成功', true)
     this.finish('saveAPIPromptPrefix')
   }
 
-  async queryAPIPromptPrefix (e) {
+  async queryAPIPromptPrefix () {
     await this.reply(Config.promptPrefixOverride, true)
   }
 
-  async setAdminPassword (e) {
-    await this.reply('旧版 Fastify Web 管理面板已退役，不再使用独立管理密码；请直接通过原生锅巴面板（#锅巴登录）管理配置。', true)
+  async setAdminPassword () {
+    await this.reply(RETIRED_TOOLBOX_MESSAGES.adminPassword, true)
     return true
   }
 
-  async setUserPassword (e) {
-    await this.reply('旧版 Fastify Web 用户面板已退役，不再需要设置独立 Web 密码；个人对话偏好与记忆可直接在聊天中通过 #对话偏好、#长期记忆 管理。', true)
+  async setUserPassword () {
+    await this.reply(RETIRED_TOOLBOX_MESSAGES.userPassword, true)
     return true
   }
 
-  async adminPage (e) {
-    await this.reply('旧版 Fastify Web 工具箱/管理页已退役，不再启动独立后台服务；请使用原生锅巴面板（#锅巴登录）管理 GroupMate 配置。', true)
+  async adminPage () {
+    await this.reply(RETIRED_TOOLBOX_MESSAGES.adminPage, true)
     return true
   }
 
-  async userPage (e) {
-    await this.reply('旧版 Fastify Web 用户管理页已退役；请直接使用聊天命令（#对话偏好、#长期记忆、#群记忆）管理个人设置。', true)
+  async userPage () {
+    await this.reply(RETIRED_TOOLBOX_MESSAGES.userPage, true)
     return true
   }
 
-  async toolsPage (e) {
-    await this.reply('旧版第三方工具箱登录入口已退役，不再生成快捷登录码；请直接使用原生锅巴面板（#锅巴登录）。', true)
+  async toolsPage () {
+    await this.reply(RETIRED_TOOLBOX_MESSAGES.toolsPage, true)
     return true
   }
 
@@ -701,22 +288,14 @@ azure语音：Azure 语音是微软 Azure 平台提供的一项语音服务，�
       await this.reply('请私聊发送命令', true)
       return true
     }
-    let redisConfig = {}
-    redisConfig.turnConfirm = await pendingIndicatorConfig.getEnabled()
-    if (await redis.exists('CHATGPT:USE') != 0) {
-      redisConfig.useMode = resolveProviderModeForRuntime(await redis.get('CHATGPT:USE'), logger)
+    const redisConfig = { turnConfirm: await pendingIndicatorConfig.getEnabled() }
+    if (await redis.exists('CHATGPT:USE') !== 0) {
+      redisConfig.useMode = await readGuardedRuntimeMode(redis, logger)
     }
     const filepath = resolvePluginPath('resources', 'view', 'setting_view.json')
     const configView = JSON.parse(fs.readFileSync(filepath, 'utf8'))
-    const chatConfig = Object.fromEntries(
-      supportedConfigKeys.map(key => [key, Config[key]])
-    )
-    const configJson = JSON.stringify({
-      chatConfig,
-      redisConfig,
-      view: configView
-    })
-    const buf = Buffer.from(configJson)
+    const chatConfig = Object.fromEntries(supportedConfigKeys.map(key => [key, Config[key]]))
+    const buf = Buffer.from(JSON.stringify({ chatConfig, redisConfig, view: configView }))
     e.friend.sendFile(buf, `GroupMate Config ${Date.now()}.json`)
     return true
   }
@@ -730,48 +309,24 @@ azure语音：Azure 语音是微软 Azure 平台提供的一项语音服务，�
     await this.reply('请发送配置文件')
   }
 
-  async doImportConfig (e) {
+  async doImportConfig () {
     const file = this.e.message.find(item => item.type === 'file')
     if (file) {
       const fileUrl = await this.e.friend.getFileUrl(file.fid)
       if (fileUrl) {
         try {
-          let changeConfig = []
           const response = await fetch(fileUrl)
           const data = await response.json()
-          const chatdata = selectImportableConfig(
-            migrateLegacyCrossChannelPolicies(data.chatConfig || {}),
-            supportedConfigKeys
-          )
-          for (let [keyPath, value] of Object.entries(chatdata)) {
-            if (keyPath === 'blockWords' || keyPath === 'promptBlockWords' || keyPath === 'initiativeChatGroups') { value = value.toString().split(/[,，;；|]/) }
-            if (Config[keyPath] != value) {
-              changeConfig.push({
-                item: keyPath,
-                value: typeof (value) === 'object' ? JSON.stringify(value) : value,
-                old: typeof (Config[keyPath]) === 'object' ? JSON.stringify(Config[keyPath]) : Config[keyPath],
-                type: 'config'
-              })
-              Config[keyPath] = value
-            }
-          }
-          const redisConfig = data.redisConfig || {}
-          if (redisConfig.turnConfirm != null) {
-            changeConfig.push({
-              item: 'turnConfirm',
-              value: redisConfig.turnConfirm ? 'on' : 'off',
-              old: (await pendingIndicatorConfig.getEnabled()) ? 'on' : 'off',
-              type: 'redis'
-            })
-            await pendingIndicatorConfig.setEnabled(redisConfig.turnConfirm === true)
-          }
-          if (redisConfig.useMode != null) {
-            const importedMode = resolveProviderMode(redisConfig.useMode)
-            if (importedMode.migrated) {
-              logger.info(providerModeMigrationEvent)
-            }
-          }
-          await this.reply(await makeForwardMsg(this.e, changeConfig.map(msg => `修改项:${msg.item}\n旧数据\n\n${msg.old}\n\n新数据\n ${msg.value}`)))
+          const changeConfig = await applyImportedConfigData(data, {
+            config: Config,
+            supportedConfigKeys,
+            pendingIndicatorConfig,
+            logger
+          })
+          await this.reply(await makeForwardMsg(
+            this.e,
+            changeConfig.map(msg => `修改项:${msg.item}\n旧数据\n\n${msg.old}\n\n新数据\n ${msg.value}`)
+          ))
         } catch (error) {
           console.error(error)
           await this.reply('配置文件错误')
@@ -781,7 +336,6 @@ azure语音：Azure 语音是微软 Azure 平台提供的一项语音服务，�
       await this.reply('未找到配置文件', false)
       return false
     }
-
     this.finish('doImportConfig')
   }
 
@@ -794,7 +348,7 @@ azure语音：Azure 语音是微软 Azure 平台提供的一项语音服务，�
     await this.reply(makeForwardMsg(e, contents, '模型列表'))
   }
 
-  async setAPIModel (e) {
+  async setAPIModel () {
     this.setContext('saveAPIModel')
     await this.reply('请发送API模型', true)
     return false
@@ -802,13 +356,12 @@ azure语音：Azure 语音是微软 Azure 平台提供的一项语音服务，�
 
   async saveAPIModel () {
     if (!this.e.msg) return
-    let token = this.e.msg
-    Config.model = token
+    Config.model = this.e.msg
     await this.reply('API模型设置成功', true)
     this.finish('saveAPIModel')
   }
 
-  async setOpenAiBaseUrl (e) {
+  async setOpenAiBaseUrl () {
     this.setContext('saveOpenAiBaseUrl')
     await this.reply('请发送API反代', true)
     return false
@@ -816,75 +369,49 @@ azure语音：Azure 语音是微软 Azure 平台提供的一项语音服务，�
 
   async saveOpenAiBaseUrl () {
     if (!this.e.msg) return
-    let token = this.e.msg
-    // console.log(token.startsWith('http://') || token.startsWith('https://'))
-    if (token.startsWith('http://') || token.startsWith('https://')) {
-      Config.openAiBaseUrl = token
+    if (validateOpenAiBaseUrlInput(this.e.msg)) {
+      Config.openAiBaseUrl = this.e.msg
       await this.reply('API反代设置成功', true)
-      this.finish('saveOpenAiBaseUrl')
-      return
+    } else {
+      await this.reply('你的输入不是一个有效的URL,请检查是否含有http://或https://', true)
     }
-    await this.reply('你的输入不是一个有效的URL,请检查是否含有http://或https://', true)
     this.finish('saveOpenAiBaseUrl')
   }
 
   async queryConfig (e) {
-    resolveProviderModeForRuntime(await redis.get('CHATGPT:USE'), logger)
-    let config = []
-    config.push('当前 Provider：OpenAI-compatible API')
-    config.push(`\n当前模型：${Config.model}`)
-    config.push(`\n当前开启流式输出：${Config.apiStream}`)
-    config.push(`\n当前开启主动群聊：${Config.enableBYM}`)
-    config.push(`\n当前隐藏工具：${Config.disabledTools?.length ? Config.disabledTools.join('、') : '无'}`)
-    if (e.isPrivate) {
-      config.push(`\n当前APIKey：${Config.apiKey}`)
-      config.push(`\n当前API地址：${Config.openAiBaseUrl}`)
-    }
-    this.reply(config)
+    await readGuardedRuntimeMode(redis, logger)
+    await this.reply([...formatCurrentConfigSummary(Config, Boolean(e.isPrivate))])
   }
 
   async switchStream (e) {
-    if (e.msg.includes('开启')) {
-      if (Config.apiStream) {
-        await this.reply('已经开启了')
-        return
-      }
-      Config.apiStream = true
-      await this.reply('好的，已经打开API流式输出')
-    } else {
-      if (!Config.apiStream) {
-        await this.reply('已经是关闭得了')
-        return
-      }
-      Config.apiStream = false
-      await this.reply('好的，已经关闭API流式输出')
-    }
+    const result = applyToggleSwitch(e.msg, Boolean(Config.apiStream), {
+      alreadyOn: '已经开启了',
+      turnedOn: '好的，已经打开API流式输出',
+      alreadyOff: '已经是关闭得了',
+      turnedOff: '好的，已经关闭API流式输出'
+    })
+    if (result.changed) Config.apiStream = result.next
+    await this.reply(result.text)
   }
 
   async switchToolbox (e) {
     if (!e.msg.includes('开启') && Config.enableToolbox) {
       Config.enableToolbox = false
     }
-    await this.reply('旧版 Fastify Web 管理面板（工具箱）已退役，不再启动旧服务；请使用原生锅巴面板（#锅巴登录）管理配置。')
+    await this.reply(RETIRED_TOOLBOX_MESSAGES.switchToolbox)
   }
 
   async switchBYM (e) {
-    if (e.msg.includes('开启')) {
-      if (Config.enableBYM) {
-        await this.reply('已经开启了')
-        return
-      }
-      Config.enableBYM = true
-      await this.reply('开启中', true)
-      await this.reply('好的，已经打开bym模式')
-    } else {
-      if (!Config.enableBYM) {
-        await this.reply('已经是关闭的了')
-        return
-      }
-      Config.enableBYM = false
-      await this.reply('好的，已经关闭bym模式')
+    const result = applyToggleSwitch(e.msg, Boolean(Config.enableBYM), {
+      alreadyOn: '已经开启了',
+      turnedOn: '好的，已经打开bym模式',
+      alreadyOff: '已经是关闭的了',
+      turnedOff: '好的，已经关闭bym模式'
+    })
+    if (result.changed) {
+      Config.enableBYM = result.next
+      if (result.next) await this.reply('开启中', true)
     }
+    await this.reply(result.text)
   }
-
 }

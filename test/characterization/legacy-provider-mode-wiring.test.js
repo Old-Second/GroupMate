@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 
 const runtimeModeFiles = [
-  'apps/management.js',
+  'src/runtime/yunzai-management-controller.ts',
   'apps/history.js'
 ]
 
@@ -40,10 +40,12 @@ test('only legacy management surfaces retain guarded provider mode reads', async
 
 test('production chat ignores user provider mode while management avoids migration writes', async () => {
   const chatSource = await readProjectFile('apps/chat.js')
-  const managementSource = await readProjectFile('apps/management.js')
+  const managementSource = await readProjectFile('src/runtime/yunzai-management-controller.ts')
+  const managementShell = await readProjectFile('apps/management.js')
 
   assert.doesNotMatch(chatSource, /resolveProviderModeForRuntime|userData\.mode/)
   assert.doesNotMatch(chatSource, /redis\.(?:get|set)\(['`]CHATGPT:USE['`]/)
+  assert.doesNotMatch(managementShell, /redis\.(?:get|set)\(['`]CHATGPT:USE['`]/)
   assert.match(managementSource, /resolveProviderMode\(redisConfig\.useMode\)/)
   assert.doesNotMatch(
     managementSource,

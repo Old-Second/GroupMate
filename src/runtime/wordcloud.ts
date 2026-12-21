@@ -1,0 +1,183 @@
+import fs from 'node:fs'
+import { pluginDirectoryName, resolvePluginPath } from './plugin-context.js'
+
+export interface WordcloudMessageSegment {
+  readonly type?: string
+  readonly text?: string
+}
+
+export interface WordcloudHistoryItem {
+  readonly seq?: number
+  readonly time?: number
+  readonly message?: readonly WordcloudMessageSegment[]
+  readonly sender?: Readonly<{ user_id?: number | string }>
+}
+
+export interface WordcloudGroupPort {
+  getChatHistory(seq?: number, count?: number, reverse?: boolean): Promise<readonly WordcloudHistoryItem[]>
+}
+
+export interface WordcloudEventPort {
+  readonly bot: Readonly<{ pickGroup(groupId: number | string, strict?: boolean): WordcloudGroupPort }>
+}
+
+export interface WordcloudLogger {
+  info?(message: string): void
+  mark?(message: string): void
+}
+
+export interface JiebaPort {
+  load(): void
+  extract(text: string, topN: number): readonly { readonly keyword: string }[]
+}
+
+export type WordcloudRankItem = readonly [string, number]
+
+export function isTimestampInDateRange (
+  timestampSeconds: number | undefined,
+  startMs: number,
+  endMs: number
+): boolean {
+  if (!timestampSeconds) return false
+  const ms = timestampSeconds * 1_000
+  return ms >= startMs && ms < endMs
+}
+
+export function resolveWordcloudTimeWindow (now: Date, durationHours = 0): {
+  readonly startMs: number
+  readonly endMs: number
+} {
+  const endMs = now.getTime()
+  if (durationHours > 0) {
+    return {
+      startMs: endMs - durationHours * 60 * 60 * 1_000,
+      endMs
+    }
+  }
+  const startOfDay = new Date(endMs)
+  startOfDay.setHours(0, 0, 0, 0)
+  return {
+    startMs: startOfDay.getTime(),
+    endMs
+  }
+}
+
+export function rankWordcloudKeywords (
+  chats: readonly WordcloudHistoryItem[],
+  extractKeywords: (text: string, topN: number) => readonly { readonly keyword: string }[],
+  stopWords: ReadonlySet<string>,
+  topK = 100
+): readonly WordcloudRankItem[] {
+  const counts = new Map<string, number>()
+  for (const chat of chats) {
+    const text = (chat.message ?? [])
+      .filter(segment => segment.type === 'text')
+      .map(segment => `${segment.text ?? ''}`)
+      .join('')
+      .trim()
+    if (!text) continue
+    for (const entry of extractKeywords(text, 2)) {
+      const keyword = entry.keyword
+      if (stopWords.has(keyword)) continue
+      counts.set(keyword, (counts.get(keyword) ?? 0) + 1)
+    }
+  }
+  return [...counts.entries()]
+    .filter(([, count]) => count > 2)
+    .sort((left, right) => right[1] - left[1])
+    .slice(0, topK)
+}
+
+async function fetchWordcloudHistory (
+  event: WordcloudEventPort,
+  groupId: number | string,
+  now: Date,
+  durationHours: number,
+  userId?: number | string,
+  options: { readonly debug?: boolean, readonly logger?: WordcloudLogger } = {}
+): Promise<readonly WordcloudHistoryItem[]> {
+  if (!groupId) throw new Error('no valid group id')
+  const group = event.bot.pickGroup(groupId, true)
+  const latestChat = await group.getChatHistory(undefined, 1)
+  if (!latestChat || latestChat.length === 0) return []
+  let seq = latestChat[0]?.seq
+  const chats: WordcloudHistoryItem[] = [...latestChat]
+  const { startMs, endMs } = resolveWordcloudTimeWindow(now, durationHours)
+
+  while (
+    seq !== undefined &&
+    isTimestampInDateRange(chats[0]?.time, startMs, endMs) &&
+    isTimestampInDateRange(chats[chats.length - 1]?.time, startMs, endMs)
+  ) {
+    const page = await group.getChatHistory(seq, 20)
+    if (!page || page.length === 0) break
+    if (page.length === 1 && chats[0]?.seq === page[0]?.seq) break
+    chats.push(...page)
+    chats.sort((a, b) => (a.time ?? 0) - (b.time ?? 0))
+    seq = page[0]?.seq
+    if (!seq) break
+    if (options.debug) {
+      options.logger?.info?.(`拉取到${page.length}条聊天记录，当前已累计获取${chats.length}条聊天记录，继续拉...`)
+    }
+  }
+
+  let filtered = chats.filter(chat => isTimestampInDateRange(chat.time, startMs, endMs))
+  if (userId !== undefined) {
+    filtered = filtered.filter(chat => chat.sender?.user_id === userId)
+  }
+  return filtered
+}
+
+let jiebaLoaded = false
+
+async function loadOptionalJieba (): Promise<JiebaPort | null> {
+  try {
+    const mod = await import('@node-rs/jieba')
+    return (mod.default ?? mod) as unknown as JiebaPort
+  } catch {
+    return null
+  }
+}
+
+export async function makeWordcloud (
+  event: WordcloudEventPort,
+  groupId: number | string,
+  durationHours = 0,
+  userId?: number | string,
+  deps: {
+    readonly render: (
+      event: WordcloudEventPort,
+      pluginDir: string,
+      template: string,
+      data: Readonly<{ list: string }>,
+      options: Readonly<{ retType: 'base64' }>
+    ) => Promise<unknown>
+    readonly debug?: boolean
+    readonly logger?: WordcloudLogger
+    readonly jieba?: JiebaPort
+    readonly stopWordsPath?: string
+  } = { render: async () => '' }
+): Promise<unknown> {
+  const jieba = deps.jieba ?? await loadOptionalJieba()
+  if (!jieba) {
+    throw new Error('未安装node-rs/jieba，娱乐功能-词云统计不可用')
+  }
+  if (!jiebaLoaded) {
+    jieba.load()
+    jiebaLoaded = true
+  }
+  const chats = await fetchWordcloudHistory(event, groupId, new Date(), durationHours, userId, {
+    debug: deps.debug,
+    logger: deps.logger
+  })
+  const durationLabel = durationHours > 0 ? `${durationHours}小时` : '今日'
+  deps.logger?.mark?.(`聊天记录拉取完成，获取到${durationLabel}内${chats.length}条聊天记录，准备分词中`)
+
+  const stopWordsPath = deps.stopWordsPath ?? resolvePluginPath('utils', 'wordcloud', 'cn_stopwords.txt')
+  const stopWords = new Set(fs.readFileSync(stopWordsPath, 'utf8').split('\n'))
+  const topK = rankWordcloudKeywords(chats, (text, topN) => jieba.extract(text, topN), stopWords, 100)
+  deps.logger?.mark?.('分词统计完成，绘制词云中...')
+  const list = JSON.stringify(topK)
+  if (deps.debug) deps.logger?.info?.(list)
+  return await deps.render(event, pluginDirectoryName, 'wordcloud/index', { list }, { retType: 'base64' })
+}
