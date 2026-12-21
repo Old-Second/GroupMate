@@ -105,7 +105,7 @@ export function buildGuobaSchemas ({
     ),
     field('apiKey', 'API Key', 'OpenAI-compatible Chat Completions 服务的访问密钥，只会保存到本机真实配置；修改后必须重启，重启前新请求会安全拒绝。', 'InputPassword'),
     field('openAiBaseUrl', 'API Base URL', '填写兼容 Chat Completions 的 /v1 地址，例如 https://api.example.com/v1；修改后必须重启，重启前新请求会安全拒绝。'),
-    field('openAiCompatibilityProfile', 'API 兼容配置', '显式选择标准 OpenAI-compatible 或 DeepSeek 方言；不会根据 API 地址或模型名自动猜测。使用 DeepSeek 官方 API 时请选择 DeepSeek；修改后必须重启，重启前新请求会安全拒绝而不会混用两种协议。', 'Select', {
+    field('openAiCompatibilityProfile', 'API 兼容配置', '显式选择标准 OpenAI-compatible 或 DeepSeek 方言；不会根据 API 地址或模型名自动猜测。使用 DeepSeek 官方 API 时请选择 DeepSeek（自动走官方 Responses API /responses）；修改后必须重启，重启前新请求会安全拒绝而不会混用两种协议。', 'Select', {
       options: [
         { label: '标准 OpenAI-compatible', value: 'standard' },
         { label: 'DeepSeek', value: 'deepseek' }

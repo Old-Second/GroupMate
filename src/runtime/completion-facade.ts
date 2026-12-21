@@ -6,6 +6,7 @@ import {
   type ModelRequest,
   type ModelTurn
 } from '../agent/model/model-adapter.js'
+import { DeepSeekResponsesAdapter } from '../agent/model/deepseek-responses-adapter.js'
 import {
   OpenAICompatibleAdapter
 } from '../agent/model/openai-compatible-adapter.js'
@@ -288,13 +289,20 @@ export function createOpenAICompatibleCompletionFacade (
       ? { openAiCompatibilityProfile: options.openAiCompatibilityProfile }
       : {}
   )
-  const adapter = new OpenAICompatibleAdapter({
-    endpoint: options.endpoint,
-    apiKey: options.apiKey,
-    profile: runtimeConfig.profile,
-    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-    ...(options.organization === undefined ? {} : { organization: options.organization })
-  })
+  const adapter = runtimeConfig.configuredProfile === 'deepseek'
+    ? new DeepSeekResponsesAdapter({
+        endpoint: options.endpoint,
+        apiKey: options.apiKey,
+        ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+        ...(options.organization === undefined ? {} : { organization: options.organization })
+      })
+    : new OpenAICompatibleAdapter({
+        endpoint: options.endpoint,
+        apiKey: options.apiKey,
+        profile: runtimeConfig.profile,
+        ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+        ...(options.organization === undefined ? {} : { organization: options.organization })
+      })
   return new RestrictedCompletionFacade({
     adapter,
     model: options.model,

@@ -1,3 +1,4 @@
+import { DeepSeekResponsesAdapter } from '../../agent/model/deepseek-responses-adapter.js';
 import { ModelProviderError } from '../../agent/model/model-adapter.js';
 import { OpenAICompatibleAdapter } from '../../agent/model/openai-compatible-adapter.js';
 import { resolveOpenAICompatibleModelRuntimeConfig } from '../model-runtime-config.js';
@@ -24,6 +25,13 @@ export function createHostModelPort(dependencies) {
                 retryable: false,
                 userMessage: 'API 配置已变更，请重启机器人后再试。',
                 details: Object.freeze({ reason: 'model_transport_configuration_changed' })
+            });
+        }
+        if (selected.configuredProfile === 'deepseek') {
+            return new DeepSeekResponsesAdapter({
+                endpoint,
+                apiKey,
+                fetch: dependencies.fetch
             });
         }
         return new OpenAICompatibleAdapter({
