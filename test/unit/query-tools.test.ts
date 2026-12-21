@@ -787,6 +787,35 @@ test('imageCaption falls back to built-in visionModel with inline base64 data UR
   assert.match(JSON.stringify(result), /一只橘猫趴在键盘上/)
 })
 
+test('imageCaption resolves historical session image #ref labels and rejects unknown refs', async () => {
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52])
+  const fixture = policyFetchFixture(() => ({
+    status: 200,
+    statusText: 'OK',
+    headers: { 'content-type': 'image/png' },
+    body: (async function * () { yield pngBytes })()
+  }))
+  const created = createQueryToolRuntime({
+    ...runtimeOptions(fixture.policyFetch),
+    config: { ...runtimeOptions(fixture.policyFetch).config, extraUrl: '' },
+    resolveImageRef: ref => ref === 'a1b2c3d4' ? 'https://cdn.example/history-cat.png' : null,
+    visionModel: {
+      model: () => 'vision-test-model',
+      adapter: {
+        complete: async () => ({ text: '历史图片是一只猫', finishReason: 'stop', toolCalls: [] })
+      }
+    }
+  })
+  const tool = created.definitions.find(t => t.name === 'imageCaption')!
+  const ok1 = await tool.execute({ imageUrl: '#a1b2c3d4', userId: '', question: '是什么' }, context)
+  assert.equal(ok1.status, 'success')
+  assert.equal(fixture.calls[0]?.url.href, 'https://cdn.example/history-cat.png')
+  const ok2 = await tool.execute({ imageUrl: '[image: #a1b2c3d4]', userId: '', question: '是什么' }, context)
+  assert.equal(ok2.status, 'success')
+  const missing = await tool.execute({ imageUrl: '#deadbeef', userId: '', question: '是什么' }, context)
+  assert.equal(missing.status, 'failed')
+})
+
 function runtimeOptions (policyFetch: PolicyFetch): Parameters<typeof createQueryToolRuntime>[0] {
   return {
     policyFetch,

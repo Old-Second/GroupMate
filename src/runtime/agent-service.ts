@@ -9,7 +9,10 @@ import {
 } from '../agent/contracts/error.js'
 import type { AgentEvent } from '../agent/contracts/event.js'
 import type { AgentContentPart, AgentMessage } from '../agent/contracts/content.js'
-import { agentMessageText } from '../agent/contracts/content-projection.js'
+import {
+  agentMessageText,
+  resourceReferenceLabel
+} from '../agent/contracts/content-projection.js'
 import type { SessionPersistenceOutcome } from '../agent/contracts/completion.js'
 import type { SessionAddress } from '../agent/contracts/identity.js'
 import {
@@ -239,6 +242,7 @@ export interface AgentServiceRunRuntime {
   readonly runtimeFacts?: readonly ContextItem[]
   readonly groupContext?: readonly ContextItem[]
   readonly memoryContext?: readonly ContextItem[]
+  readonly onSessionImageRefs?: (refs: ReadonlyMap<string, string>) => void
 }
 
 export interface ConversationSessionPort {
@@ -1704,6 +1708,24 @@ export class AgentService {
       })
     }
     const initialInput = sourceInput(false)
+    if (runtime.onSessionImageRefs !== undefined) {
+      const refs = new Map<string, string>()
+      const refNowMs = referenceInstantMs([initialInput.currentRequest])
+      for (const item of [...initialInput.sessionHistory, ...initialInput.groupContext, initialInput.currentRequest]) {
+        if (item.message.role !== 'user') continue
+        for (const [partIndex, part] of item.message.parts.entries()) {
+          if (part.type !== 'resource_ref' || part.resourceType !== 'image') continue
+          if (imageInputExpired(part, refNowMs)) continue
+          try {
+            const url = publicModelImageUrl(part.resourceId)
+            refs.set(resourceReferenceLabel(item.message.id, partIndex), url)
+          } catch {
+            // Skip invalid/non-public resource URLs
+          }
+        }
+      }
+      try { runtime.onSessionImageRefs(refs) } catch { /* passive ref projection cannot fail run */ }
+    }
     const summaryAllowed = runtime.binding.semanticSummaryAllowed
     const summaryEnabled = session !== null && !runtime.discardSessionHistory &&
       this.#sessions.saveIfUnchanged !== undefined && summaryAllowed?.() === true

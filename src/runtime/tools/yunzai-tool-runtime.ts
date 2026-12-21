@@ -137,6 +137,7 @@ export interface YunzaiToolRunInput {
   readonly event: unknown
   readonly prompt: string
   readonly messageEvidence?: PreparedYunzaiMessageEvidenceV1
+  readonly resolveImageRef?: (ref: string) => string | null
 }
 
 export interface YunzaiAgentToolRun {
@@ -1200,7 +1201,8 @@ export function createYunzaiToolRuntimeBridge (
         const delivery = await visibleToolServices.qq.sendImage(address, resource, signal)
         if (delivery.kind !== 'sent') throw new Error('game image delivery was not confirmed')
       },
-      ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel })
+      ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel }),
+      ...(input.resolveImageRef === undefined ? {} : { resolveImageRef: input.resolveImageRef })
     })
     const visible = createVisibleToolDefinitions(visibleToolServices)
     const captionAvailable = pictureProcessor(policyFetch, configText(options.config, 'extraUrl')) !== undefined ||

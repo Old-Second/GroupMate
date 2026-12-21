@@ -77,6 +77,7 @@ export interface QueryToolRuntimeOptions {
     signal: AbortSignal
   ) => Promise<void>
   readonly visionModel?: ImageCaptionVisionModelPort
+  readonly resolveImageRef?: (ref: string) => string | null
 }
 
 export interface QueryToolRuntime {
@@ -174,7 +175,8 @@ export function createQueryToolRuntime (options: QueryToolRuntimeOptions): Query
     createImageCaptionTool({
       ...common,
       apiBaseUrl: options.config.extraUrl,
-      ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel })
+      ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel }),
+      ...(options.resolveImageRef === undefined ? {} : { resolveImageRef: options.resolveImageRef })
     })
   ])
   return createToolRuntimeRegistry(definitions)

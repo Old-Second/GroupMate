@@ -3,7 +3,7 @@ import { isParticipationRun } from '../agent/participation/ParticipationRun.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { createSemanticSummaryPort } from '../agent/context/SemanticSummaryPort.js';
 import { AgentError, serializeAgentError } from '../agent/contracts/error.js';
-import { agentMessageText } from '../agent/contracts/content-projection.js';
+import { agentMessageText, resourceReferenceLabel } from '../agent/contracts/content-projection.js';
 import { parseRunAdvanceResult } from '../agent/contracts/result.js';
 import { imageInputExpired, referenceInstantMs } from '../agent/context/context-engine.js';
 import { publicModelImageUrl } from '../agent/model/model-adapter.js';
@@ -1250,6 +1250,31 @@ export class AgentService {
             });
         };
         const initialInput = sourceInput(false);
+        if (runtime.onSessionImageRefs !== undefined) {
+            const refs = new Map();
+            const refNowMs = referenceInstantMs([initialInput.currentRequest]);
+            for (const item of [...initialInput.sessionHistory, ...initialInput.groupContext, initialInput.currentRequest]) {
+                if (item.message.role !== 'user')
+                    continue;
+                for (const [partIndex, part] of item.message.parts.entries()) {
+                    if (part.type !== 'resource_ref' || part.resourceType !== 'image')
+                        continue;
+                    if (imageInputExpired(part, refNowMs))
+                        continue;
+                    try {
+                        const url = publicModelImageUrl(part.resourceId);
+                        refs.set(resourceReferenceLabel(item.message.id, partIndex), url);
+                    }
+                    catch {
+                        // Skip invalid/non-public resource URLs
+                    }
+                }
+            }
+            try {
+                runtime.onSessionImageRefs(refs);
+            }
+            catch { /* passive ref projection cannot fail run */ }
+        }
         const summaryAllowed = runtime.binding.semanticSummaryAllowed;
         const summaryEnabled = session !== null && !runtime.discardSessionHistory &&
             this.#sessions.saveIfUnchanged !== undefined && summaryAllowed?.() === true;

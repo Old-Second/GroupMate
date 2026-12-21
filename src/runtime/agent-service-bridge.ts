@@ -277,6 +277,7 @@ interface PreparedRuntime {
   readonly groupContext: readonly ContextItem[]
   readonly event: YunzaiMessageEvent
   readonly messageEvidence: PreparedYunzaiMessageEvidenceV1
+  readonly sessionImageRefs: Map<string, string>
 }
 
 export class AgentServiceBridge {
@@ -1013,10 +1014,12 @@ export class YunzaiAgentServiceBridge {
           userMessage: '请求格式不正确，请联系机器人主人'
         })
       }
+      const sessionImageRefs = new Map<string, string>()
       const toolRun = await this.#toolRuntime.prepareAgentRun({
         event,
         prompt: messageEvidence.prompt,
-        messageEvidence
+        messageEvidence,
+        resolveImageRef: ref => sessionImageRefs.get(ref.replace(/^#/, '')) ?? null
       })
       const groupContext = await loadGroupContext(
         this.#options,
@@ -1055,6 +1058,7 @@ export class YunzaiAgentServiceBridge {
         groupContext,
         event,
         messageEvidence,
+        sessionImageRefs,
         ...(options.progress === undefined ? {} : { progress: options.progress })
       }))
     } catch (error) {
@@ -1619,6 +1623,10 @@ export function createYunzaiAgentServiceBridge (
         runtimeFacts: runtime.runtimeFacts,
         groupContext: runtime.groupContext,
         memoryContext,
+        onSessionImageRefs: (refs: ReadonlyMap<string, string>) => {
+          runtime.sessionImageRefs.clear()
+          for (const [k, v] of refs) runtime.sessionImageRefs.set(k, v)
+        },
         ...(runtime.progress === undefined ? {} : { progress: runtime.progress })
       })
       return value

@@ -24,7 +24,7 @@ export function createImageCaptionTool(options) {
     }
     catch { /* An unavailable optional service must not break other tools. */ }
     return readOnlyDefinition({
-        name: 'imageCaption', description: '识别公开图片内容或回答有关图片的问题（支持公开图片链接或用户头像）。',
+        name: 'imageCaption', description: '识别公开图片内容或回答有关图片的问题（支持公开图片链接、历史图片编号如 #abc123 或用户头像）。',
         inputSchema, network: 'open_http', timeoutMs: 25_000, retrySafe: false,
         resourceKeys: input => readResourceKeys('imageCaption', input),
         execute: async (input, context) => {
@@ -37,8 +37,20 @@ export function createImageCaptionTool(options) {
                 };
             }
             const userId = String(input.userId ?? '').trim() || context.facts.actor.userId;
-            const imageUrl = String(input.imageUrl ?? '').trim() ||
-                `https://q1.qlogo.cn/g?b=qq&s=160&nk=${encodeURIComponent(userId)}`;
+            const rawImageInput = String(input.imageUrl ?? '').trim();
+            const refMatch = /^(?:\[image:\s*)?#([A-Za-z0-9_-]{4,32})\]?$/i.exec(rawImageInput);
+            let imageUrl;
+            if (refMatch !== null) {
+                const resolved = options.resolveImageRef?.(refMatch[1]) ?? null;
+                if (resolved === null || resolved.trim() === '') {
+                    return upstreamFailure('找不到该历史图片引用或链接已过期，请让用户重新发送图片。', false);
+                }
+                imageUrl = resolved.trim();
+            }
+            else {
+                imageUrl = rawImageInput ||
+                    `https://q1.qlogo.cn/g?b=qq&s=160&nk=${encodeURIComponent(userId)}`;
+            }
             const question = String(input.question ?? '').trim();
             const image = await request(options.policyFetch, {
                 url: imageUrl, policy: openImagePolicy, timeoutMs: 15_000, signal: context.signal

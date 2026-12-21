@@ -595,10 +595,12 @@ export class YunzaiAgentServiceBridge {
                     userMessage: '请求格式不正确，请联系机器人主人'
                 });
             }
+            const sessionImageRefs = new Map();
             const toolRun = await this.#toolRuntime.prepareAgentRun({
                 event,
                 prompt: messageEvidence.prompt,
-                messageEvidence
+                messageEvidence,
+                resolveImageRef: ref => sessionImageRefs.get(ref.replace(/^#/, '')) ?? null
             });
             const groupContext = await loadGroupContext(this.#options, event, requestId, createdAt, options.enableGroupContext === true, messageEvidence, this.#options.loadGroupHistory === undefined
                 ? undefined
@@ -624,6 +626,7 @@ export class YunzaiAgentServiceBridge {
                 groupContext,
                 event,
                 messageEvidence,
+                sessionImageRefs,
                 ...(options.progress === undefined ? {} : { progress: options.progress })
             }));
         }
@@ -1150,6 +1153,11 @@ export function createYunzaiAgentServiceBridge(options, dependencies) {
                 runtimeFacts: runtime.runtimeFacts,
                 groupContext: runtime.groupContext,
                 memoryContext,
+                onSessionImageRefs: (refs) => {
+                    runtime.sessionImageRefs.clear();
+                    for (const [k, v] of refs)
+                        runtime.sessionImageRefs.set(k, v);
+                },
                 ...(runtime.progress === undefined ? {} : { progress: runtime.progress })
             });
             return value;

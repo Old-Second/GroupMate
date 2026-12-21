@@ -974,7 +974,8 @@ export function createYunzaiToolRuntimeBridge(options) {
                 if (delivery.kind !== 'sent')
                     throw new Error('game image delivery was not confirmed');
             },
-            ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel })
+            ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel }),
+            ...(input.resolveImageRef === undefined ? {} : { resolveImageRef: input.resolveImageRef })
         });
         const visible = createVisibleToolDefinitions(visibleToolServices);
         const captionAvailable = pictureProcessor(policyFetch, configText(options.config, 'extraUrl')) !== undefined ||

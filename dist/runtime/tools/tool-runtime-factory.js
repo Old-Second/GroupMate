@@ -105,7 +105,8 @@ export function createQueryToolRuntime(options) {
         createImageCaptionTool({
             ...common,
             apiBaseUrl: options.config.extraUrl,
-            ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel })
+            ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel }),
+            ...(options.resolveImageRef === undefined ? {} : { resolveImageRef: options.resolveImageRef })
         })
     ]);
     return createToolRuntimeRegistry(definitions);
