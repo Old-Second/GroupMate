@@ -48,12 +48,48 @@ function integer (value: unknown, min: number, max: number): number {
   return value
 }
 function counts (r: GroupActivity): number[] { return r.options.map((_, index) => Object.values(r.votes).filter(votes => votes.includes(index + 1)).length) }
+export interface PollSettledOutcome {
+  readonly status: 'unsettled' | 'no_votes' | 'tie' | 'winner'
+  readonly state?: GroupActivity['state']
+  readonly maxVotes?: number
+  readonly winner?: Readonly<{ number: number; text: string; votes: number }>
+  readonly winners?: readonly Readonly<{ number: number; text: string; votes: number }>[]
+}
+
+export function pollOutcome (r: GroupActivity): PollSettledOutcome {
+  if (r.state !== 'completed') {
+    return Object.freeze({ status: 'unsettled' as const, state: r.state })
+  }
+  const totals = counts(r)
+  const maxVotes = totals.reduce((m, n) => Math.max(m, n), 0)
+  if (maxVotes === 0) {
+    return Object.freeze({ status: 'no_votes' as const, maxVotes: 0, winners: Object.freeze([]) })
+  }
+  const winners = r.options
+    .map((text, index) => Object.freeze({ number: index + 1, text, votes: totals[index] ?? 0 }))
+    .filter(item => item.votes === maxVotes)
+  if (winners.length > 1) {
+    return Object.freeze({ status: 'tie' as const, maxVotes, winners: Object.freeze(winners) })
+  }
+  return Object.freeze({
+    status: 'winner' as const,
+    maxVotes,
+    winner: winners[0]!,
+    winners: Object.freeze(winners)
+  })
+}
+
 export function activitySummary (r: GroupActivity, now: number): Record<string, unknown> {
   return { id: r.id, kind: r.kind, state: r.state, content: r.content, dueAt: new Date(r.dueAt).toISOString(), timeZone: r.timeZone,
     secondsLeft: activeActivity(r) ? Math.max(0, Math.ceil((r.dueAt - now) / 1000)) : 0,
     remaining: activeActivity(r) ? r.remaining : 0, intervalSeconds: r.intervalMs / 1000,
     ...(r.kind === 'reminder' ? { notifyUserIds: r.notifyUserIds ?? [] } : {}),
-    ...(r.kind === 'poll' ? { multiple: r.multiple, options: r.options.map((text, index) => ({ number: index + 1, text, votes: counts(r)[index] })), voters: Object.keys(r.votes).length } : {}) }
+    ...(r.kind === 'poll' ? {
+      multiple: r.multiple,
+      options: r.options.map((text, index) => ({ number: index + 1, text, votes: counts(r)[index] })),
+      voters: Object.keys(r.votes).length,
+      outcome: pollOutcome(r)
+    } : {}) }
 }
 export function activityNotification (r: GroupActivity): string {
   if (r.kind === 'reminder') return `⏰ ${r.intervalMs > 0 ? '重复提醒' : '定时提醒'}\n\n${r.content}\n\n任务编号：${r.id}`
@@ -97,8 +133,12 @@ export class GroupActivityService {
       return { activities: records.slice(offset, offset + 4).map(r => activitySummary(r, now)), total: records.length,
         nextOffset: offset + 4 < records.length ? offset + 4 : null }
     }
+    const fromPollId = kind === 'reminder' && typeof input.fromPollId === 'string'
+      ? input.fromPollId.trim()
+      : ''
     const creationInput = kind === 'reminder'
       ? [input.text, input.at, input.timeZone, input.delaySeconds, input.intervalSeconds, input.occurrences,
+          ...(fromPollId !== '' ? [fromPollId] : []),
           ...(notifyUserIds.length > 0 ? [notifyUserIds] : [])]
       : [input.title, input.options, input.closesAt, input.timeZone, input.multiple]
     const requestKey = hash(JSON.stringify([facts.botId, groupId, facts.actor.userId, requestId, kind, creationInput]))
@@ -120,7 +160,31 @@ export class GroupActivityService {
         let options: string[] = []
         let multiple = false
         if (kind === 'reminder') {
-          content = message(input.text, 500)
+          if (fromPollId !== '') {
+            if (!/^[a-f0-9]{16}$/.test(fromPollId)) throw new TypeError('来源投票编号格式无效。')
+            const sourcePoll = data.records.find(item =>
+              item.kind === 'poll' && item.botId === facts.botId && item.groupId === groupId && item.id === fromPollId)
+            if (sourcePoll === undefined) throw new TypeError('当前群没有找到指定的投票。')
+            const outcome = pollOutcome(sourcePoll)
+            if (outcome.status === 'unsettled') {
+              throw new TypeError('该投票尚未完成结算投递，请等投票结果发出后再按结果创建提醒。')
+            }
+            if (outcome.status === 'no_votes') {
+              throw new TypeError('该投票无人参与，没有胜出项，请先向群友确认具体安排后再建提醒。')
+            }
+            if (outcome.status === 'tie') {
+              const tied = (outcome.winners ?? []).map(item => `${item.number}.${item.text}`).join(' / ')
+              throw new TypeError(`该投票结果存在并列（${tied}），请先向群友确认最终选项后再建提醒。`)
+            }
+            const winner = outcome.winner!
+            const rawSupplement = typeof input.text === 'string' ? input.text.trim() : ''
+            const baseText = rawSupplement === ''
+              ? `投票「${sourcePoll.content}」结果提醒：${winner.text}`
+              : `${rawSupplement}（投票「${sourcePoll.content}」胜出：${winner.text}）`
+            content = message(baseText.slice(0, 500), 500)
+          } else {
+            content = message(input.text, 500)
+          }
           const delay = integer(input.delaySeconds, 0, 90 * 86400)
           if ((typeof input.at !== 'string') || (input.at === '' ? delay === 0 : delay !== 0)) throw new TypeError('请只提供 at 具体时间或 delaySeconds 倒计时中的一个。')
           dueAt = input.at === '' ? now + delay * 1000 : parseDateTime(input.at, zone)

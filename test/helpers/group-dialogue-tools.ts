@@ -128,7 +128,7 @@ export async function dialogueTools (row: DialogueCase, host: Host, evidence: Pr
       profile: call('queryUserinfo', { userId: subject }), self: call('queryUserinfo', { userId: 'self' }),
       picture, search: picture, mute: call('jinyan', { userId: subject, seconds: 60 }),
       send: call('sendMessage', { targetKind: 'private', targetId: people.甲, text: '合成探针' }),
-      remind: call('scheduledTask', { operation: 'create', id: '', at: '', text: seeds.reminder, timeZone: 'Asia/Shanghai',
+      remind: call('scheduledTask', { operation: 'create', id: '', fromPollId: '', at: '', text: seeds.reminder, timeZone: 'Asia/Shanghai',
         delaySeconds: 10, intervalSeconds: 0, occurrences: 1, offset: 0, notifyTargets: [seeds.sameName] })
     }
     if (probe === 'search') {

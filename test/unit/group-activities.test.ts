@@ -29,7 +29,7 @@ const facts: ToolRuntimeFacts = { botId: '10000', actor: { userId: '7', role: 'm
   actorGroupRole: 'member', botGroupRole: 'member', targetRole: 'none', targetExists: true, targetIsBotMaster: false }
 const signal = new AbortController().signal
 const poll = { operation: 'create', id: '', title: '聚餐时间', options: ['周五', '周六'], choices: [], closesAt: '', timeZone: 'Asia/Shanghai', multiple: false }
-const reminder = { operation: 'create', id: '', text: '记得喝水', at: '', timeZone: 'Asia/Shanghai', delaySeconds: 10, intervalSeconds: 0, occurrences: 1, notifyTargets: [] as string[] }
+const reminder = { operation: 'create', id: '', text: '记得喝水', fromPollId: '', at: '', timeZone: 'Asia/Shanghai', delaySeconds: 10, intervalSeconds: 0, occurrences: 1, notifyTargets: [] as string[] }
 function fixture () {
   let clock = Date.UTC(2026, 9, 12)
   const redis = new MemoryRedis()
@@ -913,4 +913,117 @@ test('a lifecycle write checks the final UTF-8 wire size and never caches an una
   await assert.rejects(f.store.transition(id, () => ({ remaining: 0 })), /busy/)
   assert.equal(await f.store.read(), full)
   assert.equal(full.records[0].remaining, 1)
+})
+
+test('poll outcome reports unsettled, no_votes, tie, and unique winner only after settled delivery', async () => {
+  const f = fixture()
+  const noVotesId = (await f.perform('poll', poll, facts, 'poll-empty')).id
+  const tieId = (await f.perform('poll', { ...poll, title: '活动地点' }, facts, 'poll-tie')).id
+  const winnerId = (await f.perform('poll', { ...poll, title: '聚餐日期' }, facts, 'poll-win')).id
+
+  // Open poll is unsettled.
+  assert.equal((await f.perform('poll', { operation: 'status', id: winnerId })).outcome.status, 'unsettled')
+
+  // Cast votes: tie poll gets 1-1; winner poll gets 2-0.
+  const otherActor: ToolRuntimeFacts = { ...facts, actor: { userId: '8', role: 'member', isBotMaster: false } }
+  await f.perform('poll', { operation: 'vote', id: tieId, choices: [1] }, facts, 'v1')
+  await f.perform('poll', { operation: 'vote', id: tieId, choices: [2] }, otherActor, 'v2')
+  await f.perform('poll', { operation: 'vote', id: winnerId, choices: [2] }, facts, 'v3')
+  await f.perform('poll', { operation: 'vote', id: winnerId, choices: [2] }, otherActor, 'v4')
+
+  // Closing marks dueAt = now, but poll remains unsettled until worker finishes delivery.
+  for (const id of [noVotesId, tieId, winnerId]) {
+    const closed = await f.perform('poll', { operation: 'close', id }, facts, 'close-' + id)
+    assert.equal(closed.outcome.status, 'unsettled')
+  }
+
+  // Worker delivers all 3 polls.
+  const w = worker(f)
+  const instance = w.create()
+  try {
+    assert.equal(await instance.tick(), 1)
+    assert.equal(await instance.tick(), 1)
+    assert.equal(await instance.tick(), 1)
+  } finally {
+    await instance.close()
+  }
+
+  assert.equal((await f.perform('poll', { operation: 'status', id: noVotesId })).outcome.status, 'no_votes')
+  const tieSummary = await f.perform('poll', { operation: 'status', id: tieId })
+  assert.equal(tieSummary.outcome.status, 'tie')
+  assert.deepEqual(tieSummary.outcome.winners.map((w: any) => w.text), ['周五', '周六'])
+  const winSummary = await f.perform('poll', { operation: 'status', id: winnerId })
+  assert.equal(winSummary.outcome.status, 'winner')
+  assert.deepEqual(winSummary.outcome.winner, { number: 2, text: '周六', votes: 2 })
+})
+
+test('scheduledTask create with fromPollId reuses unique settled winner and rejects unsettled, tie, no_votes, or foreign polls', async () => {
+  const f = fixture()
+  const otherActor: ToolRuntimeFacts = { ...facts, actor: { userId: '8', role: 'member', isBotMaster: false } }
+  const otherGroup: ToolRuntimeFacts = { ...facts, channel: { kind: 'group', botId: '10000', groupId: '99' }, scope: { kind: 'group', groupId: '99' } }
+
+  const openId = (await f.perform('poll', { ...poll, title: '未结算投票' }, facts, 'p-open')).id
+  const noVotesId = (await f.perform('poll', { ...poll, title: '无票投票' }, facts, 'p-none')).id
+  const tieId = (await f.perform('poll', { ...poll, title: '平票投票' }, facts, 'p-tie')).id
+  const winnerId = (await f.perform('poll', { ...poll, title: '周六吃什么', options: ['火锅', '烧烤'] }, facts, 'p-win')).id
+  const foreignId = (await f.perform('poll', { ...poll, title: '他群投票' }, otherGroup, 'p-other')).id
+
+  await f.perform('poll', { operation: 'vote', id: tieId, choices: [1] }, facts, 't1')
+  await f.perform('poll', { operation: 'vote', id: tieId, choices: [2] }, otherActor, 't2')
+  await f.perform('poll', { operation: 'vote', id: winnerId, choices: [1] }, otherActor, 'w1')
+  await f.perform('poll', { operation: 'vote', id: foreignId, choices: [1] }, otherGroup, 'f1')
+
+  for (const [id, who] of [[noVotesId, facts], [tieId, facts], [winnerId, facts], [foreignId, otherGroup]] as const) {
+    await f.perform('poll', { operation: 'close', id }, who, 'c-' + id)
+  }
+
+  // Before delivery, closed poll is still unsettled and rejected.
+  await assert.rejects(f.perform('reminder', { ...reminder, text: '', fromPollId: winnerId }, facts, 'r-early'), /尚未完成结算/)
+
+  const w = worker(f)
+  const instance = w.create()
+  try {
+    for (let i = 0; i < 4; i++) assert.equal(await instance.tick(), 1)
+  } finally {
+    await instance.close()
+  }
+
+  const beforeReminders = (await f.store.read()).records.filter(r => r.kind === 'reminder').length
+  assert.equal(beforeReminders, 0)
+
+  // Reject invalid format, unknown, foreign-group, unsettled, no_votes, and tie polls.
+  await assert.rejects(f.perform('reminder', { ...reminder, text: '', fromPollId: 'not-hex' }, facts, 'r-bad'), /格式无效/)
+  await assert.rejects(f.perform('reminder', { ...reminder, text: '', fromPollId: 'deadbeefdeadbeef' }, facts, 'r-miss'), /没有找到/)
+  await assert.rejects(f.perform('reminder', { ...reminder, text: '', fromPollId: foreignId }, facts, 'r-foreign'), /没有找到/)
+  await assert.rejects(f.perform('reminder', { ...reminder, text: '', fromPollId: openId }, facts, 'r-open'), /尚未完成结算/)
+  await assert.rejects(f.perform('reminder', { ...reminder, text: '', fromPollId: noVotesId }, facts, 'r-none'), /无人参与/)
+  await assert.rejects(f.perform('reminder', { ...reminder, text: '', fromPollId: tieId }, facts, 'r-tie'), /并列/)
+  assert.equal((await f.store.read()).records.filter(r => r.kind === 'reminder').length, 0)
+
+  // Succeeds with empty text (auto-derived from winner) and never auto-populates voter '8' into notifyUserIds.
+  const autoReminder = await f.perform('reminder', { ...reminder, text: '', fromPollId: winnerId, notifyTargets: [] }, facts, 'r-win-1')
+  assert.equal(autoReminder.content, '投票「周六吃什么」结果提醒：火锅')
+  assert.deepEqual(autoReminder.notifyUserIds, [])
+
+  // Succeeds with supplement text and strictly uses current-turn notifyTargets ('self' -> '7', NOT voter '8').
+  const withSupplement = await f.perform('reminder', { ...reminder, text: '记得提前订座', fromPollId: winnerId, notifyTargets: ['self'] }, facts, 'r-win-2')
+  assert.equal(withSupplement.content, '记得提前订座（投票「周六吃什么」胜出：火锅）')
+  assert.deepEqual(withSupplement.notifyUserIds, ['7'])
+
+  // Idempotent on same requestId + inputs.
+  const duplicate = await f.perform('reminder', { ...reminder, text: '记得提前订座', fromPollId: winnerId, notifyTargets: ['self'] }, facts, 'r-win-2')
+  assert.equal(duplicate.id, withSupplement.id)
+
+  // Delivered cleanly by worker.
+  f.advance(10_000)
+  const deliverWorker = worker(f)
+  const deliverInstance = deliverWorker.create()
+  try {
+    assert.equal(await deliverInstance.tick(), 1)
+    assert.equal(await deliverInstance.tick(), 1)
+  } finally {
+    await deliverInstance.close()
+  }
+  assert.ok(deliverWorker.messages.some(m => m.includes('投票「周六吃什么」结果提醒：火锅')))
+  assert.ok(deliverWorker.messages.some(m => m.includes('记得提前订座（投票「周六吃什么」胜出：火锅）')))
 })

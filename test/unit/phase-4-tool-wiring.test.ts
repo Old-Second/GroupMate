@@ -90,7 +90,7 @@ test('ordinary group members discover and persist scheduled tasks through the na
   assert.ok(run.snapshot.toolNames.includes('groupPoll'))
   assert.ok(run.snapshot.toolNames.includes('scheduledTask'))
   const outcome = await executeNativeTool(bridge, run, { runId: 'schedule', callId: 'call-schedule', requestedName: 'scheduledTask',
-    arguments: { operation: 'create', id: '', text: '喝水', at: '', timeZone: 'Asia/Shanghai', delaySeconds: 10, intervalSeconds: 0, occurrences: 1, offset: 0, notifyTargets: ['self', '小乙'] } })
+    arguments: { operation: 'create', id: '', text: '喝水', fromPollId: '', at: '', timeZone: 'Asia/Shanghai', delaySeconds: 10, intervalSeconds: 0, occurrences: 1, offset: 0, notifyTargets: ['self', '小乙'] } })
   assert.equal(outcome.result?.status, 'success')
   assert.equal((await store.read()).records[0].content, '喝水')
   assert.equal((await store.read()).records[0].groupId, '9')
