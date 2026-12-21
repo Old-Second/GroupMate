@@ -31,6 +31,10 @@ const defaultConfig = {
   enablePokeReply: true,
   pokeCooldownSeconds: 30,
   pokeBackProbability: 30,
+  groupReportEnabled: true,
+  groupReportAutoHour: 23,
+  groupReportWhitelistGroups: [],
+  atMeTrackerEnabled: true,
   // 每次请求用于确认历史图片是否仍被宿主保留的总预算，0 表示不探测。
   hostImageLinkProbeBudgetMs: 500,
   quoteReply: true,

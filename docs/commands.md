@@ -235,6 +235,8 @@
 | `#chatgpt导出聊天记录` | 主人 | 群聊+私聊 | 否（刻意保留的说明桩） | 还接受 `#chatgpt聊天记录`、`#ChatGPT导出聊天记录`；固定回复当前不支持导出 OpenAI-compatible 聊天记录 |
 | `#GroupMate更新` | 主人 | 群聊+私聊 | 是 | 还接受 `#chatgpt更新`、`#ChatGPT插件更新`、`#GroupMate强制更新` 等大量别名，`#` 可省略；非主人执行会被处理函数拒绝 |
 | `#群表情 [状态\|开启\|关闭\|清空\|删除 <编号>\|解禁 <编号>\|立即打标\|帮助]` | 状态/帮助任意成员；开关/本群删除/清空需当前群管理员或主人；全局操作/解禁/立即打标仅主人 | 群聊 | 是 | `apps/sticker_command.js`，管理群表情包学习开关、库存统计、停用与清理 |
+| `#群聊日报` / `#群聊总结` / `#群聊报告 [今天\|昨天\|前天\|YYYY-MM-DD\|开启\|关闭\|状态]` | 查看任意成员（60s 冷却）；开关需群管理员/群主/主人 | 仅群聊 | 是 | `apps/report.js`，生成本群活跃统计、24h 分布与 AI 话题总结图片日报（失败自动降级纯文本） |
+| `谁艾特我` / `哪个*艾特他` / `清除艾特数据` / `清除全部艾特数据` | 查询与清自己任意成员；清全部需群管理员/群主/主人 | 仅群聊 | 是 | `apps/at_me.js`，查询或清除最近 7 天群内 @ 提及记录（每人最多 20 条） |
 
 非主人发送更新命令时静默返回，不回复。主人只会看到本次启动确认的已加载版本和更新说明。未确认时显示“未知”。强制更新也不会操作 Git 或重启进程。
 
@@ -260,6 +262,7 @@
 | 群记忆自动候选 | `message.group` 事件 | `apps/group_memory_learning.js` 在群聊中被动采集群记忆候选并按 24 小时公示流转，始终返回 `false` 不阻断其他插件 |
 | 群状态变更 | `notice.group` 事件 | `apps/groupmate_notice.js` 在群成员或权限变化时失效在途任务的权限证据，始终返回 `false` 不阻断其他插件 |
 | 群表情包学习 | `message.group` 事件 | `apps/sticker_learning.js` 被动采集群聊动画表情（不收普通照片），累计达到门槛后批量异步视觉打标，始终返回 `false` 不阻断其他插件 |
+| 群艾特监听 | `message.group` 事件 | `apps/at_me_learning.js` 被动记录群内数值 @ 提及（忽略 @全体 与自艾特），始终返回 `false` 不阻断其他插件 |
 | `chatgpt.markdown.convert` | 宿主 handler | `apps/md.js`，`enableMd` 开启时把回复转为 Markdown；需要适配器实现 `segment.markdown` |
 | `chatgpt.button.post` | 宿主 handler | `apps/button.js`，`enableMd` 开启时为回复附加按钮 |
 

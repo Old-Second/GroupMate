@@ -1,0 +1,188 @@
+const BEIJING_OFFSET_MS = 8 * 3_600_000;
+const DAY_MS = 86_400_000;
+const STOPWORDS = new Set([
+    '的', '了', '是', '我', '你', '他', '她', '它', '们', '在', '有', '就', '不', '也', '都', '很', '这', '那',
+    '和', '与', '或', '但', '而', '如果', '因为', '所以', '还是', '不是', '没有', '什么', '怎么', '为什么',
+    '一个', '一下', '这个', '那个', '可以', '觉得', '感觉', '今天', '明天', '昨天', '现在', '已经', '真的',
+    '确实', '哈哈', '哈哈哈', '哈哈哈哈', '呵呵', '嘿嘿', '哦哦', '嗯嗯', '啊啊', '好好', '好的', '行吧',
+    '就是', '然后', '或者', '不过', '虽然', '但是', '应该', '可能', '大概', '其实', '反正', '直接', '出来',
+    '进去', '起来', '下去', '上去', '这么', '那么', '有点', '一点', '一些', '一样', '一直', '一起', '不会',
+    '不能', '不要', '不用', '知道', '看到', '时候', '问题', '东西', '事情', '地方', '大家', '我们', '你们',
+    '他们', '自己', '这样', '那样', '还有', '还是', '是不是', '有没有', 'the', 'and', 'for', 'that', 'this',
+    'with', 'from', 'have', 'http', 'https', 'com', 'cn', 'www', 'img', 'png', 'jpg', 'gif', 'webp'
+]);
+export function beijingParts(ms) {
+    const d = new Date(ms + BEIJING_OFFSET_MS);
+    return Object.freeze({
+        day: d.toISOString().slice(0, 10),
+        hour: d.getUTCHours(),
+        minute: d.getUTCMinutes()
+    });
+}
+export function beijingDayString(ms) {
+    return beijingParts(ms).day;
+}
+function isValidCalendarDay(day) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+    if (match === null)
+        return false;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const date = Number(match[3]);
+    if (year < 2020 || year > 2100 || month < 1 || month > 12 || date < 1 || date > 31)
+        return false;
+    const probe = new Date(Date.UTC(year, month - 1, date));
+    return probe.getUTCFullYear() === year && probe.getUTCMonth() === month - 1 && probe.getUTCDate() === date;
+}
+export function parseReportTargetDay(rawArg, nowMs = Date.now()) {
+    const arg = rawArg.trim();
+    if (arg === '' || arg === '今天' || arg === '今日') {
+        return beijingDayString(nowMs);
+    }
+    if (arg === '昨天' || arg === '昨日') {
+        return beijingDayString(nowMs - DAY_MS);
+    }
+    if (arg === '前天') {
+        return beijingDayString(nowMs - 2 * DAY_MS);
+    }
+    if (isValidCalendarDay(arg)) {
+        return arg;
+    }
+    return null;
+}
+export function filterMessagesForBeijingDay(day, messages) {
+    return Object.freeze(messages.filter(m => beijingDayString(m.timestampMs) === day));
+}
+export function dedupeReportMessages(messages) {
+    const seen = new Set();
+    const out = [];
+    const sorted = [...messages].sort((a, b) => a.timestampMs - b.timestampMs);
+    for (const msg of sorted) {
+        const cleaned = msg.text.replace(/\s+/gu, ' ').trim();
+        if (cleaned === '' || cleaned.startsWith('#'))
+            continue;
+        // Bucket timestamp to 10s so cognition buffer vs OneBot history overlap deduplicates reliably.
+        const bucket = Math.floor(msg.timestampMs / 10_000);
+        const key = `${msg.userId}\u0000${bucket}\u0000${cleaned.slice(0, 64)}`;
+        if (seen.has(key))
+            continue;
+        seen.add(key);
+        out.push(Object.freeze({
+            userId: msg.userId,
+            speakerName: msg.speakerName.trim().slice(0, 24) || msg.userId,
+            text: cleaned.slice(0, 240),
+            timestampMs: msg.timestampMs
+        }));
+    }
+    return Object.freeze(out);
+}
+export function extractReportKeywords(messages, limit = 12) {
+    const freq = new Map();
+    const addTerm = (term) => {
+        const normalized = term.toLowerCase();
+        if (STOPWORDS.has(normalized))
+            return;
+        if (/^\d+$/.test(normalized))
+            return;
+        freq.set(normalized, (freq.get(normalized) ?? 0) + 1);
+    };
+    for (const msg of messages) {
+        const text = msg.text.replace(/https?:\/\/\S+/gi, ' ').replace(/\[[^\]]{1,24}\]/g, ' ');
+        const seenInMsg = new Set();
+        const asciiTokens = text.match(/[A-Za-z][A-Za-z0-9_+#.-]{1,20}/g) ?? [];
+        for (const tok of asciiTokens) {
+            const lower = tok.toLowerCase();
+            if (!seenInMsg.has(lower)) {
+                seenInMsg.add(lower);
+                addTerm(lower);
+            }
+        }
+        const cjkRuns = text.match(/[\u4e00-\u9fff]{2,}/gu) ?? [];
+        for (const run of cjkRuns) {
+            if (run.length === 2) {
+                if (!seenInMsg.has(run)) {
+                    seenInMsg.add(run);
+                    addTerm(run);
+                }
+                continue;
+            }
+            if (run.length <= 4 && !seenInMsg.has(run)) {
+                seenInMsg.add(run);
+                addTerm(run);
+            }
+            for (let i = 0; i <= run.length - 2; i += 1) {
+                const gram = run.slice(i, i + 2);
+                if (!seenInMsg.has(gram)) {
+                    seenInMsg.add(gram);
+                    addTerm(gram);
+                }
+            }
+        }
+    }
+    return Object.freeze([...freq.entries()]
+        .filter(([, count]) => count >= 2)
+        .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length || a[0].localeCompare(b[0]))
+        .slice(0, limit)
+        .map(([word, count]) => Object.freeze({ word, count })));
+}
+export function computeGroupReportStats(day, messages) {
+    const dayMessages = filterMessagesForBeijingDay(day, messages);
+    const hourly = new Array(24).fill(0);
+    const speakers = new Map();
+    let totalChars = 0;
+    let nightOwlCount = 0;
+    for (const msg of dayMessages) {
+        const chars = [...msg.text].length;
+        totalChars += chars;
+        const { hour } = beijingParts(msg.timestampMs);
+        hourly[hour] = (hourly[hour] ?? 0) + 1;
+        if (hour >= 0 && hour < 6)
+            nightOwlCount += 1;
+        const existing = speakers.get(msg.userId);
+        if (existing !== undefined) {
+            existing.count += 1;
+            existing.chars += chars;
+            if (msg.speakerName.trim() !== '')
+                existing.name = msg.speakerName.trim().slice(0, 24);
+        }
+        else {
+            speakers.set(msg.userId, {
+                name: msg.speakerName.trim().slice(0, 24) || '群友',
+                count: 1,
+                chars
+            });
+        }
+    }
+    let peakHour = 0;
+    let peakHourCount = 0;
+    for (let h = 0; h < 24; h += 1) {
+        if (hourly[h] > peakHourCount) {
+            peakHourCount = hourly[h];
+            peakHour = h;
+        }
+    }
+    const totalMessages = dayMessages.length;
+    const topSpeakers = Object.freeze([...speakers.entries()]
+        .sort((a, b) => b[1].count - a[1].count || b[1].chars - a[1].chars)
+        .slice(0, 8)
+        .map(([userId, stat]) => Object.freeze({
+        userId,
+        name: stat.name,
+        count: stat.count,
+        chars: stat.chars,
+        sharePercent: totalMessages > 0 ? Math.round((stat.count / totalMessages) * 1000) / 10 : 0
+    })));
+    return Object.freeze({
+        day,
+        totalMessages,
+        totalChars,
+        activeUsers: speakers.size,
+        avgChars: totalMessages > 0 ? Math.round((totalChars / totalMessages) * 10) / 10 : 0,
+        hourlyCounts: Object.freeze(hourly),
+        peakHour,
+        peakHourCount,
+        nightOwlCount,
+        topSpeakers,
+        topKeywords: extractReportKeywords(dayMessages, 12)
+    });
+}

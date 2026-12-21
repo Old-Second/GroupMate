@@ -1,0 +1,108 @@
+import { parseReportTargetDay } from './report/group-report-stats.js'
+import type { GroupReportService } from './report/group-report-service.js'
+import type { GroupReportCommandInput } from './report/report-ports.js'
+
+function normalizeId (value: unknown): string {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value)
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (/^[1-9]\d{0,19}$/.test(trimmed)) return trimmed
+  }
+  return ''
+}
+
+async function isAdminOrOwnerOrMaster (event: Record<string, unknown>, groupId: string, userId: string): Promise<boolean> {
+  if (event.isMaster === true) return true
+  const bot = event.bot !== null && typeof event.bot === 'object' ? event.bot as Record<string, unknown> : undefined
+  if (typeof bot?.getGroupMemberInfo === 'function') {
+    try {
+      const info = await (bot.getGroupMemberInfo as (g: number | string, u: number | string, noCache?: boolean) => Promise<unknown>)
+        .call(bot, Number(groupId) || groupId, Number(userId) || userId, true) as Record<string, unknown> | null
+      const role = typeof info?.role === 'string' ? info.role : ''
+      if (role === 'admin' || role === 'owner') return true
+      if (role !== '') return false
+    } catch { /* fall through to sender role */ }
+  }
+  const sender = event.sender !== null && typeof event.sender === 'object'
+    ? event.sender as Record<string, unknown>
+    : {}
+  return sender.role === 'admin' || sender.role === 'owner'
+}
+
+export function createYunzaiReportController (service: GroupReportService) {
+  return Object.freeze({
+    async handle (input: GroupReportCommandInput): Promise<boolean> {
+      const ev = input.event !== null && typeof input.event === 'object'
+        ? input.event as Record<string, unknown>
+        : null
+      if (ev === null || ev.isGroup !== true) {
+        await input.replyText('请在群聊中使用群聊日报命令。')
+        return true
+      }
+      const groupId = normalizeId(ev.group_id)
+      const userId = normalizeId(ev.user_id ?? (ev.sender as Record<string, unknown> | undefined)?.user_id)
+      if (groupId === '' || userId === '') {
+        await input.replyText('无法识别当前群或成员身份。')
+        return true
+      }
+
+      const rawArg = input.text.replace(/^#群聊(?:日报|总结|报告)/, '').trim()
+      if (rawArg === '状态') {
+        await input.replyText(await service.getGroupStatusText(groupId))
+        return true
+      }
+      if (rawArg === '开启' || rawArg === '关闭') {
+        const allowed = await isAdminOrOwnerOrMaster(ev, groupId, userId)
+        if (!allowed) {
+          await input.replyText('仅群管理员、群主或机器人主人可以开关本群群聊日报。')
+          return true
+        }
+        const enable = rawArg === '开启'
+        await service.setGroupEnabled(groupId, enable)
+        await input.replyText(enable ? '已开启本群群聊日报（含每日自动推送）。' : '已关闭本群群聊日报。')
+        return true
+      }
+
+      const targetDay = parseReportTargetDay(rawArg, service.nowMs())
+      if (targetDay === null) {
+        await input.replyText('日期格式无效，支持：今天、昨天、前天 或 YYYY-MM-DD（也支持 开启/关闭/状态）。')
+        return true
+      }
+
+      const group = ev.group !== null && typeof ev.group === 'object'
+        ? ev.group as Record<string, unknown>
+        : {}
+      const groupName = typeof ev.group_name === 'string' && ev.group_name.trim() !== ''
+        ? ev.group_name.trim()
+        : (typeof group.name === 'string' && group.name.trim() !== '' ? group.name.trim() : `群${groupId}`)
+
+      const outcome = await service.runManual({
+        event: ev,
+        groupId,
+        groupName,
+        targetDay
+      })
+      if (outcome.kind === 'cooldown') {
+        await input.replyText(`群聊日报生成冷却中，请 ${outcome.waitSeconds} 秒后再试。`)
+        return true
+      }
+      if (outcome.kind === 'busy') {
+        await input.replyText('本群正在生成群聊日报，请稍候再试。')
+        return true
+      }
+      const { report } = outcome
+      if (report.stats.totalMessages === 0) {
+        await input.replyText(`${targetDay} 暂无可用的群聊消息记录。`)
+        return true
+      }
+      if (report.image !== null) {
+        try {
+          await input.replyImage(report.image)
+          return true
+        } catch { /* fall back to text */ }
+      }
+      await input.replyText(report.text)
+      return true
+    }
+  })
+}

@@ -1,6 +1,11 @@
+import { configureProductionAtMePortV1, createAtMeTracker, createYunzaiAtMePort } from '../at-me-tracker.js';
 import { resolveYunzaiGroupHistoryCursor } from '../agent-service-bridge.js';
 import { configureAuxiliaryCompletionService } from '../auxiliary-completion-service.js';
 import { fetchPaginatedGroupHistory } from '../cognition/cognition-service.js';
+import { renderGroupReportImage } from '../report/group-report-renderer.js';
+import { GroupReportService } from '../report/group-report-service.js';
+import { configureProductionGroupReportPortV1 } from '../report/report-ports.js';
+import { createYunzaiReportController } from '../yunzai-report-controller.js';
 import { configureProductionGroupMemoryObservationPortV1 } from '../group-memory-observation.js';
 import { resolveOpenAICompatibleModelRuntimeConfig } from '../model-runtime-config.js';
 import { configureProductionPersonalMemoryCommandPortV1 } from '../personal-memory-command.js';
@@ -382,6 +387,73 @@ export async function bootstrapGroupMateHost(dependencies) {
     });
     const startupInventory = await productionAgent.inspectStartupInventory();
     runtimeLogger.info(Object.freeze({ event: 'groupmate.run.startup_inventory', ...startupInventory }));
+    try {
+        const atMeTracker = createAtMeTracker({
+            redis: redisClient,
+            enabled: () => config.atMeTrackerEnabled !== false
+        });
+        configureProductionAtMePortV1(createYunzaiAtMePort(atMeTracker));
+    }
+    catch {
+        runtimeLogger.error(Object.freeze({
+            event: 'groupmate.at_me.initialization_failure',
+            code: 'construction_failed'
+        }));
+    }
+    try {
+        const groupReportService = new GroupReportService({
+            redis: redisClient,
+            config: () => config,
+            cognitionStore: personalMemoryRuntime?.cognition?.store,
+            loadHistory: loadHostGroupHistory,
+            loadScheduledTarget: async (groupId, limit) => {
+                const bot = botPicker.pick(configuredBotId({}));
+                const group = bot?.pickGroup?.(Number(groupId) || groupId);
+                if (group === undefined || typeof group.sendMsg !== 'function')
+                    return null;
+                const history = typeof group.getChatHistory === 'function'
+                    ? await fetchPaginatedGroupHistory({
+                        getChatHistory: async (cursor, count) => await group.getChatHistory(cursor, count),
+                        initialCursor: 0,
+                        targetCount: limit,
+                        pageSize: 100,
+                        maxPages: 10
+                    }).catch(() => [])
+                    : [];
+                const seg = dependencies.segment();
+                return {
+                    groupName: typeof group.name === 'string' && group.name.trim() !== '' ? group.name.trim() : `群${groupId}`,
+                    history,
+                    sendImage: async (buf) => {
+                        if (typeof seg?.image !== 'function')
+                            throw new Error('segment.image unavailable');
+                        await group.sendMsg(seg.image(buf));
+                    },
+                    sendText: async (text) => {
+                        await group.sendMsg(text);
+                    }
+                };
+            },
+            analyzer: {
+                adapter: modelPort,
+                model: () => normalizedText(config.model, 128)
+            },
+            renderImage: async (html) => await renderGroupReportImage(html, {
+                manager: dependencies.loadBrowserManager,
+                timeoutMs: () => config.chromeTimeoutMS,
+                closeBrowserAfterRender: () => config.closeBrowserAfterRender !== false,
+                onRelease: event => runtimeLogger.info(event)
+            })
+        });
+        const reportController = createYunzaiReportController(groupReportService);
+        configureProductionGroupReportPortV1(reportController);
+    }
+    catch {
+        runtimeLogger.error(Object.freeze({
+            event: 'groupmate.report.initialization_failure',
+            code: 'construction_failed'
+        }));
+    }
     const { files, apps } = await loadHostApps({
         files: dependencies.listAppFiles(resolvePluginPath('apps')),
         importAppModule: dependencies.importAppModule,

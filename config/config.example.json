@@ -192,6 +192,10 @@
     "艹"
   ],
   "bymFuckBlacklist": [],
+  "groupReportEnabled": true,
+  "groupReportAutoHour": 23,
+  "groupReportWhitelistGroups": [],
+  "atMeTrackerEnabled": true,
   "sunoSessToken": "",
   "sunoClientToken": "",
   "enableChatSuno": false

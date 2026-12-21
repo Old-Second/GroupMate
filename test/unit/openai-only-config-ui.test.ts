@@ -291,6 +291,10 @@ const requiredGuobaFields = [
   'enablePokeReply',
   'pokeCooldownSeconds',
   'pokeBackProbability',
+  'groupReportEnabled',
+  'groupReportAutoHour',
+  'groupReportWhitelistGroups',
+  'atMeTrackerEnabled',
   'bymFuckList',
   'bymFuckBlacklist',
   'sunoSessToken',
@@ -340,7 +344,8 @@ const expectedGuobaGroups = [
       'enableBYM', 'bymRecognizeLeadingAlias', 'participationMode', 'participationActiveGroups', 'bymRate', 'bymSmartGateEnabled', 'bymCooldownSeconds', 'bymGateSampleRate', 'bymGateModel', 'bymDisableGroup', 'bymThinkingMode',
       'bymReasoningEffort', 'bymPreset', 'bymFuckList', 'bymFuckBlacklist',
       'bymFuckPrompt', 'bymFuckRecall', 'bymFuckRecallTime',
-      'enablePokeReply', 'pokeCooldownSeconds', 'pokeBackProbability'
+      'enablePokeReply', 'pokeCooldownSeconds', 'pokeBackProbability',
+      'groupReportEnabled', 'groupReportAutoHour', 'groupReportWhitelistGroups', 'atMeTrackerEnabled'
     ]
   },
   {

@@ -254,7 +254,8 @@ export function normalizeGuobaConfigValue (key: string, value: unknown): unknown
     return Object.freeze([...value])
   }
   if (key === 'aiHeavyFeatureWhitelistGroups' || key === 'cognitionWhitelistGroups' ||
-    key === 'stickerWhitelistGroups' || key === 'groupLearningWhitelistGroups') {
+    key === 'stickerWhitelistGroups' || key === 'groupLearningWhitelistGroups' ||
+    key === 'groupReportWhitelistGroups') {
     if (!Array.isArray(value) || value.length > 128 || value.some(group => typeof group !== 'string' || !/^[1-9]\d{0,19}$/.test(group)) ||
       new Set(value).size !== value.length) throw new TypeError('高消耗 AI 功能群白名单配置无效，请填入有效群号且勿重复。')
     return Object.freeze([...value])
@@ -388,7 +389,8 @@ export function normalizeGuobaConfigValue (key: string, value: unknown): unknown
     return value
   }
 
-  if (key === 'lazyHistoryImages' || key === 'naturalBubbleSplit' || key === 'enablePokeReply' || key === 'bymSmartGateEnabled') {
+  if (key === 'lazyHistoryImages' || key === 'naturalBubbleSplit' || key === 'enablePokeReply' ||
+    key === 'bymSmartGateEnabled' || key === 'groupReportEnabled' || key === 'atMeTrackerEnabled') {
     if (typeof value !== 'boolean') {
       throw new TypeError('聊天交互开关配置无效。')
     }
@@ -408,7 +410,8 @@ export function normalizeGuobaConfigValue (key: string, value: unknown): unknown
     pokeCooldownSeconds: [5, 600, '戳一戳回应冷却'],
     pokeBackProbability: [0, 100, '戳一戳反戳概率'],
     bymCooldownSeconds: [0, 600, '随机参与礼貌冷却'],
-    bymGateSampleRate: [0, 100, '智能门控预筛采样率']
+    bymGateSampleRate: [0, 100, '智能门控预筛采样率'],
+    groupReportAutoHour: [0, 23, '群聊日报自动推送小时']
   }
   const interactionBound = interactionBounds[key]
   if (interactionBound !== undefined) {

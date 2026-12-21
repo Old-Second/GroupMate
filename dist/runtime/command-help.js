@@ -4,7 +4,7 @@ const helpRule = (choices) => `^#?(chatgpt)(${choices})?指令表(帮助|搜索(
 export const commandHelpRule = helpRule('对话|管理|娱乐|绘图|人物设定|聊天记录');
 function visiblePlugin(name) {
     return (/^chatgpt/i.test(name) && name !== 'ChatGPT-Plugin 聊天记录') ||
-        /^GroupMate (?:工具审批|对话偏好|主人诊断|长期记忆|群表情包管理|帮助)$/.test(name);
+        /^GroupMate (?:工具审批|对话偏好|主人诊断|长期记忆|群表情包管理|群聊日报|艾特记录|帮助)$/.test(name);
 }
 // TRSS already holds the initialized plugin. Older loaders exposed only the constructor.
 function registeredPlugin(entry) {

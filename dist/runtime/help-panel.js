@@ -88,6 +88,16 @@ export function buildHelpPanelData(toggleMode) {
                     icon: 'destroy',
                     title: '#群表情 删除 <编号> / 清空',
                     desc: '停用单张表情或清空本群关联记录（主人支持全局管理与立即打标）'
+                }),
+                Object.freeze({
+                    icon: 'list',
+                    title: '#群聊日报 [今天|昨天|YYYY-MM-DD]',
+                    desc: '生成本群每日活跃统计与 AI 话题总结卡片（支持 开启/关闭/状态）'
+                }),
+                Object.freeze({
+                    icon: 'eye',
+                    title: '谁艾特我 / 清除艾特数据',
+                    desc: '查看最近 7 天在群里谁 @ 了你（管理员可清除全部艾特数据）'
                 })
             ])
         }),

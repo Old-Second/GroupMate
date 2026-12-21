@@ -125,6 +125,10 @@ export function buildGuobaSchemas({ vitsRoleOptions, voicevoxRoleOptions, azureR
         field('enablePokeReply', '响应群内戳一戳', '开启后被群友戳一戳时短句回应（受群静音与冷却限制）。', 'Switch'),
         field('pokeCooldownSeconds', '戳一戳回应冷却（秒）', '同一群两次戳一戳回应的最小间隔（默认 30，范围 5–600）。', 'InputNumber', { min: 5, max: 600 }),
         field('pokeBackProbability', '戳一戳反戳概率（%）', '回应戳一戳后顺手反戳对方的概率（默认 30，0–100）。', 'InputNumber', { min: 0, max: 100 }),
+        field('groupReportEnabled', '群聊日报与每日总结', '开启后支持 #群聊日报 / #群聊总结 / #群聊报告，并在每日设定小时约 50 分自动推送（单群可用 #群聊日报 关闭）。', 'Switch'),
+        field('groupReportAutoHour', '群聊日报自动推送小时（北京时间）', '默认 23 点（即 23:50 左右自动推送当日统计与总结，范围 0–23；当日消息不足 15 条自动跳过）。', 'InputNumber', { min: 0, max: 23 }),
+        field('groupReportWhitelistGroups', '群聊日报自动推送白名单群', '空列表表示默认允许所有群；填入群号后仅白名单内的群默认开启自动日报（仍受单群开关控制）。', 'GTags', { allowAdd: true, closable: true }),
+        field('atMeTrackerEnabled', '谁艾特我记录追踪', '开启后在群内被动记录 @ 提及（保留 7 天、每人最多 20 条），支持“谁艾特我”和“清除艾特数据”。', 'Switch'),
         divider('长期记忆'),
         field('personalMemoryMode', '长期记忆模式', '默认自动：私聊和所有群默认注入个人记忆与群记忆，普通回复成功后记录可信的稳定本人事实，不需要用户审批。用户发送“#长期记忆 关闭”停止本人参与；群管理员发送“#群记忆 关闭”或“#群文化 关闭”停止当前群，关闭状态跨重启保留。显式模式只处理主动管理命令；影子候选不用于回答；完全关闭停用全部长期记忆。抽取产生独立模型用量，修改后需重启。', 'Select', {
             options: [
