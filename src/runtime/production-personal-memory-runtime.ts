@@ -832,20 +832,20 @@ export async function createProductionPersonalMemoryRuntimeV1 (
             const canonicalRefs = [...personalRefs, ...groupRefs]
             const policy = groupRefs.length === 0 ? null : groupMemory.policy(typed.event)
             if (groupRefs.length > 0 && policy === null) return null
-            const canonicalStamp = canonicalRefs.length === 0
+            const canonicalStamp = canonicalRefs.length === 0 && cognitionRefs.length > 0
               ? 'cognition-only'
               : canonicalMemoryAuthorityStamp(boundaryDatabase, canonicalRefs, {
                   mode: options.deploymentMode(), groupPolicy: policy
                 })
             if (canonicalStamp === null) return null
             if (cognitionRefs.length === 0) return canonicalStamp
-            const cogHash = createHash('sha256')
+            return createHash('sha256')
+              .update('groupmate.cognition.authority.v1\0')
               .update(JSON.stringify({
                 canonicalStamp,
                 cognitionRefs: cognitionRefs.map(r => `${r.namespaceRef}:${r.memoryId}:${r.revisionHash}`)
               }))
               .digest('hex')
-            return `cognition:${cogHash}`
           } catch { return null }
         },
         recall: async (input: unknown, signal?: AbortSignal) => {

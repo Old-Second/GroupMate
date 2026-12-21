@@ -5,6 +5,7 @@ import path from 'node:path'
 import test from 'node:test'
 import type { ModelRequest, ModelTurn } from '../../src/agent/model/model-adapter.js'
 import { parseMemoryRetrievalResultV2 } from '../../src/agent/memory/memory-retrieval.js'
+import { parseContextDependencyProof } from '../../src/agent/context/ContextDependency.js'
 import { projectMemoryRetrievalContextOutcomeV2 } from '../../src/agent/memory/memory-context-projection.js'
 import { ToolPolicyEngine } from '../../src/agent/tools/policy-engine.js'
 import { ToolRegistry } from '../../src/agent/tools/tool-registry.js'
@@ -468,6 +469,50 @@ test('manual #群记忆 立即归纳 / 立刻归纳 starts history pull from cur
     assert.match(replies[0]!, /日常交流群/)
     assert.match(replies[0]!, /活跃成员画像（显示 1\/1 人，按 QQ 号绑定身份）/)
     assert.match(replies[0]!, /小李：群主，活跃组织者/)
+
+    // Verify recallSource.recall + recallSource.authority produce a valid 64-hex ContextDependencyProof
+    // when cognition candidates are present (regression test for failed_run_create on cognition: prefix).
+    const recallInput = {
+      request: {
+        sessionAddress: {
+          adapter: 'qq',
+          botId: '10000',
+          scope: { kind: 'group_user', groupId: '93001', userId: '70001' }
+        },
+        createdAt: new Date().toISOString()
+      },
+      messageEvidence: { currentRequestText: '你好' },
+      event: {
+        isGroup: true,
+        group_id: '93001',
+        user_id: '70001',
+        self_id: '10000',
+        group_name: '测试群',
+        sender: { nickname: '测试群友' },
+        bot: {
+          pickGroup: () => ({
+            pickMember: (uid: string) => ({
+              getInfo: async () => ({ user_id: Number(uid), role: 'member', join_time: 1700000000 })
+            })
+          })
+        }
+      },
+      queryText: '你好'
+    }
+    const recalled = parseMemoryRetrievalResultV2(await runtime.recallSource.recall(recallInput))
+    assert.equal(recalled.status, 'completed')
+    assert.ok(recalled.candidates.length > 0)
+    const refs = recalled.candidates.map(c => ({
+      namespaceRef: c.namespaceRef,
+      memoryId: c.memoryId,
+      revision: c.revision,
+      revisionHash: c.revisionHash
+    }))
+    assert.ok(runtime.recallSource.authority !== undefined)
+    const stamp = await runtime.recallSource.authority(recallInput, refs, new AbortController().signal)
+    assert.ok(typeof stamp === 'string' && /^[a-f0-9]{64}$/.test(stamp), `authorityStamp must be 64-hex sha256, got ${String(stamp)}`)
+    const proof = parseContextDependencyProof({ schemaVersion: 1, memories: refs, authorityStamp: stamp })
+    assert.equal(proof.authorityStamp, stamp)
 
     // When a new group already has 2 buffered messages (and no profile yet),
     // running `#群记忆 立即归纳` without an explicit count STILL pulls history and deduplicates!
