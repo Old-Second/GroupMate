@@ -149,6 +149,7 @@ import {
   OwnerDiagnostics,
   type ObservationPipelineSnapshotV1
 } from './observability/owner-diagnostics.js'
+import { groupMateRelease } from './host/loaded-release.js'
 import { YunzaiDiagnosticsController } from './yunzai-diagnostics-controller.js'
 import {
   createConversationPreferenceController,
@@ -1114,6 +1115,7 @@ export function createProductionYunzaiAgent (
     currentLevel: () => observability.currentLevel(),
     ...(usageWindow === undefined ? {} : { usage: () => usageWindow.snapshot() }),
     pipeline: () => observability.pipelineSnapshot(),
+    loadedRelease: () => groupMateRelease.read(),
     logger: options.bridge.logger
   }))
   const conversationPreferenceController = createConversationPreferenceController<YunzaiMessageEvent>({

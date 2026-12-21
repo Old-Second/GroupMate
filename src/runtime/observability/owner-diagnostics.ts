@@ -1,4 +1,5 @@
 import { memoryActivityLines, type MemoryActivity } from './memory-activity.js'
+import type { LoadedRelease } from '../host/loaded-release.js'
 import { RUN_REF_PATTERN } from '../../agent/run/run-reference.js'
 import type { PresentationModelCostV1 } from '../../agent/contracts/presentation-trace.js'
 import type { ObservabilityLevel } from './trace-policy.js'
@@ -71,6 +72,7 @@ export interface OwnerDiagnosticsOptions {
   /** Absent when per-identity aggregation is turned off. */
   readonly usage?: () => UsageAggregateSnapshotV1
   readonly pipeline?: () => ObservationPipelineSnapshotV1
+  readonly loadedRelease?: () => LoadedRelease | null
   readonly logger?: OwnerDiagnosticLogger
 }
 
@@ -255,6 +257,7 @@ export class OwnerDiagnostics {
   readonly #currentLevel: () => ObservabilityLevel
   readonly #usage?: () => UsageAggregateSnapshotV1
   readonly #pipeline?: () => ObservationPipelineSnapshotV1
+  readonly #loadedRelease?: () => LoadedRelease | null
   readonly #logger?: OwnerDiagnosticLogger
 
   constructor (options: OwnerDiagnosticsOptions) {
@@ -263,6 +266,7 @@ export class OwnerDiagnostics {
     this.#currentLevel = options.currentLevel
     this.#usage = options.usage
     this.#pipeline = options.pipeline
+    this.#loadedRelease = options.loadedRelease
     this.#logger = options.logger
   }
 
@@ -311,8 +315,10 @@ export class OwnerDiagnostics {
           )} 字节`,
           ...recentLines(recent)
         ]
+    const releaseLines = this.#releaseLines()
     return this.#finish('status', response('status', [
       'GroupMate 状态',
+      ...releaseLines,
       `可观测性：${levelLabel(level)}`,
       `活动任务：${gauge(snapshot, 'groupmate.agent.admission', 'state', 'active')}`,
       `排队任务：${gauge(snapshot, 'groupmate.agent.admission', 'state', 'queued')}`,
@@ -497,6 +503,19 @@ export class OwnerDiagnostics {
       replayText(replay.report),
       INSPECT_MAXIMUM_CODE_POINTS
     ))
+  }
+
+  #releaseLines (): readonly string[] {
+    if (this.#loadedRelease === undefined) return Object.freeze([])
+    try {
+      const release = this.#loadedRelease()
+      if (release === null) return Object.freeze(['版本：未核验'])
+      return Object.freeze([
+        `版本：${release.version}（${release.commit.slice(0, 7)}，加载于 ${new Date(release.loadedAt).toISOString()}）`
+      ])
+    } catch {
+      return Object.freeze(['版本：未核验'])
+    }
   }
 
   #costLines (): readonly string[] {

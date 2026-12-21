@@ -41,6 +41,7 @@ import { RunObservationPolicyGate } from './observability/run-observation-policy
 import { SafeObservationFailureLogLimiter, createPresentationObservationLog, createRequestObservationLog } from './observability/safe-observation-logging.js';
 import { TraceRecorder } from './observability/trace-recorder.js';
 import { OwnerDiagnostics } from './observability/owner-diagnostics.js';
+import { groupMateRelease } from './host/loaded-release.js';
 import { YunzaiDiagnosticsController } from './yunzai-diagnostics-controller.js';
 import { createConversationPreferenceController } from './yunzai-conversation-preference-controller.js';
 import { conversationPreferencesEnabled, createRedisConversationPreferenceStore } from './conversation-preferences.js';
@@ -804,6 +805,7 @@ export function createProductionYunzaiAgent(options) {
         currentLevel: () => observability.currentLevel(),
         ...(usageWindow === undefined ? {} : { usage: () => usageWindow.snapshot() }),
         pipeline: () => observability.pipelineSnapshot(),
+        loadedRelease: () => groupMateRelease.read(),
         logger: options.bridge.logger
     }));
     const conversationPreferenceController = createConversationPreferenceController({

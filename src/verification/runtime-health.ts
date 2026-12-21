@@ -1,9 +1,19 @@
 import type { DeliveryErrorCode } from '../runtime/presentation/presentation-result.js'
 
 export type Reading = boolean | null
-type Status = 'healthy' | 'unhealthy' | 'unknown' | 'quiet'
-type Signal = 'probe' | 'process' | 'login' | 'identity' | 'channel' | 'release' | 'delivery' | 'disk' | 'memory'
-type Event = Readonly<{ at: number, signal: Signal, kind: 'alert' | 'recovered' }>
+export type RuntimeHealthStatus = 'healthy' | 'unhealthy' | 'unknown' | 'quiet'
+export type RuntimeHealthSignal = 'probe' | 'process' | 'login' | 'identity' | 'channel' | 'release' | 'delivery' | 'disk' | 'memory'
+export type RuntimeHealthEvent = Readonly<{ at: number, signal: RuntimeHealthSignal, kind: 'alert' | 'recovered' }>
+export interface RuntimeHealthReport {
+  readonly at: number
+  readonly readings: Readonly<Record<RuntimeHealthSignal, RuntimeHealthStatus>>
+  readonly disk: ReturnType<typeof assessDisk>
+  readonly lastDeliveryAt: number | null
+  readonly events: readonly RuntimeHealthEvent[]
+}
+type Status = RuntimeHealthStatus
+type Signal = RuntimeHealthSignal
+type Event = RuntimeHealthEvent
 export type Delivery = Readonly<{ at: number, sent: Reading }>
 export interface RuntimeSample {
   process: Reading

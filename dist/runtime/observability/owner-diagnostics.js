@@ -149,6 +149,7 @@ export class OwnerDiagnostics {
     #currentLevel;
     #usage;
     #pipeline;
+    #loadedRelease;
     #logger;
     constructor(options) {
         this.#metrics = options.metrics;
@@ -156,6 +157,7 @@ export class OwnerDiagnostics {
         this.#currentLevel = options.currentLevel;
         this.#usage = options.usage;
         this.#pipeline = options.pipeline;
+        this.#loadedRelease = options.loadedRelease;
         this.#logger = options.logger;
     }
     async status(input) {
@@ -183,8 +185,10 @@ export class OwnerDiagnostics {
                 `轨迹：${gauge(snapshot, 'groupmate.observation.store_records', 'kind', 'trace')} 条 / ${gauge(snapshot, 'groupmate.observation.store_bytes', 'kind', 'trace')} 字节`,
                 ...recentLines(recent)
             ];
+        const releaseLines = this.#releaseLines();
         return this.#finish('status', response('status', [
             'GroupMate 状态',
+            ...releaseLines,
             `可观测性：${levelLabel(level)}`,
             `活动任务：${gauge(snapshot, 'groupmate.agent.admission', 'state', 'active')}`,
             `排队任务：${gauge(snapshot, 'groupmate.agent.admission', 'state', 'queued')}`,
@@ -312,6 +316,21 @@ export class OwnerDiagnostics {
         if (replay.kind !== 'replayed')
             return this.#finish('inspect', response('corrupt', '该运行轨迹已损坏', INSPECT_MAXIMUM_CODE_POINTS));
         return this.#finish('inspect', response('found', replayText(replay.report), INSPECT_MAXIMUM_CODE_POINTS));
+    }
+    #releaseLines() {
+        if (this.#loadedRelease === undefined)
+            return Object.freeze([]);
+        try {
+            const release = this.#loadedRelease();
+            if (release === null)
+                return Object.freeze(['版本：未核验']);
+            return Object.freeze([
+                `版本：${release.version}（${release.commit.slice(0, 7)}，加载于 ${new Date(release.loadedAt).toISOString()}）`
+            ]);
+        }
+        catch {
+            return Object.freeze(['版本：未核验']);
+        }
     }
     #costLines() {
         if (this.#usage === undefined)

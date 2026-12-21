@@ -419,3 +419,31 @@ test('only the authorized metrics report exposes aggregate memory stages and nev
   assert.equal(degraded.kind, 'metrics')
   assert.doesNotMatch(degraded.text, /private diagnostic|记忆分阶段/)
 })
+
+test('status shows verified loaded release or unverified label only after authorization', async () => {
+  let releaseReads = 0
+  const make = (release: { version: string, commit: string, loadedAt: number } | null) => new OwnerDiagnostics({
+    metrics: Object.freeze({ snapshot: async () => metrics }),
+    traceStore: Object.freeze({
+      load: async () => ({ kind: 'not_retained' as const }),
+      listRecent: async () => Object.freeze([])
+    }),
+    currentLevel: () => 'basic',
+    loadedRelease: () => {
+      releaseReads += 1
+      return release
+    }
+  })
+
+  const denied = await make({ version: '2.0.0', commit: 'a'.repeat(40), loadedAt: Date.parse('2026-12-22T00:00:00Z') }).status({ authorized: false })
+  assert.equal(denied.kind, 'forbidden')
+  assert.equal(releaseReads, 0)
+
+  const verified = await make({ version: '2.0.0', commit: 'abcdef1234567890abcdef1234567890abcdef12', loadedAt: Date.parse('2026-12-22T00:00:00Z') }).status({ authorized: true })
+  assert.equal(verified.kind, 'status')
+  assert.match(verified.text, /版本：2\.0\.0（abcdef1，加载于 2026-12-22T00:00:00\.000Z）/)
+
+  const unverified = await make(null).status({ authorized: true })
+  assert.equal(unverified.kind, 'status')
+  assert.match(unverified.text, /版本：未核验/)
+})
