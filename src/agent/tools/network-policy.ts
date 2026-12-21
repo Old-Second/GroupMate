@@ -176,7 +176,7 @@ function validatePolicy (policy: NetworkRequestPolicy): void {
   }
 }
 
-function withAbort<T> (operation: Promise<T>, signal: AbortSignal): Promise<T> {
+export function withNetworkAbort<T> (operation: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
     const onAbort = (): void => {
       cleanup()
@@ -247,7 +247,7 @@ export class NetworkPolicy {
       addresses = [{ address: hostname, family }]
     } else {
       try {
-        addresses = await withAbort(this.#resolve(hostname, signal), signal)
+        addresses = await withNetworkAbort(this.#resolve(hostname, signal), signal)
       } catch (error) {
         if (error instanceof NetworkPolicyError) throw error
         if (signal.aborted) throw new NetworkPolicyError('network_cancelled')

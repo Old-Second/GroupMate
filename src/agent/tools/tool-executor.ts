@@ -165,11 +165,34 @@ function safeCallId (value: unknown): string {
     : 'invalid-call'
 }
 
+const SAME_RUN_READ_CACHE_TOOLS = new Set(['search', 'website'])
+const MAX_SAME_RUN_READ_CACHE_ENTRIES = 64
+
 export class ToolExecutor implements ToolRuntime {
   readonly #options: ToolExecutorOptions
+  readonly #sameRunReadCache = new Map<string, ToolResult>()
 
   constructor (options: ToolExecutorOptions) {
     this.#options = options
+  }
+
+  #sameRunCacheKey (
+    definition: ToolDefinition,
+    call: ToolCall,
+    prepared: SerializablePreparedCapability
+  ): string | null {
+    if (definition.effect !== 'read_only' || !SAME_RUN_READ_CACHE_TOOLS.has(definition.name)) {
+      return null
+    }
+    return `${call.runId}:${call.snapshotId}:${definition.name}:${prepared.argumentHash}`
+  }
+
+  #rememberSameRunRead (cacheKey: string, result: ToolResult): void {
+    if (this.#sameRunReadCache.size >= MAX_SAME_RUN_READ_CACHE_ENTRIES && !this.#sameRunReadCache.has(cacheKey)) {
+      const oldest = this.#sameRunReadCache.keys().next().value
+      if (oldest !== undefined) this.#sameRunReadCache.delete(oldest)
+    }
+    this.#sameRunReadCache.set(cacheKey, result)
   }
 
   async #audit (
@@ -562,6 +585,18 @@ export class ToolExecutor implements ToolRuntime {
       return failedResult('tool_control_unavailable')
     }
 
+    const sameRunKey = this.#sameRunCacheKey(definition, call, prepared)
+    if (sameRunKey !== null) {
+      const cached = this.#sameRunReadCache.get(sameRunKey)
+      if (cached !== undefined) {
+        await this.#tryAudit('completed', definition, auditRequest, {
+          outputBytes: Buffer.byteLength(JSON.stringify(cached), 'utf8'),
+          startedAt
+        })
+        return cached
+      }
+    }
+
     const recordUnknownOutcome = async (): Promise<void> => {
       if (definition.idempotency !== 'none') {
         try {
@@ -634,6 +669,9 @@ export class ToolExecutor implements ToolRuntime {
         await this.#options.idempotencyStore.complete(
           key, stored, idempotencyTtlSeconds
         )
+      }
+      if (sameRunKey !== null && result.status === 'success') {
+        this.#rememberSameRunRead(sameRunKey, result)
       }
       await this.#tryAudit(
         result.status === 'success' ? 'completed' : 'failed',

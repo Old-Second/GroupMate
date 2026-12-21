@@ -123,7 +123,7 @@ function validatePolicy(policy) {
         throw new TypeError('fixed host policy is invalid');
     }
 }
-function withAbort(operation, signal) {
+export function withNetworkAbort(operation, signal) {
     return new Promise((resolve, reject) => {
         const onAbort = () => {
             cleanup();
@@ -191,7 +191,7 @@ export class NetworkPolicy {
         }
         else {
             try {
-                addresses = await withAbort(this.#resolve(hostname, signal), signal);
+                addresses = await withNetworkAbort(this.#resolve(hostname, signal), signal);
             }
             catch (error) {
                 if (error instanceof NetworkPolicyError)

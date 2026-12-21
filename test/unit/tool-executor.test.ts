@@ -46,6 +46,7 @@ const schema = Object.freeze({
 })
 
 interface HarnessOptions {
+  readonly name?: string
   readonly effect?: ToolEffect
   readonly idempotency?: 'call' | 'semantic'
   readonly handler?: (input: Readonly<Record<string, unknown>>) => Promise<ToolResult>
@@ -66,8 +67,9 @@ function harness (options: HarnessOptions = {}) {
   let handlerCalls = 0
   const effect = options.effect ?? 'side_effect'
   const target: ToolTarget = Object.freeze({ kind: 'member', groupId: '9', userId: '8' })
+  const toolName = options.name ?? 'fixtureTool'
   const definition: ToolDefinition = Object.freeze({
-    name: 'fixtureTool',
+    name: toolName,
     version: 1,
     aliases: Object.freeze([]),
     description: 'fixture tool',
@@ -109,13 +111,13 @@ function harness (options: HarnessOptions = {}) {
   const snapshot: ToolSnapshot = Object.freeze({
     id: 'snapshot-1',
     modelTools: Object.freeze([]),
-    toolNames: Object.freeze(['fixtureTool']),
+    toolNames: Object.freeze([toolName]),
     manifest: Object.freeze([]),
     fingerprint: '0'.repeat(64),
     resolve: () => registered,
     resolveCall: (call: ToolCall) => {
       calls.push('snapshot.resolve')
-      if (call.snapshotId !== 'snapshot-1' || call.requestedName !== 'fixtureTool') {
+      if (call.snapshotId !== 'snapshot-1' || call.requestedName !== toolName) {
         throw new ToolUnavailableError()
       }
       return registered
@@ -181,7 +183,7 @@ function harness (options: HarnessOptions = {}) {
     runRef: 'a'.repeat(32),
     callId: 'call-1',
     snapshotId: 'snapshot-1',
-    requestedName: 'fixtureTool',
+    requestedName: toolName,
     arguments: Object.freeze({ text: 'hello' }),
     ...overrides
   }) as Parameters<ToolExecutor['prepare']>[0]
@@ -459,4 +461,68 @@ test('a returned unknown delivery stays indeterminate in storage, duplicate call
     assert.equal(fixture.calls.filter(action => action === 'idempotency.indeterminate').length, 1)
     assert.equal(fixture.calls.includes('idempotency.complete'), false)
   }
+})
+
+test('same-run identical search/website read-only calls reuse cached success without sharing across runs or caching failures', async () => {
+  let failOnce = true
+  const fixture = harness({
+    name: 'search',
+    effect: 'read_only',
+    handler: async input => {
+      if (failOnce) {
+        failOnce = false
+        return Object.freeze({
+          status: 'failed' as const,
+          effect: 'none' as const,
+          errorCode: 'tool_execution_failed' as const,
+          userMessage: 'transient',
+          retryable: true as const
+        })
+      }
+      return Object.freeze({
+        status: 'success' as const,
+        effect: 'none' as const,
+        content: Object.freeze([{ type: 'text' as const, text: `res:${String(input.text)}` }]),
+        retryable: false as const
+      })
+    }
+  })
+
+  const runCall = async (runId: string, callId: string, text: string) => {
+    const prep = await fixture.executor.prepare(
+      fixture.call({ runId, callId, arguments: Object.freeze({ text }) }),
+      fixture.preparationContext(runId),
+      fixture.snapshot
+    )
+    assert.equal(prep.kind, 'ready')
+    if (prep.kind !== 'ready') throw new Error('expected ready')
+    return await fixture.executor.executePrepared(
+      prep.capability, fixture.executionContext(runId), fixture.snapshot, new AbortController().signal
+    )
+  }
+
+  // First attempt fails -> must NOT be cached
+  const failed = await runCall('run-1', 'c1', 'alpha')
+  assert.equal(failed.status, 'failed')
+  assert.equal(fixture.handlerCalls(), 1)
+
+  // Retry in same run succeeds -> cached
+  const firstOk = await runCall('run-1', 'c2', 'alpha')
+  assert.equal(firstOk.status, 'success')
+  assert.equal(fixture.handlerCalls(), 2)
+
+  // Duplicate query in same run -> reuses cached result without invoking handler again
+  const deduped = await runCall('run-1', 'c3', 'alpha')
+  assert.deepEqual(deduped, firstOk)
+  assert.equal(fixture.handlerCalls(), 2)
+
+  // Different query in same run -> invokes handler
+  const differentArg = await runCall('run-1', 'c4', 'beta')
+  assert.equal(differentArg.status, 'success')
+  assert.equal(fixture.handlerCalls(), 3)
+
+  // Same query in a different run -> isolated, invokes handler again
+  const otherRun = await runCall('run-2', 'c5', 'alpha')
+  assert.equal(otherRun.status, 'success')
+  assert.equal(fixture.handlerCalls(), 4)
 })

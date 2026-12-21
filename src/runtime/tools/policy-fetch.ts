@@ -5,6 +5,7 @@ import fetch from 'node-fetch'
 import {
   NetworkPolicy,
   NetworkPolicyError,
+  withNetworkAbort,
   type NetworkPolicyErrorCode,
   type NetworkRequestPolicy
 } from '../../agent/tools/network-policy.js'
@@ -105,25 +106,6 @@ function cancelled (signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true
 }
 
-function withAbort<T> (operation: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const onAbort = (): void => {
-      cleanup()
-      reject(new NetworkPolicyError('network_cancelled'))
-    }
-    const cleanup = (): void => signal.removeEventListener('abort', onAbort)
-    if (signal.aborted) {
-      onAbort()
-      return
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-    operation.then(
-      value => { cleanup(); resolve(value) },
-      error => { cleanup(); reject(error) }
-    )
-  })
-}
-
 export function createPinnedLookup (address: string, family: 4 | 6): LookupFunction {
   return (_hostname, options, callback) => {
     if (options.all === true) {
@@ -213,7 +195,7 @@ export class PolicyFetch {
         phase = 'headers'
         let transportResponse: PolicyTransportResponse
         try {
-          transportResponse = await withAbort(
+          transportResponse = await withNetworkAbort(
             this.#transport.request({
               url: authorized.url,
               method,
@@ -276,7 +258,7 @@ export class PolicyFetch {
         while (true) {
           let item: IteratorResult<Uint8Array>
           try {
-            item = await withAbort(iterator.next(), controller.signal)
+            item = await withNetworkAbort(iterator.next(), controller.signal)
           } catch (error) {
             if (cancelled(request.signal)) throw new NetworkPolicyError('network_cancelled')
             if (timedOut) throw new NetworkPolicyError('network_timeout')

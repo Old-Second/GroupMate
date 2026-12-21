@@ -1,7 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import fetch from 'node-fetch';
-import { NetworkPolicy, NetworkPolicyError } from '../../agent/tools/network-policy.js';
+import { NetworkPolicy, NetworkPolicyError, withNetworkAbort } from '../../agent/tools/network-policy.js';
 const redirectStatuses = new Set([301, 302, 303, 307, 308]);
 const sensitiveHeaders = new Set(['authorization', 'cookie', 'proxy-authorization', 'x-api-key']);
 const forbiddenHeaders = new Set(['host', 'content-length', 'transfer-encoding', 'connection']);
@@ -32,21 +32,6 @@ function publicFinalUrl(url) {
 }
 function cancelled(signal) {
     return signal?.aborted === true;
-}
-function withAbort(operation, signal) {
-    return new Promise((resolve, reject) => {
-        const onAbort = () => {
-            cleanup();
-            reject(new NetworkPolicyError('network_cancelled'));
-        };
-        const cleanup = () => signal.removeEventListener('abort', onAbort);
-        if (signal.aborted) {
-            onAbort();
-            return;
-        }
-        signal.addEventListener('abort', onAbort, { once: true });
-        operation.then(value => { cleanup(); resolve(value); }, error => { cleanup(); reject(error); });
-    });
 }
 export function createPinnedLookup(address, family) {
     return (_hostname, options, callback) => {
@@ -134,7 +119,7 @@ export class PolicyFetch {
                 phase = 'headers';
                 let transportResponse;
                 try {
-                    transportResponse = await withAbort(this.#transport.request({
+                    transportResponse = await withNetworkAbort(this.#transport.request({
                         url: authorized.url,
                         method,
                         headers,
@@ -199,7 +184,7 @@ export class PolicyFetch {
                 while (true) {
                     let item;
                     try {
-                        item = await withAbort(iterator.next(), controller.signal);
+                        item = await withNetworkAbort(iterator.next(), controller.signal);
                     }
                     catch (error) {
                         if (cancelled(request.signal))
