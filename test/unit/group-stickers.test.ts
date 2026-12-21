@@ -646,3 +646,61 @@ test('StickerStore trigram FTS5 matches arbitrary Chinese substrings without spa
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('pruneExpiredPending removes only stale pending stickers and their blobs while preserving recent, ready, and blocked items', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gm-sticker-ttl-'))
+  const store = new StickerStore(path.join(dir, 'stickers.sqlite'), path.join(dir, 'blobs'))
+  try {
+    const mkBlob = (sha: string) => {
+      const p = store.blobPathFor({ sha256: sha, ext: 'gif' })
+      const bytes = makeGifBytes(sha)
+      writeFileSync(p, bytes)
+      return bytes.byteLength
+    }
+    const day = 86_400_000
+    const now = 30 * day
+    const shaOldPending = 'a'.repeat(64)
+    const shaFreshPending = 'b'.repeat(64)
+    const shaOldReady = 'c'.repeat(64)
+    const shaOldBlocked = 'd'.repeat(64)
+
+    const oldPending = store.recordSighting({
+      sha256: shaOldPending, ext: 'gif', mimeType: 'image/gif',
+      byteSize: mkBlob(shaOldPending), groupId: '60001',
+      sourceUrl: 'https://img.example/1.gif', minSightings: 3, nowMs: 1 * day
+    })
+    const freshPending = store.recordSighting({
+      sha256: shaFreshPending, ext: 'gif', mimeType: 'image/gif',
+      byteSize: mkBlob(shaFreshPending), groupId: '60001',
+      sourceUrl: 'https://img.example/2.gif', minSightings: 3, nowMs: 25 * day
+    })
+    const oldReady = store.recordSighting({
+      sha256: shaOldReady, ext: 'gif', mimeType: 'image/gif',
+      byteSize: mkBlob(shaOldReady), groupId: '60001',
+      sourceUrl: 'https://img.example/3.gif', minSightings: 1, nowMs: 1 * day
+    })
+    const oldBlocked = store.recordSighting({
+      sha256: shaOldBlocked, ext: 'gif', mimeType: 'image/gif',
+      byteSize: mkBlob(shaOldBlocked), groupId: '60001',
+      sourceUrl: 'https://img.example/4.gif', minSightings: 1, nowMs: 1 * day
+    })
+    store.applyTagResult(oldReady.id, {
+      safe: true, safetyReason: '', summary: '可用', textInImage: '', emotions: ['开心'], usageHint: ''
+    }, 2 * day)
+    store.applyTagResult(oldBlocked.id, {
+      safe: false, safetyReason: '违规', summary: '拦截', textInImage: '', emotions: [], usageHint: ''
+    }, 2 * day)
+
+    const pruned = store.pruneExpiredPending(14 * day, now)
+    assert.equal(pruned.evictedCount, 1)
+    assert.equal(pruned.freedBytes > 0, true)
+    assert.equal(store.getById(oldPending.id), null)
+    assert.equal(existsSync(store.blobPathFor({ sha256: shaOldPending, ext: 'gif' })), false)
+    assert.notEqual(store.getById(freshPending.id), null)
+    assert.notEqual(store.getById(oldReady.id), null)
+    assert.equal(store.getById(oldBlocked.id)?.status, 'blocked')
+  } finally {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

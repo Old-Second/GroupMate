@@ -637,6 +637,47 @@ export class StickerStore {
         }
         return Object.freeze({ evictedCount, freedBytes });
     }
+    pruneExpiredPending(ttlMs, nowMs) {
+        if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
+            return Object.freeze({ evictedCount: 0, freedBytes: 0 });
+        }
+        const cutoff = nowMs - ttlMs;
+        const expired = this.#db.prepare(`SELECT id, sha256, ext, byte_size
+       FROM stickers
+       WHERE status = 'pending' AND last_seen_at_ms < ?`).all(cutoff);
+        if (expired.length === 0) {
+            return Object.freeze({ evictedCount: 0, freedBytes: 0 });
+        }
+        let evictedCount = 0;
+        let freedBytes = 0;
+        this.#db.exec('BEGIN IMMEDIATE');
+        try {
+            const delSticker = this.#db.prepare("DELETE FROM stickers WHERE id = ? AND status = 'pending'");
+            const delSightings = this.#db.prepare('DELETE FROM sticker_group_sightings WHERE sticker_id = ?');
+            const delBlocks = this.#db.prepare('DELETE FROM sticker_group_blocks WHERE sticker_id = ?');
+            for (const item of expired) {
+                const res = delSticker.run(item.id);
+                if (Number(res.changes) > 0) {
+                    delSightings.run(item.id);
+                    delBlocks.run(item.id);
+                    evictedCount += 1;
+                    freedBytes += item.byte_size;
+                }
+            }
+            this.#db.exec('COMMIT');
+        }
+        catch (err) {
+            try {
+                this.#db.exec('ROLLBACK');
+            }
+            catch { /* ignore rollback error when transaction is already closed */ }
+            throw err;
+        }
+        for (const item of expired) {
+            removeBlobIfExists(this.#blobDir, item.sha256, item.ext);
+        }
+        return Object.freeze({ evictedCount, freedBytes });
+    }
     blockInGroup(groupId, stickerId, nowMs) {
         if (this.getById(stickerId) === null)
             return false;

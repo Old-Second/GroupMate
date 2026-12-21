@@ -6,6 +6,7 @@ export interface StickerRuntimeConfig {
   readonly maxFileSizeMiB: number
   readonly maxCount: number
   readonly maxDiskMiB: number
+  readonly pendingTtlDays: number
   readonly tagMinSightings: number
   readonly tagBatchSize: number
   readonly tagBatchIntervalSeconds: number
@@ -21,6 +22,7 @@ export const DEFAULT_STICKER_RUNTIME_CONFIG: StickerRuntimeConfig = Object.freez
   maxFileSizeMiB: 10,
   maxCount: 5_000,
   maxDiskMiB: 1_536,
+  pendingTtlDays: 14,
   tagMinSightings: 3,
   tagBatchSize: 32,
   tagBatchIntervalSeconds: 3_600,
@@ -34,6 +36,7 @@ export const STICKER_CONFIG_BOUNDS = Object.freeze({
   maxFileSizeMiB: Object.freeze({ min: 1, max: 32 }),
   maxCount: Object.freeze({ min: 10, max: 50_000 }),
   maxDiskMiB: Object.freeze({ min: 16, max: 8_192 }),
+  pendingTtlDays: Object.freeze({ min: 1, max: 365 }),
   tagMinSightings: Object.freeze({ min: 1, max: 50 }),
   tagBatchSize: Object.freeze({ min: 1, max: 64 }),
   tagBatchIntervalSeconds: Object.freeze({ min: 60, max: 86_400 }),
@@ -78,6 +81,12 @@ export function resolveStickerRuntimeConfig (
       DEFAULT_STICKER_RUNTIME_CONFIG.maxDiskMiB,
       STICKER_CONFIG_BOUNDS.maxDiskMiB.min,
       STICKER_CONFIG_BOUNDS.maxDiskMiB.max
+    ),
+    pendingTtlDays: boundedInt(
+      cfg.stickerPendingTtlDays,
+      DEFAULT_STICKER_RUNTIME_CONFIG.pendingTtlDays,
+      STICKER_CONFIG_BOUNDS.pendingTtlDays.min,
+      STICKER_CONFIG_BOUNDS.pendingTtlDays.max
     ),
     tagMinSightings: boundedInt(
       cfg.stickerTagMinSightings,

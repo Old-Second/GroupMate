@@ -323,6 +323,7 @@ export function normalizeGuobaConfigValue (key: string, value: unknown): unknown
     stickerMaxFileSizeMiB: [1, 32, '单张表情体积上限'],
     stickerMaxCount: [10, 50_000, '表情池最大张数'],
     stickerMaxDiskMiB: [16, 8_192, '表情池最大磁盘占用'],
+    stickerPendingTtlDays: [1, 365, '低频待达标表情保留天数'],
     stickerTagMinSightings: [1, 50, '触发打标最少出现次数'],
     stickerTagBatchSize: [1, 64, '攒批触发打标张数'],
     stickerTagBatchIntervalSeconds: [60, 86_400, '未满批定时打标间隔'],

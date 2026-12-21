@@ -273,6 +273,7 @@ export function buildGuobaSchemas ({
     field('stickerMaxFileSizeMiB', '单张表情体积上限（MiB）', '默认 10 MiB（1～32），超出不采集；流式落盘计算哈希。修改后立即生效。', 'InputNumber', { min: 1, max: 32 }),
     field('stickerMaxCount', '表情池最大张数', '默认 5000 张（10～50000），超出按最久未用且低频优先淘汰（保留已拦截记录防重复打标）。修改后立即生效。', 'InputNumber', { min: 10, max: 50000 }),
     field('stickerMaxDiskMiB', '表情池最大磁盘占用（MiB）', '默认 1536 MiB（16～8192）。修改后立即生效。', 'InputNumber', { min: 16, max: 8192 }),
+    field('stickerPendingTtlDays', '低频待达标表情保留天数', '默认 14 天（1～365），长期未达打标阈值的低频表情到期自动清理文件释放磁盘。修改后立即生效。', 'InputNumber', { min: 1, max: 365 }),
     field('stickerTagMinSightings', '触发打标最少出现次数', '默认 3 次（1～50），同一表情累计出现达到次数后才进入异步视觉打标队列。修改后立即生效。', 'InputNumber', { min: 1, max: 50 }),
     field('stickerTagBatchSize', '攒批触发打标张数（全群合并）', '默认 32 张（1～64），所有群来源合并计数，待打标队列达到该张数后立即触发打标（每次视觉请求最多打包 8 张自动分片）。修改后立即生效。', 'InputNumber', { min: 1, max: 64 }),
     field('stickerTagBatchIntervalSeconds', '未满批定时打标间隔（秒）', '默认 3600 秒（1 小时，范围 60～86400），队列非空且未满一批时到点刷出标注；队列为空时不发起任何请求。修改后立即生效。', 'InputNumber', { min: 60, max: 86400 }),

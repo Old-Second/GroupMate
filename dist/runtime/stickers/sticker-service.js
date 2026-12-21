@@ -25,6 +25,7 @@ export class StickerService {
     #flushTimer = null;
     #taggingInFlight = null;
     #ingestQueue = Promise.resolve();
+    #lastPendingPruneMs = 0;
     #closed = false;
     constructor(options) {
         this.#store = options.store;
@@ -35,9 +36,30 @@ export class StickerService {
         this.#now = options.now ?? (() => Date.now());
         this.#onDiagnostic = options.onDiagnostic;
         this.#enableFlushTimer = options.enableFlushTimer !== false;
+        this.#maybePruneExpiredPending(true);
         if (this.#enableFlushTimer && options.tagModel !== undefined && this.#store.countQueued() > 0) {
             this.#scheduleFlushTimer();
         }
+    }
+    #maybePruneExpiredPending(force = false) {
+        if (this.#closed)
+            return;
+        const nowMs = this.#now();
+        if (!force && nowMs - this.#lastPendingPruneMs < 6 * 3_600_000)
+            return;
+        this.#lastPendingPruneMs = nowMs;
+        const cfg = this.currentConfig();
+        try {
+            const pruned = this.#store.pruneExpiredPending(cfg.pendingTtlDays * 86_400_000, nowMs);
+            if (pruned.evictedCount > 0) {
+                this.#onDiagnostic?.(Object.freeze({
+                    action: 'pending_pruned',
+                    evictedCount: pruned.evictedCount,
+                    freedBytes: pruned.freedBytes
+                }));
+            }
+        }
+        catch { /* best-effort maintenance must never fail startup or ingest */ }
     }
     get store() {
         return this.#store;
@@ -152,6 +174,7 @@ export class StickerService {
             }));
         }
         if (recorded > 0) {
+            this.#maybePruneExpiredPending(false);
             this.#store.enforceCapacity(cfg.maxCount, cfg.maxDiskMiB * 1024 * 1024);
             if (this.#tagModel !== undefined) {
                 const queued = this.#store.countQueued();
@@ -352,7 +375,7 @@ export class StickerService {
                 `群表情功能：全局${cfg.enabled ? '开启' : '关闭'}｜本群${stats.groupEnabled ? '开启' : '关闭'}｜白名单：${wlStatus}｜范围：${cfg.poolScope === 'global' ? '全局共享（本群优先）' : '仅本群'}`,
                 `表情库存：共 ${stats.totalCount}/${cfg.maxCount} 张（可用 ${stats.readyCount}｜待达标 ${stats.pendingCount}｜待打标 ${stats.queuedCount}｜已拦截 ${stats.blockedCount}｜失败 ${stats.tagFailedCount}）`,
                 `本群关联：出现过 ${stats.groupSightingCount} 张｜本群屏蔽 ${stats.groupBlockedCount} 张`,
-                `存储占用：${formatMiB(stats.totalBytes)} / ${cfg.maxDiskMiB} MiB（单张上限 ${cfg.maxFileSizeMiB} MiB）`,
+                `存储占用：${formatMiB(stats.totalBytes)} / ${cfg.maxDiskMiB} MiB（单张上限 ${cfg.maxFileSizeMiB} MiB，低频待达标保留 ${cfg.pendingTtlDays} 天）`,
                 `今日配额：已打标 ${stats.taggedToday}/${cfg.tagDailyLimit} 张（≥${cfg.tagMinSightings} 次触发，每批 ${cfg.tagBatchSize} 张）｜本群已发 ${stats.sentTodayInGroup}/${cfg.sendDailyLimitPerGroup} 张（冷却 ${cfg.sendCooldownSeconds} 秒）`
             ].join('\n'));
             return true;
