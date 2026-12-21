@@ -11,12 +11,14 @@ async function readSource (file: string): Promise<string> {
 
 test('BYM and auxiliary callers use only the configured OpenAI-compatible API', async () => {
   const bym = await readSource('apps/bym.js')
-  const [randomMessage, greetingContext, translation, auxiliaryCompletion, index] = await Promise.all([
+  const [randomMessage, greetingContext, translation, auxiliaryCompletion, index, modelHost, composition] = await Promise.all([
     readSource('utils/randomMessage.js'),
     readSource('src/runtime/GreetingContext.ts'),
     readSource('src/runtime/translation-service.ts'),
     readSource('src/runtime/auxiliary-completion-service.ts'),
-    readSource('index.js')
+    readSource('index.js'),
+    readSource('src/runtime/host/host-model-port.ts'),
+    readSource('src/runtime/host/host-composition.ts')
   ])
 
   assert.match(bym, /dist\/runtime\/production-yunzai-agent\.js/)
@@ -35,9 +37,10 @@ test('BYM and auxiliary callers use only the configured OpenAI-compatible API', 
     [translation, auxiliaryCompletion].join('\n'),
     /completion-facade|OpenAICompatibleAdapter|chat\/completions/
   )
-  assert.equal((index.match(/new OpenAICompatibleAdapter\(/g) ?? []).length, 1)
-  assert.match(index, /configureAuxiliaryCompletionService\([\s\S]*?adapter:\s*modelPort/)
-  assert.match(index, /configureTranslationService\([\s\S]*?adapter:\s*modelPort/)
+  assert.equal((index.match(/new OpenAICompatibleAdapter\(/g) ?? []).length, 0)
+  assert.equal((modelHost.match(/new OpenAICompatibleAdapter\(/g) ?? []).length, 1)
+  assert.match(composition, /configureAuxiliaryCompletionService\([\s\S]*?adapter:\s*modelPort/)
+  assert.match(composition, /configureTranslationService\([\s\S]*?adapter:\s*modelPort/)
   assert.doesNotMatch(
     [randomMessage, translation, auxiliaryCompletion].join('\n'),
     /translateSource|CustomGoogleGeminiClient|XinghuoClient|QwenApi|gpt-3\.5-turbo/

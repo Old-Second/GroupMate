@@ -133,26 +133,32 @@ test('Task 5 contracts have one canonical owner and consumers import those types
 })
 
 test('index initializes the graph before importing apps', async () => {
-  const index = await source('index.js')
-  const initialize = index.indexOf('initializeProductionYunzaiAgent({')
-  const discover = index.indexOf("resolvePluginPath('apps')")
+  const [index, composition] = await Promise.all([
+    source('index.js'),
+    source('src/runtime/host/host-composition.ts')
+  ])
+  assert.match(index, /from '\.\/dist\/runtime\/host\/host-composition\.js'/)
+  assert.match(index, /await bootstrapGroupMateHost\(/)
+  const initialize = composition.indexOf('initializeProductionYunzaiAgent({')
+  const discover = composition.indexOf("resolvePluginPath('apps')")
   const importApps = index.indexOf('import(`./apps/${file}`)')
   assert.ok(initialize >= 0)
   assert.ok(discover > initialize)
-  assert.ok(importApps > discover)
-  assert.doesNotMatch(index.slice(0, initialize), /\.\/apps\//)
-  assert.equal((index.match(/initializeProductionYunzaiAgent\(/g) ?? []).length, 1)
+  assert.ok(importApps >= 0)
+  assert.doesNotMatch(composition.slice(0, initialize), /loadHostApps\(/)
+  assert.equal((composition.match(/initializeProductionYunzaiAgent\(/g) ?? []).length, 1)
 })
 
 test('Phase 6 bootstrap removes the Plan 2 discard edge and gates request facts', async () => {
-  const [index, production] = await Promise.all([
+  const [index, composition, production] = await Promise.all([
     source('index.js'),
+    source('src/runtime/host/host-composition.ts'),
     source('src/runtime/production-yunzai-agent.ts')
   ])
-  for (const value of [index, production]) {
+  for (const value of [index, composition, production]) {
     assert.doesNotMatch(value, /createPlan2DiscardingRequestObservationPublisher/)
   }
-  assert.doesNotMatch(index, /parseRequestObservation|requestObservations/)
+  assert.doesNotMatch(index + composition, /parseRequestObservation|requestObservations/)
   assert.match(production, /publisher:\s*Object\.freeze\(\{[\s\S]*?observability\.publish\(Object\.freeze\(\{[\s\S]*?type:\s*'request'/)
   assert.match(production, /new RunObservationPolicyGate/)
 })
@@ -176,20 +182,28 @@ function inspectProductionTtsSource (file: string, contents: string): void {
 }
 
 test('production bootstrap constructs the TTS port without the legacy event audio adapter', async () => {
-  const index = await source('index.js')
-  assert.match(index, /createYunzaiTtsReplyPort\(\{ targets: ttsTargets, backend: ttsBackend \}\)/)
-  assert.match(index, /synthesizeAudio:\s*async \(event, text, voice, signal\)/)
-  assert.match(index, /const result = await tts\.synthesize\(/)
+  const [index, ttsBackend, composition] = await Promise.all([
+    source('index.js'),
+    source('src/runtime/host/host-tts-backend.ts'),
+    source('src/runtime/host/host-composition.ts')
+  ])
+  assert.match(ttsBackend, /createYunzaiTtsReplyPort\(\{ targets: ttsTargets, backend: ttsBackend \}\)/)
+  assert.match(composition, /synthesizeAudio:\s*async \(event, text, voice, signal\)/)
+  assert.match(composition, /const result = await tts\.synthesize\(/)
   assert.doesNotMatch(index, /from ['"]\.\/utils\/common\.js['"]/)
+  assert.doesNotMatch(ttsBackend + composition, /utils\/common\.js/)
 })
 
 test('production browser release follows the shared-process low-memory policy', async () => {
-  const index = await source('index.js')
-  assert.match(index, /createBrowserRenderPorts\(\{/)
-  assert.match(index, /browser: browserPorts\.local/)
-  assert.match(index, /localBrowser: browserPorts\.remote/)
-  assert.match(index, /Config\.chromeTimeoutMS/)
-  assert.match(index, /closeRemoteBrowser: \(\) => Config\.closeBrowserAfterRender !== false/)
+  const [index, browserPicture] = await Promise.all([
+    source('index.js'),
+    source('src/runtime/host/host-browser-picture.ts')
+  ])
+  assert.match(browserPicture, /createBrowserRenderPorts\(\{/)
+  assert.match(browserPicture, /browser: browserPorts\.local/)
+  assert.match(browserPicture, /localBrowser: browserPorts\.remote/)
+  assert.match(browserPicture, /config\.chromeTimeoutMS/)
+  assert.match(browserPicture, /closeRemoteBrowser: \(\) => config\.closeBrowserAfterRender !== false/)
   const port = await source('src/runtime/presentation/browser-render-ports.ts')
   assert.match(port, /releaseBrowserAfterRender\(\{ browser,/)
   assert.match(port, /createBrowserReleaseLog\(outcome\)/)
@@ -199,27 +213,30 @@ test('production browser release follows the shared-process low-memory policy', 
   assert.match(port, /boundedScreenshotDpr/)
   assert.match(port, /createBrowserOperationBoundary/)
   assert.match(port, /closePageWithinBoundary/)
-  assert.doesNotMatch(index + port, /manager\??\.close\(\)/)
+  assert.doesNotMatch(index + browserPicture + port, /manager\??\.close\(\)/)
 })
 
 test('production model transport is graph-stable and fails closed on configuration drift', async () => {
-  const index = await source('index.js')
-  const port = /function createProductionModelPort \(\) \{([\s\S]*?)\n\}/.exec(index)?.[1] ?? ''
+  const [modelHost, composition] = await Promise.all([
+    source('src/runtime/host/host-model-port.ts'),
+    source('src/runtime/host/host-composition.ts')
+  ])
+  const port = /export function createHostModelPort \([\s\S]*?\)[\s\S]*?\{([\s\S]*?)\n\}/.exec(modelHost)?.[1] ?? ''
   assert.match(port, /const selected = resolveOpenAICompatibleModelRuntimeConfig/)
-  assert.match(port, /const endpoint = normalizedText\(Config\.openAiBaseUrl/)
-  assert.match(port, /const apiKey = normalizedText\(Config\.apiKey/)
+  assert.match(port, /const endpoint = normalizedText\(config\.openAiBaseUrl/)
+  assert.match(port, /const apiKey = normalizedText\(config\.apiKey/)
   assert.match(port, /const getAdapter = \(\) => \{/)
   assert.match(port, /const current = resolveOpenAICompatibleModelRuntimeConfig\(\{/)
-  assert.match(port, /openAiCompatibilityProfile:\s*Config\.openAiCompatibilityProfile/)
+  assert.match(port, /openAiCompatibilityProfile:\s*config\.openAiCompatibilityProfile/)
   assert.match(port, /current\.configuredProfile !== selected\.configuredProfile/)
-  assert.match(port, /normalizedText\(Config\.openAiBaseUrl[^\n]*!== endpoint/)
-  assert.match(port, /normalizedText\(Config\.apiKey[^\n]*!== apiKey/)
+  assert.match(port, /normalizedText\(config\.openAiBaseUrl[^\n]*!== endpoint/)
+  assert.match(port, /normalizedText\(config\.apiKey[^\n]*!== apiKey/)
   assert.match(port, /throw new ModelProviderError/)
   assert.match(port, /new OpenAICompatibleAdapter\(\{/)
   assert.match(port, /endpoint,\s*\n\s*apiKey,/)
   assert.match(port, /profile:\s*selected\.profile/)
   assert.doesNotMatch(port, /if \(adapter !== undefined\) return adapter/)
-  assert.match(index, /model:\s*\(\) => normalizedText\(Config\.model/)
+  assert.match(composition, /model:\s*\(\) => normalizedText\(config\.model/)
 })
 
 test('Task 6 has one lazy Agent-only isolation source and re-derives recovery from checkpoint address', async () => {
@@ -262,19 +279,19 @@ test('Task 6 has one lazy Agent-only isolation source and re-derives recovery fr
 })
 
 test('production TTS materializes bounded audio before deleting temporary files', async () => {
-  const index = await source('index.js')
-  assert.match(index, /boundedResponseBytes\(response, MAX_AUDIO_BYTES\)/)
-  assert.match(index, /await fs\.promises\.readFile\(localPath\)/)
-  assert.match(index, /kind:\s*'buffer', data/)
-  assert.match(index, /runLowMemoryTts/)
-  assert.match(index, /MAX_AUDIO_BYTES/)
-  assert.match(index, /generateVitsAudio\([^)]*signal/s)
-  assert.match(index, /AzureTTS\.generateAudio\([^)]*signal/s)
-  assert.match(index, /VoiceVoxTTS\.generateAudio\([^)]*signal/s)
-  assert.match(index, /uploadRecord\([^)]*signal/s)
+  const ttsBackend = await source('src/runtime/host/host-tts-backend.ts')
+  assert.match(ttsBackend, /boundedResponseBytes\(response, MAX_AUDIO_BYTES\)/)
+  assert.match(ttsBackend, /await dependencies\.readFile\(localPath\)/)
+  assert.match(ttsBackend, /kind:\s*'buffer', data/)
+  assert.match(ttsBackend, /runLowMemoryTts/)
+  assert.match(ttsBackend, /MAX_AUDIO_BYTES/)
+  assert.match(ttsBackend, /generateVitsAudio\([^)]*signal/s)
+  assert.match(ttsBackend, /azureTts\.generateAudio\([^)]*signal/s)
+  assert.match(ttsBackend, /voiceVoxTts\.generateAudio\([^)]*signal/s)
+  assert.match(ttsBackend, /uploadRecord\([^)]*signal/s)
   assert.ok(
-    index.indexOf('await fs.promises.readFile(localPath)') <
-      index.indexOf('await fs.promises.unlink(temporaryFile)')
+    ttsBackend.indexOf('await dependencies.readFile(localPath)') <
+      ttsBackend.indexOf('await dependencies.unlinkFile(temporaryFile)')
   )
 })
 
@@ -283,14 +300,16 @@ test('production TTS imports reject the common event adapter but allow lower-lev
     'index.js',
     'apps/chat.js',
     'apps/bym.js',
+    'src/runtime/host/host-tts-backend.ts',
+    'src/runtime/host/host-composition.ts',
     'src/runtime/runtime-presentation-hooks.ts',
     'src/runtime/production-yunzai-agent.ts',
     'src/runtime/presentation/yunzai-tts-reply-port.ts'
   ]
   for (const file of files) inspectProductionTtsSource(file, await source(file))
-  const index = await source('index.js')
-  assert.match(index, /AzureTTS\.generateAudio\(/)
-  assert.match(index, /VoiceVoxTTS\.generateAudio\(/)
+  const ttsBackend = await source('src/runtime/host/host-tts-backend.ts')
+  assert.match(ttsBackend, /azureTts\.generateAudio\(/)
+  assert.match(ttsBackend, /voiceVoxTts\.generateAudio\(/)
 })
 
 test('Presenter modules import no observation contracts and coordinator publishes safe facts only', async () => {

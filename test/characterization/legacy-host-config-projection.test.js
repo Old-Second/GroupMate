@@ -113,6 +113,8 @@ test('the migrated helpers have exactly one editable copy', async () => {
       `${name} still has a legacy definition in index.js`
     )
   }
-  assert.match(index, /from '\.\/dist\/runtime\/host\/host-config-values\.js'/)
-  assert.match(index, /from '\.\/dist\/runtime\/host\/host-config-projection\.js'/)
+  const composition = await readFile(new URL('../../src/runtime/host/host-composition.ts', import.meta.url), 'utf8')
+  assert.match(index, /from '\.\/dist\/runtime\/host\/host-composition\.js'/)
+  assert.match(composition, /from '\.\/host-config-values\.js'/)
+  assert.match(composition, /from '\.\/host-config-projection\.js'/)
 })

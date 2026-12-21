@@ -146,12 +146,14 @@ test('owner diagnostics is a thin production-root shell with fixed master rules'
 
 test('production root is initialized before shells load in any filesystem order', async () => {
   const index = await parseShell('../../index.js')
-  const initialization = index.source.indexOf('initializeProductionYunzaiAgent({')
-  const discovery = index.source.indexOf("fs.readdirSync(resolvePluginPath('apps'))")
+  const composition = await readFile(new URL('../../src/runtime/host/host-composition.ts', import.meta.url), 'utf8')
+  assert.match(index.source, /await bootstrapGroupMateHost\(/)
+  const initialization = composition.indexOf('initializeProductionYunzaiAgent({')
+  const discovery = composition.indexOf("resolvePluginPath('apps')")
 
   assert.ok(initialization >= 0)
   assert.ok(discovery >= 0)
   assert.ok(initialization < discovery)
-  assert.match(index.source, /Promise\.allSettled\(files\.map\(/)
-  assert.doesNotMatch(index.source, /sort\([^)]*(chat|diagnostics)/i)
+  assert.match(composition, /Promise\.allSettled\(files\.map\(/)
+  assert.doesNotMatch(composition, /sort\([^)]*(chat|diagnostics)/i)
 })

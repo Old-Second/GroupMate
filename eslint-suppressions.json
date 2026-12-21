@@ -1,9 +1,4 @@
 {
-  "index.js": {
-    "no-empty": {
-      "count": 2
-    }
-  },
   "src/agent/memory/memory-canonical-wire.ts": {
     "no-empty": {
       "count": 3

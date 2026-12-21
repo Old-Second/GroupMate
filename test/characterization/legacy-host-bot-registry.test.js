@@ -98,7 +98,9 @@ test('the migrated bot registry has exactly one editable copy', async () => {
   assert.equal(index.includes('\nasync function masterIds ('), false)
   assert.equal(index.includes('\nconst rememberedBots = new Map()'), false)
   assert.equal(index.includes('\nconst botPicker = Object.freeze({'), false)
-  assert.match(index, /from '\.\/dist\/runtime\/host\/host-bot-registry\.js'/)
+  const composition = await readFile(new URL('../../src/runtime/host/host-composition.ts', import.meta.url), 'utf8')
+  assert.match(index, /from '\.\/dist\/runtime\/host\/host-composition\.js'/)
+  assert.match(composition, /from '\.\/host-bot-registry\.js'/)
   // The host globals this module no longer reads must still be bound at exactly one place.
   assert.match(index, /hostBot: \(\) => globalThis\.Bot/)
   assert.match(index, /lib\/config\/config\.js/)

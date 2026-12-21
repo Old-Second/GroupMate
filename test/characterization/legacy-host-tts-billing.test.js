@@ -135,9 +135,11 @@ test('the migrated TTS administration and billing have exactly one editable copy
   }
   assert.equal(index.includes('\nconst ttsAdministration = Object.freeze({'), false)
   assert.equal(index.includes('\nconst billing = Object.freeze({'), false)
-  assert.match(index, /from '\.\/dist\/runtime\/host\/host-tts-administration\.js'/)
-  assert.match(index, /from '\.\/dist\/runtime\/host\/host-billing\.js'/)
+  const composition = await readFile(new URL('../../src/runtime/host/host-composition.ts', import.meta.url), 'utf8')
+  assert.match(index, /from '\.\/dist\/runtime\/host\/host-composition\.js'/)
+  assert.match(composition, /from '\.\/host-tts-administration\.js'/)
+  assert.match(composition, /from '\.\/host-billing\.js'/)
   // The speaker catalogues and the proxy-aware fetch must still be bound at exactly one place.
-  assert.match(index, /createHostTtsAdministration\(\{[\s\S]*?vitsSpeakers,[\s\S]*?convertSpeaker,[\s\S]*?azureVoices,[\s\S]*?voiceVoxVoices[\s\S]*?\}\)/)
-  assert.match(index, /createHostBilling\(\{ config: Config, fetch: newFetch \}\)/)
+  assert.match(composition, /createHostTtsAdministration\(\{[\s\S]*?vitsSpeakers:[\s\S]*?convertSpeaker:[\s\S]*?azureVoices:[\s\S]*?voiceVoxVoices:[\s\S]*?\}\)/)
+  assert.match(composition, /createHostBilling\(\{ config, fetch: dependencies\.fetch \}\)/)
 })

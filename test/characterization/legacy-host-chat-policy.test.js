@@ -184,8 +184,10 @@ test('the migrated preferences and chat policy have exactly one editable copy', 
   assert.equal(index.includes('\nconst chatPreferences = Object.freeze({'), false)
   assert.equal(index.includes('\nconst chatPolicy = Object.freeze({'), false)
   assert.equal(index.includes('\nconst bootstrapEntryMode ='), false)
-  assert.match(index, /from '\.\/dist\/runtime\/host\/host-preferences\.js'/)
-  assert.match(index, /from '\.\/dist\/runtime\/host\/host-chat-policy\.js'/)
+  const composition = await readFile(new URL('../../src/runtime/host/host-composition.ts', import.meta.url), 'utf8')
+  assert.match(index, /from '\.\/dist\/runtime\/host\/host-composition\.js'/)
+  assert.match(composition, /from '\.\/host-preferences\.js'/)
+  assert.match(composition, /from '\.\/host-chat-policy\.js'/)
   // The host dependencies this module no longer reaches must still be bound at exactly one place.
   assert.match(index, /azureVoices/)
   assert.match(index, /readTextFile:/)

@@ -17,12 +17,13 @@ test('legacy VITS generation delegates Gradio request metadata to TypeScript', a
 })
 
 test('lower-level TTS adapters keep audio bounded abortable and free of content logs', async () => {
-  const [vits, voicevox, azure, upload, index] = await Promise.all([
+  const [vits, voicevox, azure, upload, index, ttsBackend] = await Promise.all([
     readFile(new URL('../../utils/tts.js', import.meta.url), 'utf8'),
     readFile(new URL('../../utils/tts/voicevox.js', import.meta.url), 'utf8'),
     readFile(new URL('../../utils/tts/microsoft-azure.js', import.meta.url), 'utf8'),
     readFile(new URL('../../utils/uploadRecord.js', import.meta.url), 'utf8'),
-    readFile(new URL('../../index.js', import.meta.url), 'utf8')
+    readFile(new URL('../../index.js', import.meta.url), 'utf8'),
+    readFile(new URL('../../src/runtime/host/host-tts-backend.ts', import.meta.url), 'utf8')
   ])
 
   assert.match(vits, /MAX_VITS_RESPONSE_BYTES/)
@@ -36,10 +37,10 @@ test('lower-level TTS adapters keep audio bounded abortable and free of content 
   assert.match(upload, /combinedSignal/)
   assert.match(upload, /execFile\(/)
   assert.match(upload, /finally[\s\S]*unlink/)
-  assert.match(index, /runLowMemoryTts/)
-  assert.match(index, /MAX_AUDIO_BYTES/)
+  assert.match(ttsBackend, /runLowMemoryTts/)
+  assert.match(ttsBackend, /MAX_AUDIO_BYTES/)
 
-  for (const source of [vits, voicevox, upload, index]) {
+  for (const source of [vits, voicevox, upload, index, ttsBackend]) {
     assert.doesNotMatch(source, /response\.(?:arrayBuffer|blob|text)\(\)/)
   }
   assert.doesNotMatch(vits, /logger\.(?:info|warn|error)\([^\n]*(?:text|url|responseBody)/)

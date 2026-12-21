@@ -43,8 +43,9 @@ test('all production Yunzai outbound paths share the typed magic segment materia
   // The entry point used to own outbound materialization; it now binds the host globals to
   // `src/runtime/host/host-outbound.ts`, so that module is this check's production root. The
   // assertions on the dice and rps call sites are unchanged.
-  const [entry, outbound, serviceBridge, toolRuntime] = await Promise.all([
+  const [entry, composition, outbound, serviceBridge, toolRuntime] = await Promise.all([
     readFile(join(process.cwd(), 'index.js'), 'utf8'),
+    readFile(join(process.cwd(), 'src/runtime/host/host-composition.ts'), 'utf8'),
     readFile(join(process.cwd(), 'src/runtime/host/host-outbound.ts'), 'utf8'),
     readFile(join(process.cwd(), 'src/runtime/agent-service-bridge.ts'), 'utf8'),
     readFile(join(process.cwd(), 'src/runtime/tools/yunzai-tool-runtime.ts'), 'utf8')
@@ -52,7 +53,11 @@ test('all production Yunzai outbound paths share the typed magic segment materia
 
   assert.match(
     entry,
-    /from '\.\/dist\/runtime\/host\/host-outbound\.js'/
+    /from '\.\/dist\/runtime\/host\/host-composition\.js'/
+  )
+  assert.match(
+    composition,
+    /from '\.\/host-outbound\.js'/
   )
   assert.doesNotMatch(
     entry,

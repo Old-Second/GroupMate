@@ -108,7 +108,9 @@ test('the migrated outbound helpers have exactly one editable copy', async () =>
   }
   assert.equal(index.includes('\nasync function outboundMessage ('), false)
   assert.equal(index.includes('\nconst outboundHost = Object.freeze({'), false)
-  assert.match(index, /from '\.\/dist\/runtime\/host\/host-outbound\.js'/)
+  const composition = await readFile(new URL('../../src/runtime/host/host-composition.ts', import.meta.url), 'utf8')
+  assert.match(index, /from '\.\/dist\/runtime\/host\/host-composition\.js'/)
+  assert.match(composition, /from '\.\/host-outbound\.js'/)
   // The typed materializers index.js used to name are now the migrated module's own imports.
   for (const gone of [
     'yunzai-music-segment.js', 'yunzai-magic-segment.js', 'yunzai-forward-message.js',

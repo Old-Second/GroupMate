@@ -20,16 +20,18 @@ const ENABLED_OPTIONS = Object.freeze({
 })
 
 test('real entry and command shell preserve the default-off lazy boundary', async () => {
-  const [entry, loader, app] = await Promise.all([
+  const [entry, composition, loader, app] = await Promise.all([
     readFile('index.js', 'utf8'),
+    readFile('src/runtime/host/host-composition.ts', 'utf8'),
     readFile('src/runtime/production-personal-memory-loader.ts', 'utf8'),
     readFile('apps/memory.js', 'utf8')
   ])
-  assert.match(entry, /from '\.\/dist\/runtime\/production-personal-memory-loader\.js'/)
-  assert.doesNotMatch(entry, /from '\.\/dist\/runtime\/production-personal-memory-runtime\.js'/)
-  assert.match(entry, /deploymentMode: \(\) => Config\.personalMemoryMode/)
-  assert.match(entry, /if \(personalMemoryRuntime !== null\) \{[\s\S]*configureProductionPersonalMemoryCommandPortV1/)
-  assert.match(entry, /memoryActivity: personalMemoryRuntime\.memoryActivity/)
+  assert.doesNotMatch(entry, /production-personal-memory-runtime\.js/)
+  assert.match(composition, /from '\.\.\/production-personal-memory-loader\.js'/)
+  assert.doesNotMatch(composition, /from '\.\.\/production-personal-memory-runtime\.js'/)
+  assert.match(composition, /deploymentMode: \(\) => config\.personalMemoryMode/)
+  assert.match(composition, /if \(personalMemoryRuntime !== null\) \{[\s\S]*configureProductionPersonalMemoryCommandPortV1/)
+  assert.match(composition, /memoryActivity: personalMemoryRuntime\.memoryActivity/)
   assert.match(loader, /if \(mode === null \|\| mode === 'off'\) return null[\s\S]*await import\('\.\/production-personal-memory-runtime\.js'\)/)
   assert.match(app, /from '\.\.\/dist\/runtime\/personal-memory-command\.js'/)
   assert.doesNotMatch(app, /production-personal-memory-(?:loader|runtime)\.js/)
