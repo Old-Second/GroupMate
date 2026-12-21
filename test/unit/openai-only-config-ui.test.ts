@@ -203,6 +203,11 @@ const requiredGuobaFields = [
   'tavilyApiKey',
   'braveSearchApiKey',
   'serpSource',
+  'deepseekToolsApiKey',
+  'deepseekToolsBaseUrl',
+  'preferDeepSeekFetch',
+  'enableVoiceAsr',
+  'enableDeepSeekOcr',
   'imageSearchSource',
   'extraUrl',
   'githubAPIKey',
@@ -238,6 +243,7 @@ const requiredGuobaFields = [
   'defaultUseTTS',
   'alsoSendText',
   'ttsMode',
+  'deepseekTTSSpeaker',
   'defaultTTSRole',
   'ttsSpace',
   'huggingFaceReverseProxy',
@@ -372,7 +378,9 @@ const expectedGuobaGroups = [
     fields: [
       'disabledTools', 'toolPolicyProfile', 'toolApprovalTtlSeconds',
       'toolPrivateSendPolicy', 'toolCrossGroupSendPolicy',
-      'enableToolVideoDownload', 'toolVideoMaxMB', 'serpSource', 'tavilyApiKey',
+      'enableToolVideoDownload', 'toolVideoMaxMB', 'serpSource',
+      'deepseekToolsApiKey', 'deepseekToolsBaseUrl', 'preferDeepSeekFetch', 'enableVoiceAsr', 'enableDeepSeekOcr',
+      'tavilyApiKey',
       'azSerpKey', 'imageSearchSource', 'braveSearchApiKey', 'amapKey',
       'githubAPIKey', 'extraUrl'
     ]
@@ -402,7 +410,7 @@ const expectedGuobaGroups = [
   {
     label: '语音回复',
     fields: [
-      'defaultUseTTS', 'alsoSendText', 'ttsMode', 'ttsRegex',
+      'defaultUseTTS', 'alsoSendText', 'ttsMode', 'deepseekTTSSpeaker', 'ttsRegex',
       'ttsAutoFallbackThreshold', 'cloudTranscode', 'cloudMode',
       'defaultTTSRole', 'ttsSpace', 'huggingFaceReverseProxy', 'autoJapanese',
       'noiseScale', 'noiseScaleW', 'lengthScale', 'voicevoxSpace',

@@ -43,7 +43,9 @@ import { createUnitConvertTool } from '../../tools/UnitConvertTool.js'
 import { createGroupPollTool, createScheduledTaskTool } from '../../tools/GroupActivityTool.js'
 import { createSearchStickersTool, createSendStickerTool } from '../../tools/StickerTool.js'
 import { createSaveNoteTool } from '../../tools/NoteTool.js'
+import { createReadDocumentTool, type ReadDocumentToolOptions } from '../../tools/ReadDocumentTool.js'
 import type { ImageCaptionVisionModelPort } from '../../tools/ImageCaptionTool.js'
+import type { DeepSeekToolClient } from './deepseek-tool-client.js'
 import type { ActivityRecipientLookup, GroupActivityService } from '../activities/GroupActivityService.js'
 import type { StickerService } from '../stickers/sticker-service.js'
 import type { CognitionService } from '../cognition/cognition-service.js'
@@ -61,11 +63,14 @@ export interface QueryToolRuntimeConfig {
   readonly imageSearchSource: ImageSearchBackend
   readonly braveSearchApiKey: string
   readonly extraUrl: string
+  readonly preferDeepSeekFetch?: boolean
 }
 
 export interface QueryToolRuntimeOptions {
   readonly policyFetch: PolicyFetch
   readonly config: QueryToolRuntimeConfig
+  readonly deepseekClient?: DeepSeekToolClient
+  readonly resolveDocumentFileUrl?: ReadDocumentToolOptions['resolveFileUrl']
   readonly currentGroupMembers: (
     groupId: string,
     signal: AbortSignal
@@ -147,6 +152,7 @@ export function createQueryToolRuntime (options: QueryToolRuntimeOptions): Query
   const search = createSearchTool({
     ...common, backend: options.config.searchSource,
     publicSource: options.config.publicSearchSource,
+    ...(options.deepseekClient === undefined ? {} : { deepseekClient: options.deepseekClient }),
     tavilyApiKey: options.config.tavilyApiKey,
     bingApiKey: options.config.bingApiKey
   })
@@ -155,7 +161,16 @@ export function createQueryToolRuntime (options: QueryToolRuntimeOptions): Query
     createRandomChoiceTool(),
     createDateTimeTool(),
     createUnitConvertTool(),
-    createWebsiteTool(common),
+    createWebsiteTool({
+      ...common,
+      ...(options.deepseekClient === undefined ? {} : { deepseekClient: options.deepseekClient }),
+      ...(options.config.preferDeepSeekFetch === undefined ? {} : { preferDeepSeekFetch: options.config.preferDeepSeekFetch })
+    }),
+    createReadDocumentTool({
+      ...common,
+      ...(options.deepseekClient === undefined ? {} : { deepseekClient: options.deepseekClient }),
+      ...(options.resolveDocumentFileUrl === undefined ? {} : { resolveFileUrl: options.resolveDocumentFileUrl })
+    }),
     createWeatherTool({
       ...common, apiKey: options.config.amapKey, apiBaseUrl: options.config.amapApiBaseUrl
     }),

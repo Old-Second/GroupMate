@@ -43,6 +43,7 @@ export const PERSONAL_MEMORY_CONFIG_DEFAULTS = Object.freeze({
 export const GUOBA_MASKED_SECRET_FIELDS = Object.freeze([
   'apiKey',
   'tavilyApiKey',
+  'deepseekToolsApiKey',
   'azSerpKey',
   'braveSearchApiKey',
   'amapKey',
@@ -58,7 +59,7 @@ const GUOBA_MASKED_SECRET_FIELD_SET = new Set<string>(GUOBA_MASKED_SECRET_FIELDS
 const MASK = '••••••••'
 const HIDDEN_FIELDS = new Set<string>([
   ...GUOBA_MASKED_SECRET_FIELDS,
-  'model', 'openAiBaseUrl', 'proxy', 'cloudTranscode', 'ttsSpace', 'huggingFaceReverseProxy',
+  'model', 'openAiBaseUrl', 'deepseekToolsBaseUrl', 'proxy', 'cloudTranscode', 'ttsSpace', 'huggingFaceReverseProxy',
   'emojiBaseURL', 'serverHost', 'viewHost', 'voicevoxSpace', 'extraUrl', 'githubAPI', 'live2dModel'
 ])
 
@@ -369,6 +370,20 @@ export function normalizeGuobaConfigValue (key: string, value: unknown): unknown
   if (key === 'hostImageLinkRefresh') {
     if (typeof value !== 'boolean') {
       throw new TypeError('历史图片链接续签配置无效。')
+    }
+    return value
+  }
+
+  if (key === 'preferDeepSeekFetch' || key === 'enableVoiceAsr' || key === 'enableDeepSeekOcr') {
+    if (typeof value !== 'boolean') {
+      throw new TypeError('DeepSeek 工具开关配置无效。')
+    }
+    return value
+  }
+
+  if (key === 'deepseekTTSSpeaker') {
+    if (value !== 'stella' && value !== 'tide') {
+      throw new TypeError('DeepSeek 音色配置无效。')
     }
     return value
   }

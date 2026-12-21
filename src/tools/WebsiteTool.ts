@@ -1,4 +1,5 @@
 import type { ToolDefinition } from '../agent/tools/tool-definition.js'
+import type { DeepSeekToolClient } from '../runtime/tools/deepseek-tool-client.js'
 import { PolicyFetch } from '../runtime/tools/policy-fetch.js'
 import { readResourceKeys } from '../agent/tools/resource-key.js'
 import { httpUrl } from './search-result-support.js'
@@ -7,7 +8,11 @@ import {
   textResult, upstreamFailure
 } from './query-tool-support.js'
 
-export interface WebsiteToolOptions { readonly policyFetch: PolicyFetch }
+export interface WebsiteToolOptions {
+  readonly policyFetch: PolicyFetch
+  readonly deepseekClient?: Pick<DeepSeekToolClient, 'isConfigured' | 'fetchPage'>
+  readonly preferDeepSeekFetch?: boolean
+}
 
 const WEBSITE_HTTP_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 
@@ -77,22 +82,60 @@ export function createWebsiteTool (options: WebsiteToolOptions): ToolDefinition 
     inputSchema, network: 'open_http', timeoutMs: 20_000, retrySafe: true,
     resourceKeys: input => readResourceKeys('website', input),
     execute: async (input, context) => {
-      const targetUrl = String(input.url ?? '')
-      const response = await request(options.policyFetch, {
-        url: targetUrl, policy: openWebPolicy, timeoutMs: 20_000,
-        signal: context.signal,
-        headers: {
-          'user-agent': WEBSITE_HTTP_UA,
-          accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.7'
+      const targetUrl = String(input.url ?? '').trim()
+      const deepseekReady = options.deepseekClient !== undefined && options.deepseekClient.isConfigured()
+
+      const clip = (text: string) => text.length <= 12_000 ? text : `${text.slice(0, 12_000)}…`
+
+      const runDeepSeekFetch = async () => {
+        if (!deepseekReady || options.deepseekClient === undefined) return null
+        const fetched = await options.deepseekClient.fetchPage({ url: targetUrl }, context.signal)
+        if (!fetched.ok) return null
+        const header = fetched.data.title !== '' ? `# ${fetched.data.title}\n\n` : ''
+        return textResult(clip(`${header}${fetched.data.content}`.trim()))
+      }
+
+      const runDirectFetch = async () => {
+        const response = await request(options.policyFetch, {
+          url: targetUrl, policy: openWebPolicy, timeoutMs: 20_000,
+          signal: context.signal,
+          headers: {
+            'user-agent': WEBSITE_HTTP_UA,
+            accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.7'
+          }
+        })
+        if (isToolResult(response)) return { kind: 'error' as const, result: response }
+        if (response.status < 200 || response.status >= 300) {
+          return {
+            kind: 'http_error' as const,
+            status: response.status,
+            result: upstreamFailure('网页服务暂时不可用。')
+          }
         }
-      })
-      if (isToolResult(response)) return response
-      if (response.status < 200 || response.status >= 300) return upstreamFailure('网页服务暂时不可用。')
-      const raw = decodeText(response)
-      const text = response.contentType === 'text/html'
-        ? cleanHtml(raw, response.finalUrl || targetUrl)
-        : raw.trim()
-      return textResult(text.length <= 12_000 ? text : `${text.slice(0, 12_000)}…`)
+        const raw = decodeText(response)
+        const text = response.contentType === 'text/html'
+          ? cleanHtml(raw, response.finalUrl || targetUrl)
+          : raw.trim()
+        return { kind: 'ok' as const, text, result: textResult(clip(text)) }
+      }
+
+      if (options.preferDeepSeekFetch === true && deepseekReady) {
+        const dsResult = await runDeepSeekFetch()
+        if (dsResult !== null) return dsResult
+        if (context.signal.aborted) return upstreamFailure('工具请求已取消。', false)
+        return (await runDirectFetch()).result
+      }
+
+      const direct = await runDirectFetch()
+      if (context.signal.aborted) return direct.result
+      const shouldFallback = direct.kind === 'http_error'
+        ? (direct.status === 403 || direct.status === 429 || direct.status >= 500)
+        : direct.kind === 'ok' && direct.text.length < 80
+      if (shouldFallback && deepseekReady) {
+        const dsResult = await runDeepSeekFetch()
+        if (dsResult !== null) return dsResult
+      }
+      return direct.result
     }
   })
 }

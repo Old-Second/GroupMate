@@ -37,6 +37,7 @@ import {
   type IntentEvidence
 } from './intent-evidence.js'
 import { PolicyFetch } from './policy-fetch.js'
+import type { DeepSeekToolClient } from './deepseek-tool-client.js'
 import { currentPictures, pictureSource } from './picture-source.js'
 import type { RedisToolClient } from './redis-tool-client.js'
 import { RedisIdempotencyStore } from './redis-idempotency-store.js'
@@ -89,6 +90,7 @@ export interface YunzaiToolRuntimeBridgeOptions {
   readonly cognitionService?: CognitionService
   readonly visionModel?: ImageCaptionVisionModelPort
   readonly policyFetch?: PolicyFetch
+  readonly deepseekClient?: DeepSeekToolClient
   readonly getMasterIds: () => Promise<readonly YunzaiValue[]>
   readonly getBotId: (event: unknown) => YunzaiValue
   readonly getImages?: (event: unknown) => Promise<unknown>
@@ -436,6 +438,7 @@ function imageBackend (config: Readonly<Record<string, unknown>>): QueryToolRunt
 
 function searchBackend (config: Readonly<Record<string, unknown>>): QueryToolRuntimeConfig['searchSource'] {
   const source = configText(config, 'serpSource')
+  if (source === 'deepseek') return 'deepseek'
   if (source === 'tavily') return 'tavily'
   if (source === 'azure') return 'bing'
   return 'public'
@@ -452,7 +455,8 @@ function queryConfig (config: Readonly<Record<string, unknown>>): QueryToolRunti
     githubApiKey: configText(config, 'githubAPIKey'),
     imageSearchSource: imageBackend(config),
     braveSearchApiKey: configText(config, 'braveSearchApiKey'),
-    extraUrl: configText(config, 'extraUrl')
+    extraUrl: configText(config, 'extraUrl'),
+    preferDeepSeekFetch: configBoolean(config, 'preferDeepSeekFetch')
   }
 }
 
@@ -1202,6 +1206,37 @@ export function createYunzaiToolRuntimeBridge (
         if (delivery.kind !== 'sent') throw new Error('game image delivery was not confirmed')
       },
       ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel }),
+      ...(options.deepseekClient === undefined ? {} : { deepseekClient: options.deepseekClient }),
+      resolveDocumentFileUrl: async ({ fileId, groupId }) => {
+        const bot = event.bot
+        const sendApi = typeof bot?.sendApi === 'function'
+          ? bot.sendApi as (api: string, params: Readonly<Record<string, unknown>>) => Promise<unknown>
+          : undefined
+        if (sendApi === undefined) return null
+        const attempts: Array<{ api: string; params: Record<string, unknown> }> = groupId !== undefined
+          ? [
+              { api: 'get_group_file_url', params: { group_id: hostIdentifier(groupId), file_id: fileId } },
+              { api: 'get_file', params: { file_id: fileId } }
+            ]
+          : [
+              { api: 'get_private_file_url', params: { file_id: fileId } },
+              { api: 'get_file', params: { file_id: fileId } }
+            ]
+        for (const attempt of attempts) {
+          try {
+            const resp = await sendApi.call(bot, attempt.api, attempt.params) as YunzaiRecord | undefined
+            const data = resp?.data !== null && typeof resp?.data === 'object' ? resp.data as YunzaiRecord : resp
+            const url = typeof data?.url === 'string' && /^https?:\/\//i.test(data.url) ? data.url : ''
+            if (url !== '') {
+              const filename = typeof data?.file_name === 'string' ? data.file_name : (typeof data?.name === 'string' ? data.name : '')
+              return { url, filename }
+            }
+          } catch {
+            // Try next file resolution endpoint.
+          }
+        }
+        return null
+      },
       ...(input.resolveImageRef === undefined ? {} : { resolveImageRef: input.resolveImageRef })
     })
     const visible = createVisibleToolDefinitions(visibleToolServices)
@@ -1238,6 +1273,9 @@ export function createYunzaiToolRuntimeBridge (
         if (definition.name === 'processPicture') return visibleToolServices.pictureProcessingAvailable
         if (definition.name === 'imageCaption') {
           return captionAvailable
+        }
+        if (definition.name === 'readDocument') {
+          return options.deepseekClient !== undefined && options.deepseekClient.isConfigured()
         }
         if (definition.name === 'queryGenshin' || definition.name === 'queryStarRail') {
           return options.queryGame !== undefined || gameEntries.every(path => existsSync(new URL(path)))

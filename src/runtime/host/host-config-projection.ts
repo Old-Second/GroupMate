@@ -17,7 +17,7 @@ import type { ButtonPolicySnapshot } from '../yunzai-button-content.js'
 export type HostPresentationSafeConfig =
   ReturnType<PresentationSettingsSource['currentSafeConfig']>
 
-const TTS_MODES: readonly TtsMode[] = Object.freeze(['azure', 'voicevox'])
+const TTS_MODES: readonly TtsMode[] = Object.freeze(['azure', 'voicevox', 'deepseek'])
 
 export function resolveTtsMode (config: HostConfigSource): TtsMode {
   return TTS_MODES.find(item => item === config.ttsMode) ?? 'vits-uma-genshin-honkai'
@@ -39,6 +39,9 @@ export function projectPresentationSafeConfig (
     defaultTTSRole: normalizedText(config.defaultTTSRole, 256, '纳西妲'),
     azureTTSSpeaker: normalizedText(config.azureTTSSpeaker, 256, 'zh-CN-XiaochenNeural'),
     voicevoxTTSSpeaker: normalizedText(config.voicevoxTTSSpeaker, 256, '护士机器子T'),
+    ...(config.deepseekTTSSpeaker === undefined ? {} : {
+      deepseekTTSSpeaker: normalizedText(config.deepseekTTSSpeaker, 64, 'stella')
+    }),
     ttsMode: resolveTtsMode(config),
     alsoSendText: config.alsoSendText === true,
     ttsAutoFallbackThreshold: finiteInteger(config.ttsAutoFallbackThreshold, 299, 1, 24_000),
@@ -67,7 +70,10 @@ export function projectDefaultPreferences (config: HostConfigSource): ChatPrefer
     useTTS: config.defaultUseTTS === true,
     ttsRole: normalizedText(config.defaultTTSRole, 256, '纳西妲'),
     ttsRoleAzure: normalizedText(config.azureTTSSpeaker, 256, 'zh-CN-XiaochenNeural'),
-    ttsRoleVoiceVox: normalizedText(config.voicevoxTTSSpeaker, 256, '护士机器子T')
+    ttsRoleVoiceVox: normalizedText(config.voicevoxTTSSpeaker, 256, '护士机器子T'),
+    ...(config.deepseekTTSSpeaker === undefined ? {} : {
+      ttsRoleDeepSeek: normalizedText(config.deepseekTTSSpeaker, 64, 'stella')
+    })
   })
 }
 
@@ -95,7 +101,10 @@ export function projectChatPreferences (
     useTTS: typeof record.useTTS === 'boolean' ? record.useTTS : defaults.useTTS,
     ttsRole: normalizedText(record.ttsRole, 256, defaults.ttsRole),
     ttsRoleAzure: normalizedText(record.ttsRoleAzure, 256, defaults.ttsRoleAzure),
-    ttsRoleVoiceVox: normalizedText(record.ttsRoleVoiceVox, 256, defaults.ttsRoleVoiceVox)
+    ttsRoleVoiceVox: normalizedText(record.ttsRoleVoiceVox, 256, defaults.ttsRoleVoiceVox),
+    ...(record.ttsRoleDeepSeek === undefined && defaults.ttsRoleDeepSeek === undefined ? {} : {
+      ttsRoleDeepSeek: normalizedText(record.ttsRoleDeepSeek, 64, defaults.ttsRoleDeepSeek ?? 'stella')
+    })
   })
 }
 

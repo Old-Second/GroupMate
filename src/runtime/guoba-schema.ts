@@ -303,13 +303,19 @@ export function buildGuobaSchemas ({
     }),
     field('enableToolVideoDownload', '允许下载并发送视频', '开启后视频工具可以下载并上传文件；关闭时只发送信息和链接。', 'Switch'),
     field('toolVideoMaxMB', '视频下载上限 MB', '视频工具允许下载的单文件大小上限；当前为保护低内存部署机，硬上限为 8 MB。', 'InputNumber', { min: 1, max: 8 }),
-    field('serpSource', '网页搜索来源', 'Bing Web Search 已退役，推荐使用 Tavily；兼容公益源不保证可用性和长期维护。', 'Select', {
+    field('serpSource', '网页搜索来源', 'Bing Web Search 已退役，推荐使用 DeepSeek 或 Tavily；兼容公益源不保证可用性和长期维护。', 'Select', {
       options: [
+        { label: 'DeepSeek Search', value: 'deepseek' },
         { label: 'Tavily', value: 'tavily' },
         { label: 'Bing Web Search（已退役）', value: 'azure' },
         { label: '兼容公益源', value: 'ikechan8370' }
       ]
     }),
+    field('deepseekToolsApiKey', 'DeepSeek 工具 API Key', '可选：独立覆盖 DeepSeek Search/Fetch/ASR/TTS/OCR 接口密钥；留空且主 API 为 api.deepseek.com 时自动复用主 API Key。非 DeepSeek 代理地址不会转发主 Key。', 'InputPassword'),
+    field('deepseekToolsBaseUrl', 'DeepSeek 工具服务地址', '可选：覆盖 DeepSeek 工具接口 HTTPS 根地址，默认 https://api.deepseek.com。'),
+    field('preferDeepSeekFetch', '优先使用 DeepSeek 网页抓取', '开启后 website 工具优先走 DeepSeek /v1/tools/fetch 获取渲染后 Markdown；关闭时先直抓，遇反爬或 JS 空壳自动兜底。', 'Switch'),
+    field('enableVoiceAsr', '入站语音条转文字（DeepSeek ASR）', '开启且 DeepSeek 工具可用时，对点名/私聊及引用的 QQ 语音条自动转写为文字，不扫描群内无关闲聊语音。', 'Switch'),
+    field('enableDeepSeekOcr', '启用 DeepSeek OCR', '开启且 DeepSeek 工具可用时，#ocr 与图片 OCR 优先使用 /v1/tools/ocr（并支持 readDocument 读取群内 PDF/Office/图片文件）。', 'Switch'),
     field('tavilyApiKey', 'Tavily API Key', '用于网页搜索和图片搜索。获取或管理 Key：https://app.tavily.com/home', 'InputPassword'),
     field('azSerpKey', 'Bing Web Search Key（已退役）', '仅兼容旧配置；Bing Search API 已于 2025-08-11 退役，无法新申请，建议改用 Tavily。微软公告：https://learn.microsoft.com/en-us/lifecycle/announcements/bing-search-api-retirement', 'InputPassword'),
     field('imageSearchSource', '图片搜索来源', '选择图片搜索工具使用的后端；自动模式会按已配置密钥选择。', 'Select', {
@@ -365,11 +371,18 @@ export function buildGuobaSchemas ({
     divider('语音回复'),
     field('defaultUseTTS', '默认语音回复', '将普通模型回复默认转换为语音；可通过聊天命令临时切换。', 'Switch'),
     field('alsoSendText', '语音同时发送文字', '语音回复之外同时发送文字内容，便于音质不佳时阅读。', 'Switch'),
-    field('ttsMode', '语音来源', '选择 VITS、Microsoft Azure TTS 或 VoiceVox 作为语音合成后端。', 'Select', {
+    field('ttsMode', '语音来源', '选择 DeepSeek TTS、VITS、Microsoft Azure TTS 或 VoiceVox 作为语音合成后端。', 'Select', {
       options: [
+        { label: 'DeepSeek TTS', value: 'deepseek' },
         { label: 'VITS', value: 'vits-uma-genshin-honkai' },
         { label: '微软 Azure TTS', value: 'azure' },
         { label: 'VoiceVox', value: 'voicevox' }
+      ]
+    }),
+    field('deepseekTTSSpeaker', 'DeepSeek 默认音色', 'DeepSeek TTS 默认声线：stella（女声）或 tide（男声）。', 'Select', {
+      options: [
+        { label: 'stella（女声）', value: 'stella' },
+        { label: 'tide（男声）', value: 'tide' }
       ]
     }),
     field('ttsRegex', '语音过滤正则', '语音合成前移除匹配内容，格式为 /表达式/标志；无效表达式会按不过滤处理。'),

@@ -1,5 +1,6 @@
 import { selectImportableConfig } from './config-persistence.js';
 import { migrateLegacyCrossChannelPolicies } from './tools/cross-channel-policy.js';
+import { resolveDeepSeekToolsAuth } from './tools/deepseek-tool-client.js';
 import { providerModeMigrationEvent, resolveProviderMode, resolveProviderModeForRuntime } from './provider-mode-policy.js';
 export const RETIRED_TOOLBOX_MESSAGES = Object.freeze({
     adminPassword: '旧版 Fastify Web 管理面板已退役，不再使用独立管理密码；请直接通过原生锅巴面板（#锅巴登录）管理配置。',
@@ -9,7 +10,9 @@ export const RETIRED_TOOLBOX_MESSAGES = Object.freeze({
     toolsPage: '旧版第三方工具箱登录入口已退役，不再生成快捷登录码；请直接使用原生锅巴面板（#锅巴登录）。',
     switchToolbox: '旧版 Fastify Web 管理面板（工具箱）已退役，不再启动旧服务；请使用原生锅巴面板（#锅巴登录）管理配置。'
 });
-export const TTS_SERVICES_HELP = `当前支持vox、vits、azure语音服务，可使用'#(vox|azure|vits)语音角色列表'查看支持的语音角色。
+export const TTS_SERVICES_HELP = `当前支持vox、vits、azure、deepseek语音服务，可使用'#(vox|azure|vits)语音角色列表'查看支持的语音角色。
+
+deepseek语音：复用 DeepSeek API Key，支持 stella（女声）和 tide（男声），开箱即用。
 
 vits语音：主要有赛马娘，原神中文，原神日语，崩坏 3 的音色、结果有随机性，语调可能很奇怪。
 
@@ -30,7 +33,8 @@ export function formatUserReplySetting(userId, userSetting, ttsMode) {
         `语音模式: ${userSetting.useTTS === true ? '开启' : '关闭'}`,
         `Vits语音角色: ${userSetting.ttsRole ?? ''}`,
         `Azure语音角色: ${userSetting.ttsRoleAzure ?? ''}`,
-        `VoiceVox语音角色: ${userSetting.ttsRoleVoiceVox ?? ''}`
+        `VoiceVox语音角色: ${userSetting.ttsRoleVoiceVox ?? ''}`,
+        `DeepSeek语音角色: ${userSetting.ttsRoleDeepSeek ?? 'stella'}`
     ];
     if (userSetting.useTTS === true) {
         lines.push(`当前语音模式为${ttsMode ?? ''}`);
@@ -87,12 +91,12 @@ export function applyTtsSwitch(msg, userSetting, config) {
     }
     const match = msg.match(/#(?:chatgpt)?语音切换(.*)/);
     const target = (match?.[1] ?? '').trim();
-    if (target === 'vits' || target === 'azure' || target === 'voicevox') {
+    if (target === 'vits' || target === 'azure' || target === 'voicevox' || target === 'deepseek') {
         config.ttsMode = target === 'vits' ? 'vits-uma-genshin-honkai' : target;
         const suffix = config.ttsMode === 'azure' ? '，建议重新开始对话以获得更好的对话效果！' : '';
         return { text: `语音回复已切换至${config.ttsMode}模式${suffix}`, quoteGroup: false };
     }
-    return { text: '暂不支持此模式，当前支持vits，azure，voicevox。', quoteGroup: false };
+    return { text: '暂不支持此模式，当前支持vits，azure，voicevox，deepseek。', quoteGroup: false };
 }
 export function applyDefaultReplySetting(msg, config, deps) {
     const reg = /^#chatgpt(打开|关闭|设置)?全局((文本模式|图片模式|语音模式|((azure|vits|vox)?语音角色|角色语音|角色)(.*))|回复帮助)/;
@@ -109,6 +113,8 @@ export function applyDefaultReplySetting(msg, config, deps) {
         ttsSupportKinds.push(2);
     if (config.voicevoxSpace)
         ttsSupportKinds.push(3);
+    if (resolveDeepSeekToolsAuth(config) !== null)
+        ttsSupportKinds.push(4);
     if (settingType === '图片模式') {
         if (action === '打开') {
             config.defaultUsePicture = true;

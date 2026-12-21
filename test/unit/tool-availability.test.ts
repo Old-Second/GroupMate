@@ -31,6 +31,8 @@ test('TTS discovery requires the selected backend rather than any unrelated cred
   assert.equal(selectedTtsConfigured({ ttsMode: 'azure', azureTTSKey: 'configured', azureTTSRegion: 'configured' }), true)
   assert.equal(selectedTtsConfigured({ ttsMode: 'voicevox', azureTTSKey: 'configured' }), false)
   assert.equal(selectedTtsConfigured({ ttsMode: 'voicevox', voicevoxSpace: 'configured' }), true)
+  assert.equal(selectedTtsConfigured({ ttsMode: 'deepseek', apiKey: 'configured', openAiBaseUrl: 'https://proxy.example.com/v1' }), false)
+  assert.equal(selectedTtsConfigured({ ttsMode: 'deepseek', apiKey: 'configured', openAiBaseUrl: 'https://api.deepseek.com/v1' }), true)
   assert.equal(selectedTtsConfigured({ ttsSpace: 'configured' }), true)
   assert.equal(selectedTtsConfigured({ ttsMode: 'unknown', ttsSpace: 'configured' }), false)
 })

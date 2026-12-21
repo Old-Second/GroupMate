@@ -1,5 +1,6 @@
+import { resolveDeepSeekToolsAuth } from './deepseek-tool-client.js';
 export const CONFIGURABLE_TOOL_NAMES = Object.freeze([
-    'search', 'website', 'weather', 'github', 'queryUserinfo', 'queryGenshin', 'queryStarRail',
+    'search', 'website', 'readDocument', 'weather', 'github', 'queryUserinfo', 'queryGenshin', 'queryStarRail',
     'searchImage', 'searchVideo', 'searchMusic', 'imageCaption', 'draw', 'processPicture',
     'sendPicture', 'sendVideo', 'sendAvatar', 'sendMusic', 'sendAudioMessage', 'sendDice',
     'sendRPS', 'sendMessage', 'editCard', 'jinyan', 'kickOut', 'setTitle', 'handleMsg', 'randomChoice',
@@ -11,6 +12,8 @@ export function selectedTtsConfigured(config) {
         return present('azureTTSKey') && present('azureTTSRegion');
     if (config.ttsMode === 'voicevox')
         return present('voicevoxSpace');
+    if (config.ttsMode === 'deepseek')
+        return resolveDeepSeekToolsAuth(config) !== null;
     return (config.ttsMode === undefined || config.ttsMode === 'vits-uma-genshin-honkai') && present('ttsSpace');
 }
 // Discovery only removes impossible actions; execution still refreshes roles,

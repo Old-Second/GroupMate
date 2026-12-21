@@ -17,8 +17,8 @@ export interface HostChatPreferencesDependencies {
 
 const BOOLEAN_FIELDS: readonly ('usePicture' | 'useTTS')[] =
   Object.freeze(['usePicture', 'useTTS'])
-const VOICE_FIELDS: readonly ('ttsRole' | 'ttsRoleAzure' | 'ttsRoleVoiceVox')[] =
-  Object.freeze(['ttsRole', 'ttsRoleAzure', 'ttsRoleVoiceVox'])
+const VOICE_FIELDS: readonly ('ttsRole' | 'ttsRoleAzure' | 'ttsRoleVoiceVox' | 'ttsRoleDeepSeek')[] =
+  Object.freeze(['ttsRole', 'ttsRoleAzure', 'ttsRoleVoiceVox', 'ttsRoleDeepSeek'])
 const VOICE_CHARACTERS = 256
 
 export function createHostChatPreferences (

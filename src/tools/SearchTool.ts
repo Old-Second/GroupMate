@@ -1,13 +1,14 @@
 import type { ToolDefinition } from '../agent/tools/tool-definition.js'
+import type { DeepSeekToolClient } from '../runtime/tools/deepseek-tool-client.js'
 import { PolicyFetch } from '../runtime/tools/policy-fetch.js'
 import { readResourceKeys } from '../agent/tools/resource-key.js'
 import { clipText, httpUrl, urlIdentity } from './search-result-support.js'
 import {
   clampInteger, configurationFailure, fixedOriginPolicy, invalidArguments,
-  isToolResult, parseJsonResponse, readOnlyDefinition, request, textResult
+  isToolResult, parseJsonResponse, readOnlyDefinition, request, textResult, upstreamFailure
 } from './query-tool-support.js'
 
-export type SearchBackend = 'tavily' | 'bing' | 'public'
+export type SearchBackend = 'deepseek' | 'tavily' | 'bing' | 'public'
 export type PublicSearchSource = 'bing' | 'google' | 'baidu' | 'duckduckgo'
 
 export interface SearchToolOptions {
@@ -16,6 +17,7 @@ export interface SearchToolOptions {
   readonly publicSource: PublicSearchSource
   readonly tavilyApiKey: string
   readonly bingApiKey: string
+  readonly deepseekClient?: Pick<DeepSeekToolClient, 'isConfigured' | 'search'>
 }
 
 const ALLOWED_TOPICS = new Set(['general', 'news', 'finance'])
@@ -115,53 +117,92 @@ export function createSearchTool (options: SearchToolOptions): ToolDefinition {
     inputSchema,
     network: 'fixed_hosts',
     maxOutputBytes: OUTPUT_LIMIT_BYTES,
-    retrySafe: options.backend !== 'tavily',
+    retrySafe: options.backend !== 'tavily' && options.backend !== 'deepseek',
     resourceKeys: input => readResourceKeys('search', input),
     execute: async (input, context) => {
       const q = String(input.q ?? '').trim()
       const num = clampInteger(input.num, 1, 8, 5)
       if (q === '') return invalidArguments('搜索关键词不能为空。')
-      let response
-      if (options.backend === 'tavily') {
-        if (options.tavilyApiKey === '') return configurationFailure('搜索服务尚未配置。')
-        const rawTopic = typeof input.topic === 'string' ? input.topic.trim() : ''
-        const rawTimeRange = typeof input.timeRange === 'string' ? input.timeRange.trim() : ''
-        const rawDepth = typeof input.searchDepth === 'string' ? input.searchDepth.trim() : ''
-        const topic = ALLOWED_TOPICS.has(rawTopic) ? rawTopic : undefined
-        const timeRange = ALLOWED_TIME_RANGES.has(rawTimeRange) ? rawTimeRange : undefined
-        const searchDepth = ALLOWED_DEPTHS.has(rawDepth) ? rawDepth : 'basic'
-        const payload: Record<string, unknown> = {
-          query: q,
-          max_results: num,
-          search_depth: searchDepth,
-          include_answer: 'basic',
-          ...(topic === undefined ? {} : { topic }),
-          ...(timeRange === undefined ? {} : { time_range: timeRange })
+      const deepseekReady = options.deepseekClient !== undefined && options.deepseekClient.isConfigured()
+
+      const runDeepSeek = async () => {
+        if (!deepseekReady || options.deepseekClient === undefined) {
+          return configurationFailure('搜索服务尚未配置。')
         }
-        response = await request(options.policyFetch, {
-          url: `${tavily.origin}/search`, policy: tavily.policy, timeoutMs: 10_000,
-          signal: context.signal, method: 'POST',
-          headers: { authorization: `Bearer ${options.tavilyApiKey}`, 'content-type': 'application/json' },
-          body: JSON.stringify(payload)
-        })
-      } else if (options.backend === 'bing') {
-        if (options.bingApiKey === '') return configurationFailure('搜索服务尚未配置。')
-        response = await request(options.policyFetch, {
-          url: `${bing.origin}/v7.0/search?q=${encodeURIComponent(q)}&mkt=zh-CN&count=${num}`,
-          policy: bing.policy, timeoutMs: 10_000, signal: context.signal,
-          headers: { 'ocp-apim-subscription-key': options.bingApiKey }
-        })
-      } else {
-        response = await request(options.policyFetch, {
-          url: `${publicSearch.origin}/${options.publicSource}?q=${encodeURIComponent(q)}&lang=zh-CN&limit=${num}`,
-          policy: publicSearch.policy, timeoutMs: 10_000, signal: context.signal,
-          headers: { 'x-from-library': 'GroupMate' }
-        })
+        const ds = await options.deepseekClient.search({ query: q, count: num }, context.signal)
+        if (!ds.ok) return upstreamFailure(ds.message, ds.code === 'timeout' || ds.code === 'http_error')
+        const mapped = {
+          results: ds.data.results.map(item => ({
+            title: item.title,
+            url: item.url,
+            content: item.summary || item.snippet || item.content
+          }))
+        }
+        return searchResult(mapped, num)
       }
-      if (isToolResult(response)) return response
-      const parsed = parseJsonResponse(response)
-      if (isToolResult(parsed)) return parsed
-      return searchResult(parsed, num)
+
+      const runPrimaryNonDeepSeek = async (backend: 'tavily' | 'bing' | 'public') => {
+        let response
+        if (backend === 'tavily') {
+          if (options.tavilyApiKey === '') return configurationFailure('搜索服务尚未配置。')
+          const rawTopic = typeof input.topic === 'string' ? input.topic.trim() : ''
+          const rawTimeRange = typeof input.timeRange === 'string' ? input.timeRange.trim() : ''
+          const rawDepth = typeof input.searchDepth === 'string' ? input.searchDepth.trim() : ''
+          const topic = ALLOWED_TOPICS.has(rawTopic) ? rawTopic : undefined
+          const timeRange = ALLOWED_TIME_RANGES.has(rawTimeRange) ? rawTimeRange : undefined
+          const searchDepth = ALLOWED_DEPTHS.has(rawDepth) ? rawDepth : 'basic'
+          const payload: Record<string, unknown> = {
+            query: q,
+            max_results: num,
+            search_depth: searchDepth,
+            include_answer: 'basic',
+            ...(topic === undefined ? {} : { topic }),
+            ...(timeRange === undefined ? {} : { time_range: timeRange })
+          }
+          response = await request(options.policyFetch, {
+            url: `${tavily.origin}/search`, policy: tavily.policy, timeoutMs: 10_000,
+            signal: context.signal, method: 'POST',
+            headers: { authorization: `Bearer ${options.tavilyApiKey}`, 'content-type': 'application/json' },
+            body: JSON.stringify(payload)
+          })
+        } else if (backend === 'bing') {
+          if (options.bingApiKey === '') return configurationFailure('搜索服务尚未配置。')
+          response = await request(options.policyFetch, {
+            url: `${bing.origin}/v7.0/search?q=${encodeURIComponent(q)}&mkt=zh-CN&count=${num}`,
+            policy: bing.policy, timeoutMs: 10_000, signal: context.signal,
+            headers: { 'ocp-apim-subscription-key': options.bingApiKey }
+          })
+        } else {
+          response = await request(options.policyFetch, {
+            url: `${publicSearch.origin}/${options.publicSource}?q=${encodeURIComponent(q)}&lang=zh-CN&limit=${num}`,
+            policy: publicSearch.policy, timeoutMs: 10_000, signal: context.signal,
+            headers: { 'x-from-library': 'GroupMate' }
+          })
+        }
+        if (isToolResult(response)) return response
+        const parsed = parseJsonResponse(response)
+        if (isToolResult(parsed)) return parsed
+        return searchResult(parsed, num)
+      }
+
+      if (options.backend === 'deepseek') {
+        const primary = await runDeepSeek()
+        if (primary.status === 'success' || context.signal.aborted) return primary
+        const fallbackOrder: readonly ('tavily' | 'bing' | 'public')[] = options.tavilyApiKey !== ''
+          ? ['tavily', 'public']
+          : options.bingApiKey !== '' ? ['bing', 'public'] : ['public']
+        for (const fb of fallbackOrder) {
+          if (context.signal.aborted) return primary
+          const attempted = await runPrimaryNonDeepSeek(fb)
+          if (attempted.status === 'success') return attempted
+        }
+        return primary
+      }
+
+      const primary = await runPrimaryNonDeepSeek(options.backend)
+      if (primary.status === 'success' || context.signal.aborted || !deepseekReady) return primary
+      const fallback = await runDeepSeek()
+      return fallback.status === 'success' ? fallback : primary
     }
   })
 }

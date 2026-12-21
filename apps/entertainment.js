@@ -13,6 +13,7 @@ import VoiceVoxTTS from '../utils/tts/voicevox.js'
 import { listYunzaiBots } from '../dist/runtime/yunzai-bot-registry.js'
 import { runScheduledGreetings, sendScheduledGroupMessage } from '../dist/runtime/ScheduledGreeting.js'
 import { getProductionYunzaiAgent } from '../dist/runtime/production-yunzai-agent.js'
+import { getHostDeepSeekTools, getHostPolicyFetch } from '../dist/runtime/host/host-composition.js'
 import { resolvePluginPath } from '../dist/runtime/plugin-context.js'
 import {
   GREETING_HELP_TEXT,
@@ -109,13 +110,42 @@ export class Entertainment extends plugin {
   }
 
   async ocr (e) {
-    let replyMsg
-    let imgOcrText = await getImageOcrText(e)
-    if (!imgOcrText) {
+    let imgOcrText = []
+    if (Config.enableDeepSeekOcr !== false) {
+      const dsClient = getHostDeepSeekTools()
+      const policyFetch = getHostPolicyFetch()
+      if (dsClient?.isConfigured() && policyFetch) {
+        const imgs = await getImg(e)
+        if (Array.isArray(imgs)) {
+          for (const url of imgs.slice(0, 8)) {
+            if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) continue
+            try {
+              const resp = await policyFetch.request({
+                url,
+                policy: { kind: 'open_http', maxBytes: 16 * 1024 * 1024, allowedContentTypes: ['image/*'] },
+                timeoutMs: 15_000
+              })
+              if (resp.status >= 200 && resp.status < 300) {
+                const ocr = await dsClient.ocrDocument({ bytes: resp.body, filename: 'image.png', mimeType: resp.contentType || 'image/png' })
+                if (ocr.ok && ocr.data.text.trim() !== '') imgOcrText.push(ocr.data.text.trim())
+              }
+            } catch {
+              // Fallback to legacy host OCR below.
+            }
+          }
+        }
+      }
+    }
+    if (imgOcrText.length === 0) {
+      const legacy = await getImageOcrText(e)
+      if (Array.isArray(legacy)) imgOcrText = legacy
+      else if (legacy) imgOcrText = [legacy]
+    }
+    if (!imgOcrText || imgOcrText.length === 0) {
       await this.reply('没有识别到文字', e.isGroup)
       return false
     }
-    replyMsg = await makeForwardMsg(e, imgOcrText, 'OCR结果')
+    const replyMsg = await makeForwardMsg(e, imgOcrText, 'OCR结果')
     await this.reply(replyMsg, e.isGroup)
   }
 

@@ -102,7 +102,8 @@ const defaultConfig = {
   cloudRender: false,
   cloudMode: 'url',
   cloudDPR: 1,
-  ttsMode: 'vits-uma-genshin-honkai', // or azure
+  ttsMode: 'vits-uma-genshin-honkai', // or azure | voicevox | deepseek
+  deepseekTTSSpeaker: 'stella',
   azureTTSKey: '',
   azureTTSRegion: '',
   azureTTSSpeaker: 'zh-CN-XiaochenNeural',
@@ -118,6 +119,11 @@ const defaultConfig = {
   tavilyApiKey: '',
   braveSearchApiKey: '',
   serpSource: 'tavily',
+  deepseekToolsApiKey: '',
+  deepseekToolsBaseUrl: '',
+  preferDeepSeekFetch: false,
+  enableVoiceAsr: true,
+  enableDeepSeekOcr: true,
   imageSearchSource: 'auto',
   extraUrl: '',
   disabledTools: [],

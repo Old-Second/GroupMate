@@ -2,6 +2,8 @@ import path from 'node:path';
 import { configuredReasoningEffort, configuredThinkingMode, finiteInteger, normalizedStringList, normalizedText } from './host-config-values.js';
 import { resolveTtsMode } from './host-config-projection.js';
 import { resolvePluginPath } from '../plugin-context.js';
+import { transcribeEventRecords } from '../audio-transcription.js';
+import { MAX_DEEPSEEK_DOCUMENT_BYTES } from '../tools/deepseek-tool-client.js';
 const ACTOR_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const CAST_CHARACTERS = 8_192;
 const OCR_TEXT_CHARACTERS = 2_000;
@@ -61,13 +63,61 @@ export function createHostChatPolicy(dependencies) {
             return '';
         }
     };
+    const ocrViaDeepSeek = async (imageUrl) => {
+        const client = dependencies.deepseekClient;
+        const pf = dependencies.policyFetch;
+        if (client === undefined || pf === undefined || !client.isConfigured())
+            return '';
+        if (!/^https?:\/\//i.test(imageUrl))
+            return '';
+        try {
+            const response = await pf.request({
+                url: imageUrl,
+                policy: {
+                    kind: 'open_http',
+                    maxBytes: MAX_DEEPSEEK_DOCUMENT_BYTES,
+                    allowedContentTypes: ['image/*']
+                },
+                timeoutMs: 15_000
+            });
+            if (response.status < 200 || response.status >= 300)
+                return '';
+            const ocr = await client.ocrDocument({
+                bytes: response.body,
+                filename: 'image.png',
+                mimeType: response.contentType || 'image/png'
+            });
+            if (!ocr.ok)
+                return '';
+            return normalizedText(ocr.data.text, OCR_TEXT_CHARACTERS);
+        }
+        catch {
+            return '';
+        }
+    };
     const ocrText = async (event) => {
         const bot = record(record(event).bot);
         const imageOcr = bot.imageOcr;
-        if (typeof imageOcr !== 'function')
-            return Object.freeze([]);
+        const preferDeepSeek = dependencies.config.enableDeepSeekOcr !== false &&
+            dependencies.deepseekClient !== undefined &&
+            dependencies.deepseekClient.isConfigured();
         const result = [];
         for (const image of collectEventImageUrls(event)) {
+            if (preferDeepSeek) {
+                const dsText = await ocrViaDeepSeek(image);
+                if (dsText !== '') {
+                    result.push(dsText);
+                    continue;
+                }
+            }
+            if (typeof imageOcr !== 'function') {
+                if (!preferDeepSeek) {
+                    const fallback = await ocrViaDeepSeek(image);
+                    if (fallback !== '')
+                        result.push(fallback);
+                }
+                continue;
+            }
             try {
                 const response = record(await imageOcr.call(bot, image));
                 const words = Array.isArray(response.wordslist) ? response.wordslist : [];
@@ -80,6 +130,30 @@ export function createHostChatPolicy(dependencies) {
             }
         }
         return Object.freeze(result);
+    };
+    const transcribeVoice = async (event) => {
+        const client = dependencies.deepseekClient;
+        const pf = dependencies.policyFetch;
+        if (dependencies.config.enableVoiceAsr === false || client === undefined || pf === undefined || !client.isConfigured()) {
+            return Object.freeze([]);
+        }
+        const deps = { deepseekClient: client, policyFetch: pf };
+        const results = [...await transcribeEventRecords(event, deps)];
+        const ev = record(event);
+        if (typeof ev.getReply === 'function') {
+            try {
+                const reply = await ev.getReply.call(event);
+                if (reply !== null && typeof reply === 'object') {
+                    const quotedTranscripts = await transcribeEventRecords({ ...reply, bot: ev.bot }, deps);
+                    for (const t of quotedTranscripts)
+                        results.push(`[引用消息] ${t}`);
+                }
+            }
+            catch {
+                // Best-effort quoted voice transcription.
+            }
+        }
+        return Object.freeze(results);
     };
     const azureVoice = (voice) => findAzureVoice(dependencies.azureVoices, voice);
     const appendAzureEmotionFeedback = async (input) => {
@@ -105,6 +179,7 @@ export function createHostChatPolicy(dependencies) {
                 whitelist: normalizedStringList(config.whitelist),
                 blacklist: normalizedStringList(config.blacklist),
                 imgOcr: config.imgOcr === true,
+                ...(config.enableVoiceAsr === undefined ? {} : { enableVoiceAsr: config.enableVoiceAsr !== false }),
                 groupMerge: config.groupMerge === true,
                 enableGroupContext: config.enableGroupContext === true,
                 thinkingMode: configuredThinkingMode(config.apiThinkingMode),
@@ -124,6 +199,7 @@ export function createHostChatPolicy(dependencies) {
                 Boolean(await dependencies.redis.get(`CHATGPT:SHUT_UP:${groupId}`));
         },
         ocrText,
+        transcribeVoice,
         appendAzureEmotionFeedback,
         clearAzureEmotionFeedback: async (actorId) => {
             await dependencies.redis.del(`CHATGPT:WRONG_EMOTION:${actorId}`);

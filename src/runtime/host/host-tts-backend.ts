@@ -46,6 +46,7 @@ export interface HostTtsBackendDependencies {
   readonly voiceVoxTts: Readonly<{
     generateAudio(text: string, options: Readonly<Record<string, unknown>>): Promise<unknown>
   }>
+  readonly deepseekTts?: (text: string, voice: string, signal?: AbortSignal) => Promise<Uint8Array>
   readonly translate: (text: string, to: string, from: string, signal?: AbortSignal) => Promise<string>
   readonly loadUploadRecord: () => Promise<
   (raw: unknown, mode: string, shamrockPassthrough: boolean, signal?: AbortSignal) => Promise<unknown>
@@ -251,6 +252,15 @@ export function createHostTtsPort (dependencies: HostTtsBackendDependencies): Tt
           })
           raw = await dependencies.azureTts.generateAudio(text, { speaker: input.voice }, ssml, signal)
           temporaryFile = typeof raw === 'string' ? raw : undefined
+        } else if (input.mode === 'deepseek') {
+          if (dependencies.deepseekTts === undefined) {
+            return Object.freeze({ kind: 'failed_definite', code: 'synthesis_rejected' })
+          }
+          const voice = input.voice === '随机'
+            ? (Math.random() < 0.5 ? 'stella' : 'tide')
+            : input.voice === 'tide' ? 'tide' : 'stella'
+          const wav = await dependencies.deepseekTts(input.text, voice, signal)
+          raw = Buffer.from(wav.buffer, wav.byteOffset, wav.byteLength)
         } else {
           const text = (await dependencies.translate(input.text, '日', 'auto', signal)).replace('\n', '')
           raw = await dependencies.voiceVoxTts.generateAudio(text, { speaker: input.voice, signal })

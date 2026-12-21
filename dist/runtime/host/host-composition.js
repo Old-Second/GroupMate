@@ -14,6 +14,8 @@ import { configureProductionStickerCommandPortV1, configureProductionStickerObse
 import { StickerService } from '../stickers/sticker-service.js';
 import { StickerStore } from '../stickers/sticker-store.js';
 import { resolveToolVoice } from '../tools/tool-voice-selection.js';
+import { createDeepSeekToolClient } from '../tools/deepseek-tool-client.js';
+import { PolicyFetch } from '../tools/policy-fetch.js';
 import { configureTranslationService, translate } from '../translation-service.js';
 import { createHostBilling } from './host-billing.js';
 import { createHostBotRegistry } from './host-bot-registry.js';
@@ -28,6 +30,14 @@ import { createHostPresentationHooks } from './host-presentation-hooks.js';
 import { createHostTtsAdministration } from './host-tts-administration.js';
 import { createHostTtsPort } from './host-tts-backend.js';
 import { groupMateRelease } from './loaded-release.js';
+let activeHostDeepSeekTools = null;
+let activeHostPolicyFetch = null;
+export function getHostDeepSeekTools() {
+    return activeHostDeepSeekTools;
+}
+export function getHostPolicyFetch() {
+    return activeHostPolicyFetch;
+}
 function normalizeLogger(logger) {
     return Object.freeze({
         info: message => logger?.info?.(message),
@@ -122,12 +132,21 @@ export async function bootstrapGroupMateHost(dependencies) {
     });
     const pendingConfig = createPendingIndicatorConfigPort(redisClient);
     const chatPreferences = createHostChatPreferences({ redis: redisClient, config });
+    const policyFetch = new PolicyFetch();
+    const deepseekClient = createDeepSeekToolClient({
+        policyFetch,
+        config: () => config
+    });
+    activeHostPolicyFetch = policyFetch;
+    activeHostDeepSeekTools = deepseekClient;
     const chatPolicy = createHostChatPolicy({
         config,
         redis: redisClient,
         readTextFile: dependencies.readTextFile,
         eventActorId,
-        azureVoices: dependencies.azureVoices
+        azureVoices: dependencies.azureVoices,
+        deepseekClient,
+        policyFetch
     });
     const ttsAdministration = createHostTtsAdministration({
         config,
@@ -166,6 +185,17 @@ export async function bootstrapGroupMateHost(dependencies) {
         generateVitsAudio: dependencies.generateVitsAudio,
         azureTts: dependencies.azureTts,
         voiceVoxTts: dependencies.voiceVoxTts,
+        deepseekTts: async (text, voice, signal) => {
+            const result = await deepseekClient.synthesizeSpeech({
+                text,
+                voiceId: voice === 'tide' ? 'tide' : 'stella',
+                format: 'wav',
+                filterMarkdown: true
+            }, signal);
+            if (!result.ok)
+                throw new Error(result.message);
+            return result.data;
+        },
         translate,
         loadUploadRecord: dependencies.loadUploadRecord,
         segment: dependencies.segment,
@@ -297,6 +327,8 @@ export async function bootstrapGroupMateHost(dependencies) {
         bridge: {
             config,
             redis: redisClient,
+            policyFetch,
+            deepseekClient,
             ...(stickerService === null ? {} : { stickerService }),
             ...(personalMemoryRuntime?.cognition === undefined ? {} : { cognitionService: personalMemoryRuntime.cognition }),
             getMasterIds: masterIds,

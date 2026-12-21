@@ -100,14 +100,14 @@ function runtime (options: {
   })
 }
 
-test('query and local utility runtime exposes fourteen unique canonical definitions', () => {
+test('query and local utility runtime exposes fifteen unique canonical definitions', () => {
   const { policyFetch } = policyFetchFixture(() => response({ data: [] }))
   const created = runtime({ policyFetch })
   assert.deepEqual(created.definitions.map(tool => tool.name), [
-    'search', 'randomChoice', 'dateTime', 'unitConvert', 'website', 'weather', 'github', 'queryUserinfo', 'queryGenshin',
+    'search', 'randomChoice', 'dateTime', 'unitConvert', 'website', 'readDocument', 'weather', 'github', 'queryUserinfo', 'queryGenshin',
     'queryStarRail', 'searchImage', 'searchVideo', 'searchMusic', 'imageCaption'
   ])
-  assert.equal(new Set(created.definitions.map(tool => tool.name)).size, 14)
+  assert.equal(new Set(created.definitions.map(tool => tool.name)).size, 15)
   assert.ok(created.registry instanceof ToolRegistry)
   assert.equal(created.definitions.filter(tool => tool.name === 'search').length, 1)
   assert.equal(created.definitions.find(tool => tool.name === 'website')?.network, 'open_http')

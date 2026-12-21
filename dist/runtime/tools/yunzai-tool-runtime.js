@@ -290,6 +290,8 @@ function imageBackend(config) {
 }
 function searchBackend(config) {
     const source = configText(config, 'serpSource');
+    if (source === 'deepseek')
+        return 'deepseek';
     if (source === 'tavily')
         return 'tavily';
     if (source === 'azure')
@@ -307,7 +309,8 @@ function queryConfig(config) {
         githubApiKey: configText(config, 'githubAPIKey'),
         imageSearchSource: imageBackend(config),
         braveSearchApiKey: configText(config, 'braveSearchApiKey'),
-        extraUrl: configText(config, 'extraUrl')
+        extraUrl: configText(config, 'extraUrl'),
+        preferDeepSeekFetch: configBoolean(config, 'preferDeepSeekFetch')
     };
 }
 function throwIfAborted(signal) {
@@ -975,6 +978,39 @@ export function createYunzaiToolRuntimeBridge(options) {
                     throw new Error('game image delivery was not confirmed');
             },
             ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel }),
+            ...(options.deepseekClient === undefined ? {} : { deepseekClient: options.deepseekClient }),
+            resolveDocumentFileUrl: async ({ fileId, groupId }) => {
+                const bot = event.bot;
+                const sendApi = typeof bot?.sendApi === 'function'
+                    ? bot.sendApi
+                    : undefined;
+                if (sendApi === undefined)
+                    return null;
+                const attempts = groupId !== undefined
+                    ? [
+                        { api: 'get_group_file_url', params: { group_id: hostIdentifier(groupId), file_id: fileId } },
+                        { api: 'get_file', params: { file_id: fileId } }
+                    ]
+                    : [
+                        { api: 'get_private_file_url', params: { file_id: fileId } },
+                        { api: 'get_file', params: { file_id: fileId } }
+                    ];
+                for (const attempt of attempts) {
+                    try {
+                        const resp = await sendApi.call(bot, attempt.api, attempt.params);
+                        const data = resp?.data !== null && typeof resp?.data === 'object' ? resp.data : resp;
+                        const url = typeof data?.url === 'string' && /^https?:\/\//i.test(data.url) ? data.url : '';
+                        if (url !== '') {
+                            const filename = typeof data?.file_name === 'string' ? data.file_name : (typeof data?.name === 'string' ? data.name : '');
+                            return { url, filename };
+                        }
+                    }
+                    catch {
+                        // Try next file resolution endpoint.
+                    }
+                }
+                return null;
+            },
             ...(input.resolveImageRef === undefined ? {} : { resolveImageRef: input.resolveImageRef })
         });
         const visible = createVisibleToolDefinitions(visibleToolServices);
@@ -1008,6 +1044,9 @@ export function createYunzaiToolRuntimeBridge(options) {
                 return visibleToolServices.pictureProcessingAvailable;
             if (definition.name === 'imageCaption') {
                 return captionAvailable;
+            }
+            if (definition.name === 'readDocument') {
+                return options.deepseekClient !== undefined && options.deepseekClient.isConfigured();
             }
             if (definition.name === 'queryGenshin' || definition.name === 'queryStarRail') {
                 return options.queryGame !== undefined || gameEntries.every(path => existsSync(new URL(path)));

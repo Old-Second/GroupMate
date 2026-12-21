@@ -1,5 +1,6 @@
 import { normalizedText } from './host-config-values.js';
 import { resolveTtsMode } from './host-config-projection.js';
+import { resolveDeepSeekToolsAuth } from '../tools/deepseek-tool-client.js';
 const RANDOM_VOICE = '随机';
 const VOICE_CHARACTERS = 256;
 const KEY_CHARACTERS = 16_384;
@@ -21,6 +22,8 @@ export function createHostTtsAdministration(dependencies) {
             return normalizedText(config.azureTTSKey, KEY_CHARACTERS) !== '';
         if (mode === 'voicevox')
             return normalizedText(config.voicevoxSpace, URL_CHARACTERS) !== '';
+        if (mode === 'deepseek')
+            return resolveDeepSeekToolsAuth(config) !== null;
         return normalizedText(config.ttsSpace, URL_CHARACTERS) !== '';
     };
     const missingTtsConfiguration = (mode, operation) => {
@@ -29,12 +32,16 @@ export function createHostTtsAdministration(dependencies) {
                 return '您没有配置Azure Key，请前往锅巴面板进行配置';
             if (mode === 'voicevox')
                 return '您没有配置VoiceVox API，请前往锅巴面板进行配置';
+            if (mode === 'deepseek')
+                return '您没有配置 DeepSeek API Key，请前往锅巴面板进行配置';
             return '您没有配置VITS API，请前往锅巴面板进行配置';
         }
         if (mode === 'azure')
             return '您没有配置azure 密钥，请前往后台管理或锅巴面板进行配置';
         if (mode === 'voicevox')
             return '您没有配置voicevox API，请前往后台管理或锅巴面板进行配置';
+        if (mode === 'deepseek')
+            return '您没有配置 DeepSeek API Key，请前往锅巴面板进行配置';
         return '您没有配置vits-uma-genshin-honkai API，请前往后台管理或锅巴面板进行配置';
     };
     const selectVitsVoice = (mode, voice) => {
@@ -72,12 +79,26 @@ export function createHostTtsAdministration(dependencies) {
         const storedVoice = `${match.name}${style === undefined ? '' : `-${style}`}`;
         return selected(storedVoice, `当前语音模式为${mode},您的默认语音角色已被设置为 "${storedVoice}" `);
     };
+    const selectDeepSeekVoice = (mode, voice) => {
+        if (voice === RANDOM_VOICE)
+            return randomSelection(mode);
+        const lower = voice.toLowerCase();
+        if (lower === 'stella' || voice === '女声') {
+            return selected('stella', `当前语音模式为${mode},您的默认语音角色已被设置为 "stella"（女声）`);
+        }
+        if (lower === 'tide' || voice === '男声') {
+            return selected('tide', `当前语音模式为${mode},您的默认语音角色已被设置为 "tide"（男声）`);
+        }
+        return unsupported(`抱歉，"${voice}"不是有效的 DeepSeek 音色，目前支持 stella（女声）、tide（男声）`);
+    };
     const selectVoice = (mode, requested) => {
         const voice = normalizedText(requested, VOICE_CHARACTERS, RANDOM_VOICE);
         if (mode === 'vits-uma-genshin-honkai')
             return selectVitsVoice(mode, voice);
         if (mode === 'azure')
             return selectAzureVoice(mode, voice);
+        if (mode === 'deepseek')
+            return selectDeepSeekVoice(mode, voice);
         return selectVoiceVoxVoice(mode, voice);
     };
     return Object.freeze({

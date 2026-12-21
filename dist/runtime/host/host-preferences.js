@@ -1,7 +1,7 @@
 import { normalizedText } from './host-config-values.js';
 import { parsePreferenceRecord, projectChatPreferences } from './host-config-projection.js';
 const BOOLEAN_FIELDS = Object.freeze(['usePicture', 'useTTS']);
-const VOICE_FIELDS = Object.freeze(['ttsRole', 'ttsRoleAzure', 'ttsRoleVoiceVox']);
+const VOICE_FIELDS = Object.freeze(['ttsRole', 'ttsRoleAzure', 'ttsRoleVoiceVox', 'ttsRoleDeepSeek']);
 const VOICE_CHARACTERS = 256;
 export function createHostChatPreferences(dependencies) {
     const project = (record) => projectChatPreferences(record, dependencies.config);

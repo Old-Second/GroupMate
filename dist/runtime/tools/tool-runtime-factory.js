@@ -31,6 +31,7 @@ import { createUnitConvertTool } from '../../tools/UnitConvertTool.js';
 import { createGroupPollTool, createScheduledTaskTool } from '../../tools/GroupActivityTool.js';
 import { createSearchStickersTool, createSendStickerTool } from '../../tools/StickerTool.js';
 import { createSaveNoteTool } from '../../tools/NoteTool.js';
+import { createReadDocumentTool } from '../../tools/ReadDocumentTool.js';
 export function createToolRuntimeRegistry(...definitionGroups) {
     const definitions = Object.freeze(definitionGroups.flatMap(group => [...group]));
     return Object.freeze({ definitions, registry: new ToolRegistry(definitions) });
@@ -77,6 +78,7 @@ export function createQueryToolRuntime(options) {
     const search = createSearchTool({
         ...common, backend: options.config.searchSource,
         publicSource: options.config.publicSearchSource,
+        ...(options.deepseekClient === undefined ? {} : { deepseekClient: options.deepseekClient }),
         tavilyApiKey: options.config.tavilyApiKey,
         bingApiKey: options.config.bingApiKey
     });
@@ -85,7 +87,16 @@ export function createQueryToolRuntime(options) {
         createRandomChoiceTool(),
         createDateTimeTool(),
         createUnitConvertTool(),
-        createWebsiteTool(common),
+        createWebsiteTool({
+            ...common,
+            ...(options.deepseekClient === undefined ? {} : { deepseekClient: options.deepseekClient }),
+            ...(options.config.preferDeepSeekFetch === undefined ? {} : { preferDeepSeekFetch: options.config.preferDeepSeekFetch })
+        }),
+        createReadDocumentTool({
+            ...common,
+            ...(options.deepseekClient === undefined ? {} : { deepseekClient: options.deepseekClient }),
+            ...(options.resolveDocumentFileUrl === undefined ? {} : { resolveFileUrl: options.resolveDocumentFileUrl })
+        }),
         createWeatherTool({
             ...common, apiKey: options.config.amapKey, apiBaseUrl: options.config.amapApiBaseUrl
         }),

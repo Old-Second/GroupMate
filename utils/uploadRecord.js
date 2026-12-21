@@ -146,7 +146,7 @@ async function uploadRecord (recordUrl, ttsMode = 'vits-uma-genshin-honkai', ign
   let tmpFile = ''
   if (ttsMode === 'azure') {
     recordType = 'file'
-  } else if (ttsMode === 'voicevox') {
+  } else if (ttsMode === 'voicevox' || ttsMode === 'deepseek') {
     recordType = 'buffer'
     tmpFile = `data/chatgpt/tts/tmp/${crypto.randomUUID()}.wav`
   }

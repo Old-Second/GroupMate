@@ -9,6 +9,7 @@ const DEFAULTS = Object.freeze({
     defaultTTSRole: '纳西妲',
     azureTTSSpeaker: 'zh-CN-XiaochenNeural',
     voicevoxTTSSpeaker: '护士机器子T',
+    deepseekTTSSpeaker: 'stella',
     ttsMode: 'vits-uma-genshin-honkai',
     alsoSendText: false,
     ttsAutoFallbackThreshold: 299,
@@ -84,7 +85,7 @@ function filterFrom(value) {
     return Object.freeze({ source, flags });
 }
 function ttsMode(value) {
-    return value === 'azure' || value === 'voicevox' || value === 'vits-uma-genshin-honkai'
+    return value === 'azure' || value === 'voicevox' || value === 'deepseek' || value === 'vits-uma-genshin-honkai'
         ? value
         : DEFAULTS.ttsMode;
 }
@@ -104,7 +105,7 @@ function parseUserJson(value) {
         if (Object.hasOwn(record, 'useTTS') && typeof record.useTTS === 'boolean') {
             result.useTTS = record.useTTS;
         }
-        for (const key of ['ttsRole', 'ttsRoleAzure', 'ttsRoleVoiceVox']) {
+        for (const key of ['ttsRole', 'ttsRoleAzure', 'ttsRoleVoiceVox', 'ttsRoleDeepSeek']) {
             if (!Object.hasOwn(record, key) || typeof record[key] !== 'string')
                 continue;
             const normalized = nfcText(record[key]);
@@ -131,10 +132,12 @@ export function createPresentationSettingsPort(source) {
             const defaultRole = boundedText(config.defaultTTSRole, 256, DEFAULTS.defaultTTSRole);
             const azureRole = boundedText(config.azureTTSSpeaker, 256, DEFAULTS.azureTTSSpeaker);
             const voicevoxRole = boundedText(config.voicevoxTTSSpeaker, 256, DEFAULTS.voicevoxTTSSpeaker);
+            const deepseekRole = boundedText(config.deepseekTTSSpeaker, 256, DEFAULTS.deepseekTTSSpeaker);
             const selectedRoles = Object.freeze({
                 'vits-uma-genshin-honkai': boundedText(user.ttsRole, 256, defaultRole),
                 azure: boundedText(user.ttsRoleAzure, 256, azureRole),
-                voicevox: boundedText(user.ttsRoleVoiceVox, 256, voicevoxRole)
+                voicevox: boundedText(user.ttsRoleVoiceVox, 256, voicevoxRole),
+                deepseek: boundedText(user.ttsRoleDeepSeek, 256, deepseekRole)
             });
             const live2dEnabled = booleanValue(config.live2d, DEFAULTS.live2d);
             const forwardReasoning = booleanValue(config.forwardReasoning, DEFAULTS.forwardReasoning);

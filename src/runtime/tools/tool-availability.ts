@@ -1,8 +1,9 @@
+import { resolveDeepSeekToolsAuth } from './deepseek-tool-client.js'
 import type { ToolRuntimeFacts } from '../../agent/tools/tool-context.js'
 import type { ToolDefinition } from '../../agent/tools/tool-definition.js'
 
 export const CONFIGURABLE_TOOL_NAMES = Object.freeze([
-  'search', 'website', 'weather', 'github', 'queryUserinfo', 'queryGenshin', 'queryStarRail',
+  'search', 'website', 'readDocument', 'weather', 'github', 'queryUserinfo', 'queryGenshin', 'queryStarRail',
   'searchImage', 'searchVideo', 'searchMusic', 'imageCaption', 'draw', 'processPicture',
   'sendPicture', 'sendVideo', 'sendAvatar', 'sendMusic', 'sendAudioMessage', 'sendDice',
   'sendRPS', 'sendMessage', 'editCard', 'jinyan', 'kickOut', 'setTitle', 'handleMsg', 'randomChoice',
@@ -13,6 +14,7 @@ export function selectedTtsConfigured (config: Readonly<Record<string, unknown>>
   const present = (key: string): boolean => typeof config[key] === 'string' && (config[key] as string).trim() !== ''
   if (config.ttsMode === 'azure') return present('azureTTSKey') && present('azureTTSRegion')
   if (config.ttsMode === 'voicevox') return present('voicevoxSpace')
+  if (config.ttsMode === 'deepseek') return resolveDeepSeekToolsAuth(config) !== null
   return (config.ttsMode === undefined || config.ttsMode === 'vits-uma-genshin-honkai') && present('ttsSpace')
 }
 

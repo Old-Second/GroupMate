@@ -124,9 +124,13 @@ function removeBotDisplayName(event, prompt) {
         return prompt;
     }
 }
+function hasRecordSegment(event) {
+    return Array.isArray(event.message) && event.message.some(seg => seg !== null && typeof seg === 'object' && seg.type === 'record');
+}
 function atModePrompt(event) {
     const message = messageText(event);
-    if (message === '' || message.startsWith('#'))
+    const hasVoice = hasRecordSegment(event);
+    if ((message === '' && !hasVoice) || message.startsWith('#'))
         return null;
     if (eventIsGroup(event) && !booleanField(event, 'atme') &&
         !booleanField(event, 'atBot') && scalarId(event.at) !== botId(event)) {
@@ -134,9 +138,10 @@ function atModePrompt(event) {
     }
     if (actorId(event) === botId(event))
         return null;
-    return removeBotDisplayName(event, message.trim())
+    const cleaned = removeBotDisplayName(event, message.trim())
         .replace(/^｜本月已发送\d+条消息/, '')
         .trim();
+    return cleaned === '' && hasVoice ? '' : cleaned;
 }
 function commandPrompt(event, pattern) {
     if (mentionsSomebodyElse(event))
@@ -262,6 +267,14 @@ async function runOrdinaryChat(options, event, policy, prompt, forcePicture) {
         const ocrTexts = policy.imgOcr
             ? await options.policy.ocrText(event)
             : Object.freeze([]);
+        const voiceTexts = policy.enableVoiceAsr !== false && options.policy.transcribeVoice !== undefined
+            ? await options.policy.transcribeVoice(event)
+            : Object.freeze([]);
+        const effectivePrompt = voiceTexts.length === 0
+            ? prompt
+            : [prompt.trim(), ...voiceTexts].filter(Boolean).join('\n');
+        if (effectivePrompt.trim() === '')
+            return;
         const presentationIntent = Object.freeze({
             schemaVersion: 1,
             kind: 'ordinary',
@@ -269,7 +282,7 @@ async function runOrdinaryChat(options, event, policy, prompt, forcePicture) {
         });
         const candidate = await options.requests.prepare({
             event,
-            prompt,
+            prompt: effectivePrompt,
             ocrTexts,
             groupMerge: policy.groupMerge,
             presentationIntent
@@ -430,6 +443,8 @@ function modeFromSuffix(message) {
         return 'azure';
     if (suffix === '3')
         return 'voicevox';
+    if (suffix === '4' || suffix.toLowerCase() === 'deepseek')
+        return 'deepseek';
     return null;
 }
 function roleField(mode) {
@@ -437,6 +452,8 @@ function roleField(mode) {
         return 'ttsRoleAzure';
     if (mode === 'voicevox')
         return 'ttsRoleVoiceVox';
+    if (mode === 'deepseek')
+        return 'ttsRoleDeepSeek';
     return 'ttsRole';
 }
 export function createYunzaiChatController(options, conversationModePrefixes) {
@@ -451,9 +468,11 @@ export function createYunzaiChatController(options, conversationModePrefixes) {
             const parsed = current.toggleMode === 'at'
                 ? (() => {
                     const prompt = atModePrompt(event);
-                    return prompt === null || prompt === ''
-                        ? null
-                        : Object.freeze({ prompt, forcePicture: false });
+                    if (prompt === null)
+                        return null;
+                    if (prompt === '' && !hasRecordSegment(event))
+                        return null;
+                    return Object.freeze({ prompt, forcePicture: false });
                 })()
                 : commandPrompt(event, /#(图片)?chat/);
             if (parsed === null)
@@ -520,7 +539,7 @@ export function createYunzaiChatController(options, conversationModePrefixes) {
             const mode = modeFromSuffix(messageText(event));
             if (mode === null) {
                 await presentControlResult(options, event, {
-                    message: '请使用#chatgpt语音换源+数字进行换源。1为vits-uma-genshin-honkai，2为微软Azure，3为voicevox',
+                    message: '请使用#chatgpt语音换源+数字进行换源。1为vits-uma-genshin-honkai，2为微软Azure，3为voicevox，4为deepseek',
                     quote: false
                 });
                 return;

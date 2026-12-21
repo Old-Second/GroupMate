@@ -52,6 +52,7 @@ export interface ChatEntryPolicySnapshot {
   readonly whitelist: readonly string[]
   readonly blacklist: readonly string[]
   readonly imgOcr: boolean
+  readonly enableVoiceAsr?: boolean
   readonly groupMerge: boolean
   readonly enableGroupContext: boolean
   readonly thinkingMode: ConfiguredThinkingMode
@@ -67,6 +68,7 @@ export interface ChatEntryPolicyPort {
   snapshot(event: YunzaiMessageEvent): Promise<ChatEntryPolicySnapshot>
   isMuted(target: PresentationRouteV1['sessionAddress']): Promise<boolean>
   ocrText(event: YunzaiMessageEvent): Promise<readonly string[]>
+  transcribeVoice?(event: YunzaiMessageEvent): Promise<readonly string[]>
   appendAzureEmotionFeedback(input: {
     readonly actorId: string
     readonly prompt: string
@@ -81,6 +83,7 @@ export interface ChatPreferences {
   readonly ttsRole: string
   readonly ttsRoleAzure: string
   readonly ttsRoleVoiceVox: string
+  readonly ttsRoleDeepSeek?: string
 }
 
 export interface ChatPreferencePort {
@@ -376,17 +379,25 @@ function removeBotDisplayName (event: YunzaiMessageEvent, prompt: string): strin
   }
 }
 
+function hasRecordSegment (event: YunzaiMessageEvent): boolean {
+  return Array.isArray(event.message) && event.message.some(
+    seg => seg !== null && typeof seg === 'object' && (seg as Readonly<Record<string, unknown>>).type === 'record'
+  )
+}
+
 function atModePrompt (event: YunzaiMessageEvent): string | null {
   const message = messageText(event)
-  if (message === '' || message.startsWith('#')) return null
+  const hasVoice = hasRecordSegment(event)
+  if ((message === '' && !hasVoice) || message.startsWith('#')) return null
   if (eventIsGroup(event) && !booleanField(event, 'atme') &&
     !booleanField(event, 'atBot') && scalarId((event as Readonly<Record<string, unknown>>).at) !== botId(event)) {
     return null
   }
   if (actorId(event) === botId(event)) return null
-  return removeBotDisplayName(event, message.trim())
+  const cleaned = removeBotDisplayName(event, message.trim())
     .replace(/^｜本月已发送\d+条消息/, '')
     .trim()
+  return cleaned === '' && hasVoice ? '' : cleaned
 }
 
 function commandPrompt (
@@ -553,6 +564,13 @@ async function runOrdinaryChat (
     const ocrTexts = policy.imgOcr
       ? await options.policy.ocrText(event)
       : Object.freeze([])
+    const voiceTexts = policy.enableVoiceAsr !== false && options.policy.transcribeVoice !== undefined
+      ? await options.policy.transcribeVoice(event)
+      : Object.freeze([])
+    const effectivePrompt = voiceTexts.length === 0
+      ? prompt
+      : [prompt.trim(), ...voiceTexts].filter(Boolean).join('\n')
+    if (effectivePrompt.trim() === '') return
     const presentationIntent = Object.freeze({
       schemaVersion: 1 as const,
       kind: 'ordinary' as const,
@@ -560,7 +578,7 @@ async function runOrdinaryChat (
     })
     const candidate = await options.requests.prepare({
       event,
-      prompt,
+      prompt: effectivePrompt,
       ocrTexts,
       groupMerge: policy.groupMerge,
       presentationIntent
@@ -715,15 +733,17 @@ function modeFromSuffix (message: string): TtsMode | null {
   if (suffix === '1') return 'vits-uma-genshin-honkai'
   if (suffix === '2') return 'azure'
   if (suffix === '3') return 'voicevox'
+  if (suffix === '4' || suffix.toLowerCase() === 'deepseek') return 'deepseek'
   return null
 }
 
 function roleField (mode: TtsMode): keyof Pick<
 ChatPreferences,
-'ttsRole' | 'ttsRoleAzure' | 'ttsRoleVoiceVox'
+'ttsRole' | 'ttsRoleAzure' | 'ttsRoleVoiceVox' | 'ttsRoleDeepSeek'
 > {
   if (mode === 'azure') return 'ttsRoleAzure'
   if (mode === 'voicevox') return 'ttsRoleVoiceVox'
+  if (mode === 'deepseek') return 'ttsRoleDeepSeek'
   return 'ttsRole'
 }
 
@@ -744,9 +764,9 @@ export function createYunzaiChatController (
       const parsed = current.toggleMode === 'at'
         ? (() => {
             const prompt = atModePrompt(event)
-            return prompt === null || prompt === ''
-              ? null
-              : Object.freeze({ prompt, forcePicture: false })
+            if (prompt === null) return null
+            if (prompt === '' && !hasRecordSegment(event)) return null
+            return Object.freeze({ prompt, forcePicture: false })
           })()
         : commandPrompt(event, /#(图片)?chat/)
       if (parsed === null) return false
@@ -819,7 +839,7 @@ export function createYunzaiChatController (
       const mode = modeFromSuffix(messageText(event))
       if (mode === null) {
         await presentControlResult(options, event, {
-          message: '请使用#chatgpt语音换源+数字进行换源。1为vits-uma-genshin-honkai，2为微软Azure，3为voicevox',
+          message: '请使用#chatgpt语音换源+数字进行换源。1为vits-uma-genshin-honkai，2为微软Azure，3为voicevox，4为deepseek',
           quote: false
         })
         return

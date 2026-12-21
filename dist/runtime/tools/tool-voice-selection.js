@@ -7,6 +7,14 @@ export function selectToolVoice(input) {
     const voice = ['', '默认', 'default'].includes(requested.toLowerCase()) ? input.activeVoice : requested;
     if (voice === '随机')
         return voice;
+    if (input.mode === 'deepseek') {
+        const lower = voice.toLowerCase();
+        if (lower === 'stella' || voice === '女声')
+            return 'stella';
+        if (lower === 'tide' || voice === '男声')
+            return 'tide';
+        return null;
+    }
     if (input.mode === 'vits-uma-genshin-honkai')
         return input.vits.includes(voice) ? voice : null;
     if (input.mode === 'azure')

@@ -370,7 +370,8 @@ function presentationSettingsSource(options) {
             defaultTTSRole: configText(options.config, 'defaultTTSRole'),
             azureTTSSpeaker: configText(options.config, 'azureTTSSpeaker'),
             voicevoxTTSSpeaker: configText(options.config, 'voicevoxTTSSpeaker'),
-            ttsMode: options.config.ttsMode === 'azure' || options.config.ttsMode === 'voicevox'
+            deepseekTTSSpeaker: configText(options.config, 'deepseekTTSSpeaker') || 'stella',
+            ttsMode: options.config.ttsMode === 'azure' || options.config.ttsMode === 'voicevox' || options.config.ttsMode === 'deepseek'
                 ? options.config.ttsMode
                 : 'vits-uma-genshin-honkai',
             alsoSendText: configBoolean(options.config, 'alsoSendText', false),

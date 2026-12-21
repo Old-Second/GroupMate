@@ -105,6 +105,7 @@ const validInputs: Readonly<Record<string, Readonly<Record<string, unknown>>>> =
   handleMsg: { type: 'recall', messageId: 'message-123' },
   search: { q: 'private search query', num: 3, topic: '', timeRange: '', searchDepth: '' },
   website: { url: 'https://first.example/private/path?secret=value' },
+  readDocument: { url: 'https://doc.example/sample.pdf', fileId: '', filename: 'sample.pdf' },
   weather: { city: 'private city' },
   github: { q: 'private repository', type: 'repositories', num: 3, path: '' },
   queryUserinfo: { userId: '70002' },
@@ -132,7 +133,7 @@ function byName (name: string) {
 
 test('every production tool has explicit bounded scheduling metadata', () => {
   const definitions = productionDefinitions()
-  assert.equal(definitions.length, 34)
+  assert.equal(definitions.length, 35)
   for (const definition of definitions) {
     assert.ok(['read_only', 'visible_output', 'side_effect'].includes(definition.executionClass))
     assert.equal(typeof definition.retrySafe, 'boolean')
