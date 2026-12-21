@@ -22,7 +22,7 @@ type CommandHelp =
 
 function visiblePlugin (name: string): boolean {
   return (/^chatgpt/i.test(name) && name !== 'ChatGPT-Plugin 聊天记录') ||
-    /^GroupMate (?:工具审批|对话偏好|主人诊断|长期记忆)$/.test(name)
+    /^GroupMate (?:工具审批|对话偏好|主人诊断|长期记忆|群表情包管理|帮助)$/.test(name)
 }
 
 // TRSS already holds the initialized plugin. Older loaders exposed only the constructor.

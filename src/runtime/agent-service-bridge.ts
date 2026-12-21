@@ -720,7 +720,8 @@ function presentationSettingsSource (
         true
       ),
       showQRCode: configBoolean(options.config, 'showQRCode', true),
-      live2d: configBoolean(options.config, 'live2d', false),
+      // Live2D decorator is unavailable; stop forwarding active live2d flags while preserving saved keys.
+      live2d: false,
       live2dModel: configText(options.config, 'live2dModel'),
       live2dOption_scale: configNumber(options.config, 'live2dOption_scale', 0, 10) ?? 0.1,
       live2dOption_positionX: configNumber(

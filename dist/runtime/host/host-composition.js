@@ -114,7 +114,11 @@ export async function bootstrapGroupMateHost(dependencies) {
     });
     const presentationSettings = createPresentationSettingsPort({
         loadUserJson: async (actorId) => await redisClient.get(`CHATGPT:USER:${actorId}`),
-        currentSafeConfig: () => projectPresentationSafeConfig(config)
+        // Live2D has no auditable independent renderer; force live2d off at runtime while keeping saved config untouched.
+        currentSafeConfig: () => Object.freeze({
+            ...projectPresentationSafeConfig(config),
+            live2d: false
+        })
     });
     const pendingConfig = createPendingIndicatorConfigPort(redisClient);
     const chatPreferences = createHostChatPreferences({ redis: redisClient, config });
