@@ -541,7 +541,7 @@ export async function bootstrapGroupMateHost (
           targetDay
         }).catch(() => Object.freeze([]))
       },
-      loadScheduledTarget: async (groupId, targetDay) => {
+      loadScheduledTarget: async (groupId, targetDay, opts) => {
         const bot = botPicker.pick(configuredBotId({})) as {
           pickGroup?: (gid: number | string) => {
             name?: string
@@ -551,7 +551,7 @@ export async function bootstrapGroupMateHost (
         } | undefined
         const group = bot?.pickGroup?.(Number(groupId) || groupId)
         if (group === undefined || typeof group.sendMsg !== 'function') return null
-        const history = typeof group.getChatHistory === 'function'
+        const history = opts?.skipHistory !== true && typeof group.getChatHistory === 'function'
           ? await fetchFullDayGroupHistory({
               getChatHistory: async (cursor, count) => await group.getChatHistory!(cursor, count),
               targetDay
@@ -570,6 +570,7 @@ export async function bootstrapGroupMateHost (
           }
         }
       },
+      cacheDir: resolvePluginPath('data', 'reports'),
       analyzer: {
         adapter: modelPort,
         model: () => normalizedText(config.model, 128),

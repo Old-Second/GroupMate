@@ -1,4 +1,4 @@
-import { parseReportTargetDay } from './report/group-report-stats.js'
+import { beijingDayString, parseReportTargetDay } from './report/group-report-stats.js'
 import type { GroupReportService } from './report/group-report-service.js'
 import type { GroupReportCommandInput } from './report/report-ports.js'
 
@@ -63,9 +63,33 @@ export function createYunzaiReportController (service: GroupReportService) {
         return true
       }
 
-      const targetDay = parseReportTargetDay(rawArg, service.nowMs())
+      const parts = rawArg.split(/\s+/).filter(Boolean)
+      let forceRefresh = false
+      let dayArg = rawArg
+      if (parts.length === 2 && (parts[1] === '刷新' || parts[1] === '重算')) {
+        forceRefresh = true
+        dayArg = parts[0]!
+      } else if (parts.length === 1 && (parts[0] === '刷新' || parts[0] === '重算')) {
+        forceRefresh = true
+        dayArg = ''
+      }
+      if (forceRefresh && ev.isMaster !== true) {
+        await input.replyText('仅机器人主人可以强制刷新已缓存的群聊日报。')
+        return true
+      }
+
+      const targetDay = parseReportTargetDay(dayArg, service.nowMs())
       if (targetDay === null) {
         await input.replyText('日期格式无效，支持：今天、昨天、前天 或 YYYY-MM-DD（也支持 开启/关闭/状态）。')
+        return true
+      }
+      const today = beijingDayString(service.nowMs())
+      if (targetDay > today) {
+        await input.replyText('该日期尚未到来，暂无法生成群聊日报。')
+        return true
+      }
+      if (targetDay === today && ev.isMaster !== true) {
+        await input.replyText('今日群聊尚未结束，当天日报仅限机器人主人提前查看；可发送 #群聊日报 昨天 查看昨天的完整日报。')
         return true
       }
 
@@ -80,7 +104,8 @@ export function createYunzaiReportController (service: GroupReportService) {
         event: ev,
         groupId,
         groupName,
-        targetDay
+        targetDay,
+        ...(forceRefresh ? { forceRefresh: true } : {})
       })
       if (outcome.kind === 'cooldown') {
         await input.replyText(`群聊日报生成冷却中，请 ${outcome.waitSeconds} 秒后再试。`)

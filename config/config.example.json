@@ -195,7 +195,7 @@
   ],
   "bymFuckBlacklist": [],
   "groupReportEnabled": true,
-  "groupReportAutoHour": 23,
+  "groupReportAutoHour": 0,
   "groupReportWhitelistGroups": [],
   "atMeTrackerEnabled": true,
   "sunoSessToken": "",

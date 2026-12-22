@@ -9,7 +9,9 @@ import {
   buildGroupReportHtml,
   formatGroupReportText
 } from './group-report-renderer.js'
+import { createGroupReportCache, type GroupReportCache } from './group-report-cache.js'
 import {
+  beijingDayString,
   beijingParts,
   computeGroupReportStats,
   dedupeReportMessages,
@@ -36,9 +38,15 @@ export interface GroupReportServiceOptions {
   readonly config: () => Readonly<Record<string, unknown>>
   readonly cognitionStore?: Pick<CognitionStore, 'takeBufferedMessages' | 'listGroupsWithBuffer'>
   readonly loadHistory?: (event: unknown, targetDay: string) => Promise<readonly unknown[]>
-  readonly loadScheduledTarget?: (groupId: string, targetDay: string) => Promise<GroupReportScheduledTarget | null>
+  readonly loadScheduledTarget?: (
+    groupId: string,
+    targetDay: string,
+    options?: { readonly skipHistory?: boolean }
+  ) => Promise<GroupReportScheduledTarget | null>
   readonly analyzer?: GroupReportAnalyzerOptions
   readonly renderImage?: (html: string) => Promise<Buffer | null>
+  readonly cacheDir?: string
+  readonly cache?: GroupReportCache
   readonly now?: () => number
   readonly cooldownMs?: number
   readonly enableScheduler?: boolean
@@ -60,6 +68,9 @@ const SCHEDULER_INTERVAL_MS = 5 * 60_000
 const MIN_SCHEDULED_MESSAGES = 15
 const MAX_BUFFERED_READ = 5_000
 const MAX_TRACKED_GROUPS = 128
+const DAY_MS = 86_400_000
+const MAX_CACHE_REPLAY_COOLDOWN_MS = 5_000
+const MIN_ANALYZER_MESSAGES = 8
 
 function normalizeId (value: unknown): string {
   if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value)
@@ -139,12 +150,18 @@ export class GroupReportService {
   readonly #config: () => Readonly<Record<string, unknown>>
   readonly #cognitionStore: Pick<CognitionStore, 'takeBufferedMessages' | 'listGroupsWithBuffer'> | undefined
   readonly #loadHistory: ((event: unknown, targetDay: string) => Promise<readonly unknown[]>) | undefined
-  readonly #loadScheduledTarget: ((groupId: string, targetDay: string) => Promise<GroupReportScheduledTarget | null>) | undefined
+  readonly #loadScheduledTarget: ((
+    groupId: string,
+    targetDay: string,
+    options?: { readonly skipHistory?: boolean }
+  ) => Promise<GroupReportScheduledTarget | null>) | undefined
   readonly #analyzer: GroupReportAnalyzerOptions | undefined
   readonly #renderImage: ((html: string) => Promise<Buffer | null>) | undefined
+  readonly #cache: GroupReportCache | undefined
   readonly #now: () => number
   readonly #cooldownMs: number
   readonly #lastManualMs = new Map<string, number>()
+  readonly #lastCacheReplayMs = new Map<string, number>()
   readonly #inFlight = new Set<string>()
   #schedulerTimer: ReturnType<typeof setInterval> | null = null
   #closed = false
@@ -157,6 +174,11 @@ export class GroupReportService {
     this.#loadScheduledTarget = options.loadScheduledTarget
     this.#analyzer = options.analyzer
     this.#renderImage = options.renderImage
+    this.#cache = options.cache ?? (
+      typeof options.cacheDir === 'string' && options.cacheDir.trim() !== ''
+        ? createGroupReportCache(options.cacheDir)
+        : undefined
+    )
     this.#now = options.now ?? (() => Date.now())
     this.#cooldownMs = Math.max(0, options.cooldownMs ?? 60_000)
 
@@ -185,12 +207,26 @@ export class GroupReportService {
   #globalDefaults (): { readonly enabled: boolean; readonly autoHour: number; readonly whitelist: readonly string[] } {
     const cfg = this.#config()
     const rawHour = Number(cfg.groupReportAutoHour)
-    const autoHour = Number.isFinite(rawHour) ? Math.min(Math.max(Math.trunc(rawHour), 0), 23) : 23
+    const autoHour = cfg.groupReportAutoHour !== undefined && cfg.groupReportAutoHour !== null &&
+      cfg.groupReportAutoHour !== '' && Number.isFinite(rawHour)
+      ? Math.min(Math.max(Math.trunc(rawHour), 0), 23)
+      : 0
     return {
       enabled: cfg.groupReportEnabled !== false,
       autoHour,
       whitelist: normalizeWhitelist(cfg.groupReportWhitelistGroups)
     }
+  }
+
+  #isCacheableFinalReport (targetDay: string, report: GeneratedGroupReport): boolean {
+    const today = beijingDayString(this.#now())
+    if (targetDay >= today) return false
+    if (report.stats.totalMessages <= 0) return false
+    if (this.#analyzer !== undefined && report.stats.totalMessages >= MIN_ANALYZER_MESSAGES &&
+      report.analysis === null) {
+      return false
+    }
+    return true
   }
 
   async isGroupEnabled (groupId: string): Promise<boolean> {
@@ -232,9 +268,9 @@ export class GroupReportService {
     const hh = String(defaults.autoHour).padStart(2, '0')
     return [
       `本群群聊日报：${enabled ? '已开启' : '已关闭'}`,
-      `全局默认：${defaults.enabled ? '开启' : '关闭'}（每日约 ${hh}:50 自动推送；当日消息不足 ${MIN_SCHEDULED_MESSAGES} 条自动跳过）`,
+      `全局默认：${defaults.enabled ? '开启' : '关闭'}（每日约 ${hh}:05 自动推送前一日完整统计与总结；前一日消息不足 ${MIN_SCHEDULED_MESSAGES} 条自动跳过）`,
       defaults.whitelist.length > 0 ? `白名单模式：已配置 ${defaults.whitelist.length} 个群` : '白名单模式：未限制',
-      '用法：#群聊日报 [今天|昨天|前天|YYYY-MM-DD]、#群聊日报 开启/关闭/状态'
+      '用法：#群聊日报 [昨天|前天|YYYY-MM-DD]、#群聊日报 开启/关闭/状态（已结束日期自动缓存复用，当天日报仅限机器人主人触发）'
     ].join('\n')
   }
 
@@ -256,6 +292,7 @@ export class GroupReportService {
     readonly targetDay: string
     readonly history: readonly unknown[]
     readonly markManualCooldown?: boolean
+    readonly persistFinalCache?: boolean
   }>): Promise<GeneratedGroupReport | null> {
     const g = normalizeId(input.groupId)
     if (g === '' || this.#inFlight.has(g)) return null
@@ -286,7 +323,12 @@ export class GroupReportService {
       const image = this.#renderImage !== undefined
         ? await this.#renderImage(html).catch(() => null)
         : null
-      return Object.freeze({ stats, analysis, html, text, image })
+      const report = Object.freeze({ stats, analysis, html, text, image })
+      if (input.persistFinalCache === true && this.#cache !== undefined &&
+        this.#isCacheableFinalReport(input.targetDay, report)) {
+        this.#cache.write(g, input.targetDay, input.groupName, report, nowMs)
+      }
+      return report
     } finally {
       this.#inFlight.delete(g)
     }
@@ -297,8 +339,27 @@ export class GroupReportService {
     readonly groupId: string
     readonly groupName: string
     readonly targetDay: string
-  }>): Promise<{ readonly kind: 'ok'; readonly report: GeneratedGroupReport } | { readonly kind: 'cooldown'; readonly waitSeconds: number } | { readonly kind: 'busy' }> {
+    readonly forceRefresh?: boolean
+  }>): Promise<{ readonly kind: 'ok'; readonly report: GeneratedGroupReport; readonly fromCache?: boolean } | { readonly kind: 'cooldown'; readonly waitSeconds: number } | { readonly kind: 'busy' }> {
     const g = normalizeId(input.groupId)
+    if (g === '') return { kind: 'cooldown', waitSeconds: 0 }
+    const today = beijingDayString(this.#now())
+    const isFinalizedDay = input.targetDay < today
+    if (input.forceRefresh !== true && isFinalizedDay && this.#cache !== undefined) {
+      const cached = this.#cache.read(g, input.targetDay)
+      if (cached !== null) {
+        const replayCooldown = Math.min(this.#cooldownMs, MAX_CACHE_REPLAY_COOLDOWN_MS)
+        if (replayCooldown > 0) {
+          const prevReplay = this.#lastCacheReplayMs.get(g) ?? 0
+          const elapsed = this.#now() - prevReplay
+          if (elapsed < replayCooldown) {
+            return { kind: 'cooldown', waitSeconds: Math.max(1, Math.ceil((replayCooldown - elapsed) / 1_000)) }
+          }
+        }
+        this.#lastCacheReplayMs.set(g, this.#now())
+        return { kind: 'ok', report: cached, fromCache: true }
+      }
+    }
     const gate = this.canRunManual(g)
     if (!gate.ok) return { kind: 'cooldown', waitSeconds: gate.waitSeconds }
     await this.#trackGroup(g)
@@ -310,10 +371,11 @@ export class GroupReportService {
       groupName: input.groupName,
       targetDay: input.targetDay,
       history,
-      markManualCooldown: true
+      markManualCooldown: true,
+      persistFinalCache: isFinalizedDay
     })
     if (report === null) return { kind: 'busy' }
-    return { kind: 'ok', report }
+    return { kind: 'ok', report, fromCache: false }
   }
 
   async #listCandidateGroups (): Promise<readonly string[]> {
@@ -345,23 +407,30 @@ export class GroupReportService {
     const nowMs = this.#now()
     const bj = beijingParts(nowMs)
     const defaults = this.#globalDefaults()
-    if (bj.hour !== defaults.autoHour || bj.minute < 50) return 0
+    if (bj.hour !== defaults.autoHour || bj.minute < 5) return 0
+    const targetDay = beijingDayString(nowMs - DAY_MS)
 
     const groups = await this.#listCandidateGroups()
     let sentCount = 0
     for (const groupId of groups) {
       if (this.#closed) break
       if (!(await this.isGroupEnabled(groupId))) continue
-      const sentKey = `${REPORT_SENT_PREFIX}${groupId}:${bj.day}`
+      const sentKey = `${REPORT_SENT_PREFIX}${groupId}:${targetDay}`
       if (await this.#redis.get(sentKey) === '1') continue
 
-      const target = await this.#loadScheduledTarget(groupId, bj.day).catch(() => null)
+      const cached = this.#cache?.read(groupId, targetDay) ?? null
+      const target = await this.#loadScheduledTarget(
+        groupId,
+        targetDay,
+        cached !== null ? { skipHistory: true } : undefined
+      ).catch(() => null)
       if (target === null) continue
-      const report = await this.generateReport({
+      const report = cached ?? await this.generateReport({
         groupId,
         groupName: target.groupName,
-        targetDay: bj.day,
-        history: target.history
+        targetDay,
+        history: target.history,
+        persistFinalCache: true
       })
       if (report === null || report.stats.totalMessages < MIN_SCHEDULED_MESSAGES) continue
 

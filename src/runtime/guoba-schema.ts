@@ -225,8 +225,8 @@ export function buildGuobaSchemas ({
     field('enablePokeReply', '响应群内戳一戳', '开启后被群友戳一戳时短句回应（受群静音与冷却限制）。', 'Switch'),
     field('pokeCooldownSeconds', '戳一戳回应冷却（秒）', '同一群两次戳一戳回应的最小间隔（默认 30，范围 5–600）。', 'InputNumber', { min: 5, max: 600 }),
     field('pokeBackProbability', '戳一戳反戳概率（%）', '回应戳一戳后顺手反戳对方的概率（默认 30，0–100）。', 'InputNumber', { min: 0, max: 100 }),
-    field('groupReportEnabled', '群聊日报与每日总结', '开启后支持 #群聊日报 / #群聊总结 / #群聊报告，并在每日设定小时约 50 分自动推送（单群可用 #群聊日报 关闭）。', 'Switch'),
-    field('groupReportAutoHour', '群聊日报自动推送小时（北京时间）', '默认 23 点（即 23:50 左右自动推送当日统计与总结，范围 0–23；当日消息不足 15 条自动跳过）。', 'InputNumber', { min: 0, max: 23 }),
+    field('groupReportEnabled', '群聊日报与每日总结', '开启后支持 #群聊日报 / #群聊总结 / #群聊报告，并在次日设定小时约 05 分自动推送昨日完整统计与总结（单群可用 #群聊日报 关闭）。已结束日期自动缓存复用，当天未结束日报仅限机器人主人触发。', 'Switch'),
+    field('groupReportAutoHour', '群聊日报自动推送小时（北京时间）', '默认 0 点（即次日 00:05 左右自动推送昨日完整统计与总结，范围 0–23；昨日消息不足 15 条自动跳过）。', 'InputNumber', { min: 0, max: 23 }),
     field('groupReportWhitelistGroups', '群聊日报自动推送白名单群', '空列表表示默认允许所有群；填入群号后仅白名单内的群默认开启自动日报（仍受单群开关控制）。', 'GTags', { allowAdd: true, closable: true }),
     field('atMeTrackerEnabled', '谁艾特我记录追踪', '开启后在群内被动记录 @ 提及（保留 7 天、每人最多 20 条），支持“谁艾特我”和“清除艾特数据”。', 'Switch'),
 

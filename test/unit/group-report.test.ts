@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, rmSync, utimesSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { test } from 'node:test'
 import type { ModelRequest, ModelTurn } from '../../src/agent/model/model-adapter.js'
 import {
@@ -7,6 +10,7 @@ import {
   parseReportTargetDay
 } from '../../src/runtime/report/group-report-stats.js'
 import { analyzeGroupReport } from '../../src/runtime/report/group-report-analyzer.js'
+import { createGroupReportCache } from '../../src/runtime/report/group-report-cache.js'
 import {
   buildGroupReportHtml,
   escapeHtml,
@@ -117,87 +121,277 @@ test('group report HTML escapes untrusted input, renders inline SVG, and falls b
   assert.match(text, /消息 1 条/)
 })
 
-test('GroupReportService handles per-group toggle, admin guard, cooldown, and idempotent 23:55 schedule', async () => {
+test('GroupReportService handles per-group toggle, admin guard, master-only today, cooldown, and 00:05 yesterday schedule', async t => {
+  const cacheDir = mkdtempSync(path.join(tmpdir(), 'groupmate-report-cache-'))
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
   const redis = new MemoryRedis()
-  // Beijing 2026-12-21 23:55:00 => UTC 2026-12-21 15:55:00
-  let nowMs = Date.parse('2026-12-21T15:55:00.000Z')
+  // Beijing 2026-12-22 00:04:00 => UTC 2026-12-21 16:04:00 (must skip)
+  let nowMs = Date.parse('2026-12-21T16:04:00.000Z')
+  const yesterdayBaseMs = Date.parse('2026-12-21T06:00:00.000Z') // Beijing 2026-12-21 14:00
   const sentTexts: string[] = []
-  const service = new GroupReportService({
+  let historyCalls = 0
+  let scheduledHistoryCalls = 0
+  let analyzerCalls = 0
+  let renderCalls = 0
+  const makeHistory = (baseMs: number) => Array.from({ length: 16 }, (_, idx) => ({
+    user_id: 200 + (idx % 3),
+    sender: { nickname: `群友${idx % 3}` },
+    raw_message: `聊了第 ${idx} 个技术问题`,
+    time: Math.floor((baseMs + idx * 60_000) / 1000)
+  }))
+  const okAnalyzer = {
+    model: () => 'report-model',
+    adapter: {
+      async complete (): Promise<ModelTurn> {
+        analyzerCalls += 1
+        return {
+          text: JSON.stringify({
+            summary: '全天围绕技术问题展开讨论。',
+            topics: [{ title: '技术话题', summary: '热烈交流' }],
+            quotes: [],
+            titles: []
+          }),
+          toolCalls: [],
+          finishReason: 'stop'
+        }
+      }
+    }
+  }
+  const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const createService = () => new GroupReportService({
     redis,
-    config: () => ({ groupReportEnabled: true, groupReportAutoHour: 23, groupReportWhitelistGroups: ['90001'] }),
+    cacheDir,
+    config: () => ({ groupReportEnabled: true, groupReportWhitelistGroups: ['90001'] }),
     now: () => nowMs,
     cooldownMs: 60_000,
     enableScheduler: false,
-    loadHistory: async () => Array.from({ length: 16 }, (_, idx) => ({
-      user_id: 200 + (idx % 3),
-      sender: { nickname: `群友${idx % 3}` },
-      raw_message: `今天聊了第 ${idx} 个技术问题`,
-      time: Math.floor((nowMs - idx * 60_000) / 1000)
-    })),
-    loadScheduledTarget: async groupId => ({
-      groupName: `群${groupId}`,
-      history: Array.from({ length: 16 }, (_, idx) => ({
-        user_id: 200 + (idx % 3),
-        sender: { nickname: `群友${idx % 3}` },
-        raw_message: `今天聊了第 ${idx} 个技术问题`,
-        time: Math.floor((nowMs - idx * 60_000) / 1000)
-      })),
-      sendImage: async () => { throw new Error('no browser') },
-      sendText: async text => { sentTexts.push(text) }
-    })
+    analyzer: okAnalyzer,
+    renderImage: async () => {
+      renderCalls += 1
+      return fakePng
+    },
+    loadHistory: async (_ev, targetDay) => {
+      historyCalls += 1
+      return makeHistory(targetDay === '2026-12-21' ? yesterdayBaseMs : nowMs)
+    },
+    loadScheduledTarget: async (groupId, targetDay, opts) => {
+      if (opts?.skipHistory !== true) scheduledHistoryCalls += 1
+      return {
+        groupName: `群${groupId}`,
+        history: opts?.skipHistory === true ? [] : makeHistory(targetDay === '2026-12-21' ? yesterdayBaseMs : nowMs),
+        sendImage: async () => { throw new Error('no browser') },
+        sendText: async text => { sentTexts.push(text) }
+      }
+    }
   })
 
+  const service = createService()
   try {
     assert.equal(await service.isGroupEnabled('90001'), true)
     assert.equal(await service.isGroupEnabled('90002'), false)
 
-    // Scheduled auto-report sends once per day
+    // 00:04 must NOT trigger scheduled push
+    assert.equal(await service.runScheduledIfDue(), 0)
+    assert.equal(sentTexts.length, 0)
+
+    // 00:05 triggers once for yesterday (2026-12-21) and persists finalized cache
+    nowMs = Date.parse('2026-12-21T16:05:00.000Z')
     assert.equal(await service.runScheduledIfDue(), 1)
     assert.equal(sentTexts.length, 1)
+    assert.match(sentTexts[0] ?? '', /2026-12-21/)
+    assert.equal(scheduledHistoryCalls, 1)
+    assert.equal(analyzerCalls, 1)
+    assert.equal(renderCalls, 1)
     assert.equal(await service.runScheduledIfDue(), 0)
+    assert.ok(existsSync(path.join(cacheDir, '90001', '2026-12-21.json')))
+    assert.ok(existsSync(path.join(cacheDir, '90001', '2026-12-21.png')))
 
-    const controller = createYunzaiReportController(service)
-    const memberReplies: string[] = []
-    await controller.handle({
-      event: { isGroup: true, group_id: '90001', user_id: '301', sender: { role: 'member' } },
-      text: '#群聊日报 关闭',
-      replyText: async t => { memberReplies.push(t) },
-      replyImage: async () => undefined
-    })
-    assert.match(memberReplies[0] ?? '', /仅群管理员/)
+    // Reconstruct service on same cacheDir: member asking for yesterday hits finalized cache directly
+    const restarted = createService()
+    const controller = createYunzaiReportController(restarted)
+    try {
+      const memberImages: Buffer[] = []
+      await controller.handle({
+        event: { isGroup: true, group_id: '90001', user_id: '301', sender: { role: 'member' } },
+        text: '#群聊日报 昨天',
+        replyText: async () => undefined,
+        replyImage: async buf => { memberImages.push(buf) }
+      })
+      assert.equal(memberImages.length, 1)
+      assert.deepEqual(memberImages[0], fakePng)
+      assert.equal(historyCalls, 0)
+      assert.equal(analyzerCalls, 1)
+      assert.equal(renderCalls, 1)
 
-    const adminReplies: string[] = []
-    await controller.handle({
-      event: { isGroup: true, group_id: '90001', user_id: '302', sender: { role: 'admin' } },
-      text: '#群聊日报 关闭',
-      replyText: async t => { adminReplies.push(t) },
-      replyImage: async () => undefined
-    })
-    assert.equal(await service.isGroupEnabled('90001'), false)
+      // Replay anti-spam cooldown is <= 5s, not 60s
+      const replayCooldown: string[] = []
+      await controller.handle({
+        event: { isGroup: true, group_id: '90001', user_id: '302', sender: { role: 'member' } },
+        text: '#群聊日报 昨天',
+        replyText: async text => { replayCooldown.push(text) },
+        replyImage: async () => undefined
+      })
+      assert.match(replayCooldown[0] ?? '', /冷却中/)
 
-    const manualReplies: string[] = []
-    await controller.handle({
-      event: { isGroup: true, group_id: '90001', user_id: '301', sender: { role: 'member' } },
-      text: '#群聊日报',
-      replyText: async t => { manualReplies.push(t) },
-      replyImage: async () => undefined
-    })
-    assert.match(manualReplies[0] ?? '', /消息 16 条/)
+      // After 6s another member replays from cache without regeneration
+      nowMs += 6_000
+      const memberImages2: Buffer[] = []
+      await controller.handle({
+        event: { isGroup: true, group_id: '90001', user_id: '302', sender: { role: 'member' } },
+        text: '#群聊日报 昨天',
+        replyText: async () => undefined,
+        replyImage: async buf => { memberImages2.push(buf) }
+      })
+      assert.equal(memberImages2.length, 1)
+      assert.equal(historyCalls, 0)
+      assert.equal(analyzerCalls, 1)
+      assert.equal(renderCalls, 1)
 
-    // Second manual run inside 60s hits cooldown
-    const cooldownReplies: string[] = []
-    await controller.handle({
-      event: { isGroup: true, group_id: '90001', user_id: '301', sender: { role: 'member' } },
-      text: '#群聊日报',
-      replyText: async t => { cooldownReplies.push(t) },
-      replyImage: async () => undefined
-    })
-    assert.match(cooldownReplies[0] ?? '', /冷却中/)
-    nowMs += 61_000
-    assert.equal(service.canRunManual('90001').ok, true)
+      // Non-master cannot force refresh
+      const refreshDenied: string[] = []
+      await controller.handle({
+        event: { isGroup: true, group_id: '90001', user_id: '301', sender: { role: 'member' } },
+        text: '#群聊日报 昨天 刷新',
+        replyText: async text => { refreshDenied.push(text) },
+        replyImage: async () => undefined
+      })
+      assert.match(refreshDenied[0] ?? '', /仅机器人主人/)
+
+      // Master can force refresh finalized cache
+      const refreshed: Buffer[] = []
+      await controller.handle({
+        event: { isGroup: true, group_id: '90001', user_id: '100', isMaster: true, sender: { role: 'owner' } },
+        text: '#群聊日报 昨天 刷新',
+        replyText: async () => undefined,
+        replyImage: async buf => { refreshed.push(buf) }
+      })
+      assert.equal(refreshed.length, 1)
+      assert.equal(historyCalls, 1)
+      assert.equal(analyzerCalls, 2)
+      assert.equal(renderCalls, 2)
+
+      // Future date rejected
+      const futureReplies: string[] = []
+      await controller.handle({
+        event: { isGroup: true, group_id: '90001', user_id: '100', isMaster: true, sender: { role: 'owner' } },
+        text: '#群聊日报 2026-12-23',
+        replyText: async text => { futureReplies.push(text) },
+        replyImage: async () => undefined
+      })
+      assert.match(futureReplies[0] ?? '', /尚未到来/)
+
+      // Non-master blocked for today (unfinished day)
+      const todayDenied: string[] = []
+      await controller.handle({
+        event: { isGroup: true, group_id: '90001', user_id: '301', sender: { role: 'member' } },
+        text: '#群聊日报',
+        replyText: async text => { todayDenied.push(text) },
+        replyImage: async () => undefined
+      })
+      assert.match(todayDenied[0] ?? '', /仅限机器人主人/)
+
+      // Master succeeds for today after generation cooldown and does NOT write finalized cache for today
+      nowMs += 61_000
+      const todayImages: Buffer[] = []
+      await controller.handle({
+        event: { isGroup: true, group_id: '90001', user_id: '100', isMaster: true, sender: { role: 'owner' } },
+        text: '#群聊日报 今天',
+        replyText: async () => undefined,
+        replyImage: async buf => { todayImages.push(buf) }
+      })
+      assert.equal(todayImages.length, 1)
+      assert.equal(existsSync(path.join(cacheDir, '90001', '2026-12-22.json')), false)
+
+      // Second master call for today inside 60s hits cooldown
+      const cooldownReplies: string[] = []
+      await controller.handle({
+        event: { isGroup: true, group_id: '90001', user_id: '100', isMaster: true, sender: { role: 'owner' } },
+        text: '#群聊日报 今天',
+        replyText: async text => { cooldownReplies.push(text) },
+        replyImage: async () => undefined
+      })
+      assert.match(cooldownReplies[0] ?? '', /冷却中/)
+
+      // Toggle guard still enforces admin/owner/master
+      const memberReplies: string[] = []
+      await controller.handle({
+        event: { isGroup: true, group_id: '90001', user_id: '301', sender: { role: 'member' } },
+        text: '#群聊日报 关闭',
+        replyText: async t => { memberReplies.push(t) },
+        replyImage: async () => undefined
+      })
+      assert.match(memberReplies[0] ?? '', /仅群管理员/)
+
+      await controller.handle({
+        event: { isGroup: true, group_id: '90001', user_id: '302', sender: { role: 'admin' } },
+        text: '#群聊日报 关闭',
+        replyText: async () => undefined,
+        replyImage: async () => undefined
+      })
+      assert.equal(await restarted.isGroupEnabled('90001'), false)
+    } finally {
+      restarted.close()
+    }
   } finally {
     service.close()
   }
+})
+
+test('GroupReportService skips caching empty or failed AI fallback reports and prunes expired or oversized cache entries', async t => {
+  const cacheDir = mkdtempSync(path.join(tmpdir(), 'groupmate-report-prune-'))
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
+  const redis = new MemoryRedis()
+  const nowMs = Date.parse('2026-12-21T16:10:00.000Z') // Beijing 2026-12-22 00:10
+  const yMs = Date.parse('2026-12-21T06:00:00.000Z')
+
+  const service = new GroupReportService({
+    redis,
+    cacheDir,
+    config: () => ({ groupReportEnabled: true }),
+    now: () => nowMs,
+    cooldownMs: 0,
+    enableScheduler: false,
+    analyzer: {
+      model: () => 'report-model',
+      adapter: { async complete () { throw new Error('temporary outage') } }
+    },
+    loadHistory: async (_ev, targetDay) => targetDay === '2026-12-20'
+      ? []
+      : Array.from({ length: 10 }, (_, idx) => ({
+          user_id: 200 + (idx % 2),
+          sender: { nickname: `U${idx % 2}` },
+          raw_message: `msg-${idx}`,
+          time: Math.floor((yMs + idx * 60_000) / 1000)
+        }))
+  })
+  try {
+    await service.runManual({ event: {}, groupId: '90001', groupName: 'G1', targetDay: '2026-12-20' })
+    await service.runManual({ event: {}, groupId: '90001', groupName: 'G1', targetDay: '2026-12-21' })
+    assert.equal(existsSync(path.join(cacheDir, '90001', '2026-12-20.json')), false)
+    assert.equal(existsSync(path.join(cacheDir, '90001', '2026-12-21.json')), false)
+  } finally {
+    service.close()
+  }
+
+  const cache = createGroupReportCache(cacheDir, { maxAgeDays: 30, maxTotalBytes: 2_048, cleanupIntervalMs: 0 })
+  const makeReport = (day: string, size: number) => ({
+    stats: computeGroupReportStats(day, []),
+    analysis: null,
+    html: '',
+    text: `report-${day}`,
+    image: Buffer.alloc(size, 1)
+  })
+  cache.write('90001', '2026-11-01', 'G1', makeReport('2026-11-01', 200), nowMs)
+  assert.equal(cache.read('90001', '2026-11-01'), null) // expired >30 days
+
+  cache.write('90001', '2026-12-18', 'G1', makeReport('2026-12-18', 1_200), nowMs)
+  const oldTime = new Date(nowMs - 10_000)
+  utimesSync(path.join(cacheDir, '90001', '2026-12-18.json'), oldTime, oldTime)
+  utimesSync(path.join(cacheDir, '90001', '2026-12-18.png'), oldTime, oldTime)
+  cache.write('90001', '2026-12-19', 'G1', makeReport('2026-12-19', 1_200), nowMs)
+  // Byte cap (2048) prunes older 2026-12-18 entry while preserving newest 2026-12-19
+  assert.equal(cache.read('90001', '2026-12-18'), null)
+  assert.equal(cache.read('90001', '2026-12-19')?.text, 'report-2026-12-19')
 })
 
 test('fetchFullDayGroupHistory pulls >200 messages past midnight without cap and falls back to undefined cursor', async () => {
