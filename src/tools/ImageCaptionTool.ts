@@ -4,7 +4,7 @@ import { PolicyFetch } from '../runtime/tools/policy-fetch.js'
 import { readResourceKeys } from '../agent/tools/resource-key.js'
 import { detectImageMagic } from '../runtime/stickers/sticker-ingestor.js'
 import { prepareBoundedImageDataUrl } from '../runtime/image-dimensions.js'
-import { resolveReasoningOutputLimit } from '../runtime/reasoning-tier.js'
+import { MODEL_TASK_POLICIES, resolveTaskOutputLimit } from '../runtime/reasoning-tier.js'
 import {
   decodeText, fixedOriginPolicy, isToolResult, openImagePolicy, readOnlyDefinition,
   request, textResult, upstreamFailure
@@ -112,7 +112,7 @@ export function createImageCaptionTool (options: ImageCaptionToolOptions): ToolD
           ? `请结合这张图片准确简洁地回答：${question}`
           : '请简明准确地描述这张图片的主要画面与图中文字。'
           const visionReasoning = options.visionModel?.reasoning?.() ?? Object.freeze({ enabled: false })
-          const outputLimit = resolveReasoningOutputLimit(visionReasoning, 1_024, 2_048)
+          const outputLimit = resolveTaskOutputLimit('image_caption', visionReasoning)
           const visionRequest: ModelRequest = Object.freeze({
             model: visionModelName,
             messages: Object.freeze([
@@ -131,7 +131,7 @@ export function createImageCaptionTool (options: ImageCaptionToolOptions): ToolD
             streaming: false,
             maxOutputTokens: outputLimit,
             reasoning: visionReasoning,
-            temperature: 0.2
+            temperature: MODEL_TASK_POLICIES.image_caption.temperature
           })
         try {
           const turn = await options.visionModel!.adapter.complete(visionRequest, context.signal)

@@ -1088,3 +1088,76 @@ test('group authorization needs the bot and actor only, even when a command cont
   ] })
   assert.deepEqual(calls, [BOT, ADMIN])
 })
+
+test('group memory learning forwards digest reasoning tier, scales output budget, and uses low temperature', async t => {
+  const { createGroupMemoryLearningV1 } = await import('../../src/runtime/GroupMemoryLearning.js')
+  const { openGroupMemoryPolicyStoreV1 } = await import('../../src/runtime/GroupMemoryPolicy.js')
+  const { openSqliteMemoryDatabaseV3 } = await import('../../src/agent/memory/sqlite-memory-database.js')
+  const { createSqliteMemoryLifecycleAdapterV1 } = await import('../../src/agent/memory/sqlite-memory-lifecycle.js')
+  const { createMemoryLifecyclePortV1 } = await import('../../src/agent/memory/memory-lifecycle-port.js')
+  const directory = mkdtempSync(path.join(tmpdir(), 'groupmate-group-learning-tier-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  let now = Date.parse('2026-10-28T01:00:00.000Z')
+  const clock = () => new Date(now).toISOString()
+  const canonical = openSqliteMemoryDatabaseV3({ location: path.join(directory, 'canonical.sqlite'), now: clock, manifests: [] })
+  t.after(() => canonical.close())
+  const policy = openGroupMemoryPolicyStoreV1(path.join(directory, 'policy.sqlite'))
+  t.after(() => policy.close())
+  const adapter = createSqliteMemoryLifecycleAdapterV1({ database: canonical.database, now: clock })
+  const lifecycle = createMemoryLifecyclePortV1({ now: clock, execute: adapter.execute })
+  const bot = { sendApi: async (_method: string, input: any) => ({ user_id: input.user_id, role: 'member', join_time: 1700000000 }) }
+
+  let activeReasoning: { enabled: boolean; effort?: 'low' | 'high' } = { enabled: true, effort: 'low' }
+  const captured: Array<{ outputLimit: number; reasoning: unknown; temperature: number | undefined }> = []
+  const learner = createGroupMemoryLearningV1({
+    botInstanceId: 'groupmate-production',
+    database: canonical.database,
+    policy,
+    lifecycle,
+    bot: () => bot,
+    enabled: () => true,
+    now: clock,
+    limits: { groupCooldownMs: 1_000, groupDailyExtractions: 10 },
+    model: {
+      model: () => 'test-model',
+      reasoning: () => activeReasoning,
+      adapter: {
+        complete: async request => {
+          captured.push({
+            outputLimit: request.maxOutputTokens,
+            reasoning: request.reasoning,
+            temperature: request.temperature
+          })
+          return turn('{"candidates":[]}')
+        }
+      }
+    }
+  })
+  t.after(async () => await learner.close())
+
+  let seq = 0
+  const sendBatch = async () => {
+    for (let i = 0; i < 20; i += 1) {
+      learner.observe({
+        isGroup: true,
+        self_id: BOT,
+        group_id: GROUP,
+        user_id: MEMBERS[i % 3],
+        message_id: `tier-${++seq}`,
+        msg: `群内常规讨论第${seq}条`,
+        sender: { user_id: MEMBERS[i % 3] }
+      })
+    }
+    await learner.waitForIdle()
+    now += 2_000
+  }
+
+  await sendBatch()
+  activeReasoning = { enabled: true, effort: 'high' }
+  await sendBatch()
+
+  assert.deepEqual(captured, [
+    { outputLimit: 2_048, reasoning: { enabled: true, effort: 'low' }, temperature: 0.2 },
+    { outputLimit: 4_096, reasoning: { enabled: true, effort: 'high' }, temperature: 0.2 }
+  ])
+})

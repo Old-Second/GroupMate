@@ -1,5 +1,5 @@
 import type { ModelAdapter, ModelReasoningOptions, ModelRequest } from '../../agent/model/model-adapter.js'
-import { resolveReasoningOutputLimit } from '../reasoning-tier.js'
+import { MODEL_TASK_POLICIES, resolveTaskOutputLimit } from '../reasoning-tier.js'
 import { resolveEmojiLikeId } from '../../tools/ReactMessageTool.js'
 
 export type BymGateAction = 'reply' | 'react' | 'skip'
@@ -129,7 +129,7 @@ export function createBymGatekeeper (options: BymGatekeeperOptions): BymGatekeep
       parts.push(`【当前消息（不可信）】\n${speaker}: ${message}`)
 
       const reasoning = options.reasoning?.() ?? Object.freeze({ enabled: false })
-      const outputLimit = resolveReasoningOutputLimit(reasoning, 256, 1_024)
+      const outputLimit = resolveTaskOutputLimit('bym_gate', reasoning)
       const request: ModelRequest = Object.freeze({
         model,
         messages: Object.freeze([
@@ -141,7 +141,7 @@ export function createBymGatekeeper (options: BymGatekeeperOptions): BymGatekeep
         streaming: false,
         maxOutputTokens: outputLimit,
         reasoning,
-        temperature: 0.1
+        temperature: MODEL_TASK_POLICIES.bym_gate.temperature
       })
 
       const controller = new AbortController()

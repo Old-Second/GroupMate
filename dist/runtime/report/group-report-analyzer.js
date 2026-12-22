@@ -1,4 +1,4 @@
-import { resolveReasoningOutputLimit } from '../reasoning-tier.js';
+import { MODEL_TASK_POLICIES, resolveTaskOutputLimit } from '../reasoning-tier.js';
 import { isSensitiveCognitionText } from '../cognition/cognition-digester.js';
 import { beijingParts } from './group-report-stats.js';
 const DEFAULT_TIMEOUT_MS = 45_000;
@@ -93,7 +93,7 @@ export async function analyzeGroupReport(messages, options) {
         return `[${hh}:${mi}] ${name}(${alias}): ${clampChars(msg.text, 120)}`;
     });
     const reasoning = options.reasoning?.() ?? Object.freeze({ enabled: false });
-    const outputLimit = resolveReasoningOutputLimit(reasoning, 1_200, 4_096);
+    const outputLimit = resolveTaskOutputLimit('group_report', reasoning);
     const request = Object.freeze({
         model,
         messages: Object.freeze([
@@ -105,7 +105,7 @@ export async function analyzeGroupReport(messages, options) {
         streaming: false,
         maxOutputTokens: outputLimit,
         reasoning,
-        temperature: 0.3
+        temperature: MODEL_TASK_POLICIES.group_report.temperature
     });
     const timeoutMs = Math.max(2_000, Math.min(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, 90_000));
     const controller = new AbortController();

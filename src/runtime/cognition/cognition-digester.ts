@@ -1,5 +1,5 @@
 import type { ModelAdapter, ModelReasoningOptions, ModelRequest, ModelUsage } from '../../agent/model/model-adapter.js'
-import { resolveReasoningOutputLimit } from '../reasoning-tier.js'
+import { MODEL_TASK_POLICIES, resolveTaskOutputLimit } from '../reasoning-tier.js'
 import { memoryCredentialRejectionReasonV1 } from '../../agent/memory/memory-candidate-pipeline.js'
 import type {
   BufferedGroupMessage,
@@ -61,7 +61,7 @@ export async function runPrivateCognitionDigest (input: Readonly<{
   ].join('\n')
 
   const privateReasoning = input.port.reasoning?.() ?? Object.freeze({ enabled: false })
-  const outputLimit = resolveReasoningOutputLimit(privateReasoning, 2_048, 4_096)
+  const outputLimit = resolveTaskOutputLimit('private_cognition', privateReasoning)
   const request: ModelRequest = Object.freeze({
     model,
     messages: Object.freeze([
@@ -73,7 +73,7 @@ export async function runPrivateCognitionDigest (input: Readonly<{
     streaming: false,
     maxOutputTokens: outputLimit,
     reasoning: privateReasoning,
-    temperature: 0.2
+    temperature: MODEL_TASK_POLICIES.private_cognition.temperature
   })
 
   const controller = new AbortController()
@@ -268,6 +268,7 @@ export async function runCognitionDigest (input: Readonly<{
   ].join('\n')
 
   const groupReasoning = input.port.reasoning?.() ?? Object.freeze({ enabled: false })
+  const outputLimit = resolveTaskOutputLimit('group_cognition', groupReasoning)
   const request: ModelRequest = Object.freeze({
     model,
     messages: Object.freeze([
@@ -277,9 +278,9 @@ export async function runCognitionDigest (input: Readonly<{
     tools: Object.freeze([]),
     toolMode: 'disabled',
     streaming: false,
-    maxOutputTokens: 8_192,
+    maxOutputTokens: outputLimit,
     reasoning: groupReasoning,
-    temperature: 0.2
+    temperature: MODEL_TASK_POLICIES.group_cognition.temperature
   })
 
   const controller = new AbortController()

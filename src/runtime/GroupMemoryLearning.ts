@@ -14,6 +14,7 @@ import type { MemoryCandidateModelV1 } from '../agent/memory/OpenAiMemoryCandida
 import { calculateModelCost } from '../agent/model/model-cost.js'
 import { awaitMemoryOperation } from '../agent/memory/await-memory-operation.js'
 import { groupLearningGeneration } from './config-persistence.js'
+import { MODEL_TASK_POLICIES, resolveReasoningOutputLimit } from './reasoning-tier.js'
 import { confirmedGroupNotice, GroupNoticeWindow, prepareGroupNotice } from './group-memory-notice.js'
 import { admittedGroupText } from './group-memory-admission.js'
 import {
@@ -348,7 +349,13 @@ export function createGroupMemoryLearningV1 (options: GroupMemoryLearningOptions
       return { id: `m${index + 1}`, speaker: speakers.get(message.userId), role: message.role, text: message.text }
     })
     const startedAt = new Date()
-    const outputBudget = limits.maxOutputTokens
+    const reasoning = options.model.reasoning?.() ?? Object.freeze({ enabled: false })
+    const outputLimit = resolveReasoningOutputLimit(
+      reasoning,
+      limits.maxOutputTokens,
+      MODEL_TASK_POLICIES.group_memory.lowThinkingLimit,
+      MODEL_TASK_POLICIES.group_memory.maxCeiling
+    )
     const turn = await awaitMemoryOperation(signal, () => options.model.adapter.complete({
       model,
       messages: [
@@ -356,7 +363,9 @@ export function createGroupMemoryLearningV1 (options: GroupMemoryLearningOptions
         { role: 'user', content: JSON.stringify({ messages: lines }) }
       ],
       tools: [], toolMode: 'disabled', streaming: false,
-      maxOutputTokens: outputBudget, reasoning: { enabled: false }
+      maxOutputTokens: outputLimit,
+      reasoning,
+      temperature: MODEL_TASK_POLICIES.group_memory.temperature
     }, signal))
     try {
       const start = options.model.resolveModelPrice?.(model, startedAt)

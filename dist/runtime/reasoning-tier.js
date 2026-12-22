@@ -28,8 +28,39 @@ export function toModelReasoningOptions(effort) {
         return Object.freeze({ enabled: false });
     return Object.freeze({ enabled: true, effort: effort });
 }
-export function resolveReasoningOutputLimit(reasoning, baseLimit, thinkingLimit) {
-    return reasoning.enabled ? Math.max(baseLimit, thinkingLimit) : baseLimit;
+export const MODEL_TASK_POLICIES = Object.freeze({
+    greeting: Object.freeze({ temperature: 0.8, baseLimit: 128, lowThinkingLimit: 1_024, maxCeiling: 16_384 }),
+    poke_reply: Object.freeze({ temperature: 0.8, baseLimit: 64, lowThinkingLimit: 1_024, maxCeiling: 16_384 }),
+    suggestion: Object.freeze({ temperature: 0.7, baseLimit: 512, lowThinkingLimit: 1_024, maxCeiling: 16_384 }),
+    bym_gate: Object.freeze({ temperature: 0.1, baseLimit: 256, lowThinkingLimit: 1_024, maxCeiling: 16_384 }),
+    translation: Object.freeze({ temperature: 0.2, baseLimit: 2_048, lowThinkingLimit: 4_096, maxCeiling: 16_384 }),
+    personal_memory: Object.freeze({ temperature: 0.2, baseLimit: 1_024, lowThinkingLimit: 2_048, maxCeiling: 16_384 }),
+    group_memory: Object.freeze({ temperature: 0.2, baseLimit: 512, lowThinkingLimit: 2_048, maxCeiling: 16_384 }),
+    private_cognition: Object.freeze({ temperature: 0.2, baseLimit: 2_048, lowThinkingLimit: 4_096, maxCeiling: 16_384 }),
+    group_cognition: Object.freeze({ temperature: 0.2, baseLimit: 8_192, lowThinkingLimit: 8_192, maxCeiling: 32_768 }),
+    group_report: Object.freeze({ temperature: 0.3, baseLimit: 1_200, lowThinkingLimit: 4_096, maxCeiling: 16_384 }),
+    sticker_tag: Object.freeze({ temperature: 0.2, baseLimit: 2_048, lowThinkingLimit: 4_096, maxCeiling: 16_384 }),
+    image_caption: Object.freeze({ temperature: 0.2, baseLimit: 1_024, lowThinkingLimit: 2_048, maxCeiling: 16_384 })
+});
+export function resolveReasoningOutputLimit(reasoning, baseLimit, lowThinkingLimit, maxCeiling = 16_384) {
+    if (!reasoning.enabled)
+        return baseLimit;
+    switch (reasoning.effort) {
+        case 'low':
+            return Math.min(maxCeiling, Math.max(baseLimit, lowThinkingLimit));
+        case 'max':
+        case 'ultra':
+            return Math.min(maxCeiling, Math.max(baseLimit, lowThinkingLimit * 4));
+        case 'medium':
+        case 'high':
+        case 'xhigh':
+        case undefined:
+            return Math.min(maxCeiling, Math.max(baseLimit, lowThinkingLimit * 2));
+    }
+}
+export function resolveTaskOutputLimit(task, reasoning, baseOverride) {
+    const policy = MODEL_TASK_POLICIES[task];
+    return resolveReasoningOutputLimit(reasoning, baseOverride ?? policy.baseLimit, policy.lowThinkingLimit, policy.maxCeiling);
 }
 export function resolveLegacyTierReasoning(mode, effort, fallback) {
     if (mode === 'disabled')

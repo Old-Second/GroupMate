@@ -2,7 +2,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   DEFAULT_REASONING_TIER_EFFORTS,
+  MODEL_TASK_POLICIES,
   normalizeReasoningTierEffort,
+  resolveReasoningOutputLimit,
+  resolveTaskOutputLimit,
   resolveTierReasoningOptions
 } from '../../src/runtime/reasoning-tier.js'
 import { buildGuobaConfigPatch, normalizeGuobaConfigValue } from '../../src/runtime/guoba-config.js'
@@ -47,4 +50,26 @@ test('Guoba validates unified none/low/high/max options and clears legacy Thinki
     apiThinkingMode: 'default',
     bymThinkingMode: 'default'
   })
+})
+
+test('resolveReasoningOutputLimit and MODEL_TASK_POLICIES scale across none/low/high/max with ceiling clamps', () => {
+  assert.equal(resolveReasoningOutputLimit({ enabled: false }, 512, 2_048), 512)
+  assert.equal(resolveReasoningOutputLimit({ enabled: true, effort: 'low' }, 512, 2_048), 2_048)
+  assert.equal(resolveReasoningOutputLimit({ enabled: true, effort: 'high' }, 512, 2_048), 4_096)
+  assert.equal(resolveReasoningOutputLimit({ enabled: true, effort: 'max' }, 512, 2_048), 8_192)
+  assert.equal(resolveReasoningOutputLimit({ enabled: true, effort: 'max' }, 512, 8_192, 16_384), 16_384)
+  assert.equal(resolveReasoningOutputLimit({ enabled: true, effort: 'medium' }, 512, 2_048), 4_096)
+  assert.equal(resolveReasoningOutputLimit({ enabled: true, effort: 'ultra' }, 512, 2_048), 8_192)
+
+  assert.equal(MODEL_TASK_POLICIES.translation.temperature, 0.2)
+  assert.equal(MODEL_TASK_POLICIES.group_memory.temperature, 0.2)
+  assert.equal(MODEL_TASK_POLICIES.personal_memory.temperature, 0.2)
+  assert.equal(resolveTaskOutputLimit('group_cognition', { enabled: false }), 8_192)
+  assert.equal(resolveTaskOutputLimit('group_cognition', { enabled: true, effort: 'low' }), 8_192)
+  assert.equal(resolveTaskOutputLimit('group_cognition', { enabled: true, effort: 'high' }), 16_384)
+  assert.equal(resolveTaskOutputLimit('group_cognition', { enabled: true, effort: 'max' }), 32_768)
+  assert.equal(resolveTaskOutputLimit('group_report', { enabled: false }), 1_200)
+  assert.equal(resolveTaskOutputLimit('group_report', { enabled: true, effort: 'low' }), 4_096)
+  assert.equal(resolveTaskOutputLimit('group_report', { enabled: true, effort: 'high' }), 8_192)
+  assert.equal(resolveTaskOutputLimit('group_report', { enabled: true, effort: 'max' }), 16_384)
 })

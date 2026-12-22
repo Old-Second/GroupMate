@@ -1,4 +1,4 @@
-import { resolveReasoningOutputLimit } from '../reasoning-tier.js';
+import { MODEL_TASK_POLICIES, resolveTaskOutputLimit } from '../reasoning-tier.js';
 import { memoryCredentialRejectionReasonV1 } from '../../agent/memory/memory-candidate-pipeline.js';
 const PRIVATE_SYSTEM_PROMPT = [
     '你是 QQ 私聊的个人长期画像归纳器。',
@@ -27,7 +27,7 @@ export async function runPrivateCognitionDigest(input) {
         ...transcriptLines
     ].join('\n');
     const privateReasoning = input.port.reasoning?.() ?? Object.freeze({ enabled: false });
-    const outputLimit = resolveReasoningOutputLimit(privateReasoning, 2_048, 4_096);
+    const outputLimit = resolveTaskOutputLimit('private_cognition', privateReasoning);
     const request = Object.freeze({
         model,
         messages: Object.freeze([
@@ -39,7 +39,7 @@ export async function runPrivateCognitionDigest(input) {
         streaming: false,
         maxOutputTokens: outputLimit,
         reasoning: privateReasoning,
-        temperature: 0.2
+        temperature: MODEL_TASK_POLICIES.private_cognition.temperature
     });
     const controller = new AbortController();
     const forwardAbort = () => controller.abort(input.signal?.reason);
@@ -203,6 +203,7 @@ export async function runCognitionDigest(input) {
         ...transcriptLines
     ].join('\n');
     const groupReasoning = input.port.reasoning?.() ?? Object.freeze({ enabled: false });
+    const outputLimit = resolveTaskOutputLimit('group_cognition', groupReasoning);
     const request = Object.freeze({
         model,
         messages: Object.freeze([
@@ -212,9 +213,9 @@ export async function runCognitionDigest(input) {
         tools: Object.freeze([]),
         toolMode: 'disabled',
         streaming: false,
-        maxOutputTokens: 8_192,
+        maxOutputTokens: outputLimit,
         reasoning: groupReasoning,
-        temperature: 0.2
+        temperature: MODEL_TASK_POLICIES.group_cognition.temperature
     });
     const controller = new AbortController();
     const forwardAbort = () => controller.abort(input.signal?.reason);

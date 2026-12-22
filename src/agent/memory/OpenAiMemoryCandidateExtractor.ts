@@ -96,7 +96,13 @@ export function createOpenAiMemoryCandidateExtractorV1 (options: MemoryCandidate
       if (excludedSelfExcerpt(job.source.normalizedText)) return noOp('no_durable_fact')
       const startedAt = new Date()
       const reasoning = options.reasoning?.() ?? { enabled: false }
-      const outputLimit = reasoning.enabled ? 2_048 : 1_024
+      const outputLimit = !reasoning.enabled
+        ? 1_024
+        : reasoning.effort === 'low'
+          ? 2_048
+          : (reasoning.effort === 'max' || reasoning.effort === 'ultra')
+              ? 8_192
+              : 4_096
       const turn = await options.adapter.complete({
         model,
         messages: [
@@ -104,7 +110,9 @@ export function createOpenAiMemoryCandidateExtractorV1 (options: MemoryCandidate
           { role: 'user', content: JSON.stringify({ currentMessage: job.source.normalizedText }) }
         ],
         tools: [], toolMode: 'disabled', streaming: false,
-        maxOutputTokens: outputLimit, reasoning
+        maxOutputTokens: outputLimit,
+        reasoning,
+        temperature: 0.2
       }, signal ?? new AbortController().signal)
       // Usage must be reported even when the price catalog cannot answer; otherwise an accounting
       // failure silently hides the extraction's token cost.

@@ -6,7 +6,7 @@ import {
   type ModelRequest,
   type ModelTurn
 } from '../agent/model/model-adapter.js'
-import { resolveReasoningOutputLimit } from './reasoning-tier.js'
+import { resolveTaskOutputLimit } from './reasoning-tier.js'
 
 export const translateLangSupports = Object.freeze([
   Object.freeze({ code: 'ar', label: '阿拉伯语', abbr: '阿', alphabet: 'A' }),
@@ -110,7 +110,7 @@ function translationRequest (
   const reasoning = typeof model.reasoning === 'function'
     ? model.reasoning()
     : (model.reasoning ?? Object.freeze({ enabled: false }))
-  const outputLimit = resolveReasoningOutputLimit(reasoning, 2_048, 4_096)
+  const outputLimit = resolveTaskOutputLimit('translation', reasoning)
   return Object.freeze({
     model: modelName,
     messages: Object.freeze([

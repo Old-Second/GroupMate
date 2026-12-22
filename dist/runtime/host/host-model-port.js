@@ -2,7 +2,7 @@ import { DeepSeekResponsesAdapter } from '../../agent/model/deepseek-responses-a
 import { ModelProviderError } from '../../agent/model/model-adapter.js';
 import { OpenAICompatibleAdapter } from '../../agent/model/openai-compatible-adapter.js';
 import { resolveOpenAICompatibleModelRuntimeConfig } from '../model-runtime-config.js';
-import { resolveReasoningOutputLimit, resolveTierReasoningOptions } from '../reasoning-tier.js';
+import { MODEL_TASK_POLICIES, resolveTaskOutputLimit, resolveTierReasoningOptions } from '../reasoning-tier.js';
 import { finiteInteger, normalizedText } from './host-config-values.js';
 const SUGGESTION_TIMEOUT_MS = 5_000;
 export function createHostModelPort(dependencies) {
@@ -57,7 +57,7 @@ export function createHostModelPort(dependencies) {
             timer.unref?.();
             try {
                 const lightweightReasoning = resolveTierReasoningOptions(config, 'lightweight');
-                const outputLimit = resolveReasoningOutputLimit(lightweightReasoning, 512, 1_024);
+                const outputLimit = resolveTaskOutputLimit('suggestion', lightweightReasoning);
                 const turn = await getAdapter().complete(Object.freeze({
                     model: normalizedText(config.model, 256),
                     messages: Object.freeze([
@@ -75,7 +75,7 @@ export function createHostModelPort(dependencies) {
                     streaming: false,
                     maxOutputTokens: outputLimit,
                     reasoning: lightweightReasoning,
-                    temperature: 0.7
+                    temperature: MODEL_TASK_POLICIES.suggestion.temperature
                 }), controller.signal);
                 return Object.freeze(turn.text.split(/\r?\n/).filter(Boolean));
             }

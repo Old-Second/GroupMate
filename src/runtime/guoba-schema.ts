@@ -113,9 +113,9 @@ export function buildGuobaSchemas ({
     }),
     field('model', '模型', '填写服务端实际支持的模型 ID，例如 deepseek-flash；留空时使用适配器默认值。'),
     field('promptPrefixOverride', '系统设定', '普通对话使用的系统设定，用于定义身份、语气和回答边界。', 'InputTextArea'),
-    field('temperature', '生成温度', '控制普通回复的随机性；服务端不支持时可能忽略该参数。', 'InputNumber', { min: 0, max: 2, step: 0.1 }),
+    field('temperature', '生成温度', '控制普通对话、随机参与和闲聊问候的随机性；翻译与记忆/总结/识图等后台结构化任务自动使用内置低温策略，DeepSeek 开启思考时会自动省略 temperature 参数。', 'InputNumber', { min: 0, max: 2, step: 0.1 }),
     field('apiStream', '流式响应', '开启 Chat Completions 流式传输；最终 QQ 回复仍由统一展示层发送。', 'Switch'),
-    field('apiMaxToken', '最大输出 Token', '单次模型回复允许使用的最大输出 Token 数，范围 1-393216（DeepSeek 文档上限 384K）；群聊回复通常 4096 已足够。输出预留会从上下文预算中扣除。', 'InputNumber', { min: 1, max: 393_216, step: 1 }),
+    field('apiMaxToken', '最大输出 Token', '普通对话与随机参与单次回复允许使用的最大输出 Token 数，范围 1-393216（DeepSeek 文档上限 384K）；群聊回复通常 4096 已足够。输出预留会从上下文预算中扣除；后台结构化任务使用按思考强度自动分级的安全上限。', 'InputNumber', { min: 1, max: 393_216, step: 1 }),
     field(
       'apiContextWindowTokens',
       '模型上下文窗口 Token',

@@ -1,5 +1,5 @@
 import type { ModelAdapter, ModelReasoningOptions, ModelRequest } from '../../agent/model/model-adapter.js'
-import { resolveReasoningOutputLimit } from '../reasoning-tier.js'
+import { MODEL_TASK_POLICIES, resolveTaskOutputLimit } from '../reasoning-tier.js'
 import { isSensitiveCognitionText } from '../cognition/cognition-digester.js'
 import { beijingParts, type ReportMessage } from './group-report-stats.js'
 
@@ -135,7 +135,7 @@ export async function analyzeGroupReport (
   })
 
   const reasoning = options.reasoning?.() ?? Object.freeze({ enabled: false })
-  const outputLimit = resolveReasoningOutputLimit(reasoning, 1_200, 4_096)
+  const outputLimit = resolveTaskOutputLimit('group_report', reasoning)
   const request: ModelRequest = Object.freeze({
     model,
     messages: Object.freeze([
@@ -147,7 +147,7 @@ export async function analyzeGroupReport (
     streaming: false,
     maxOutputTokens: outputLimit,
     reasoning,
-    temperature: 0.3
+    temperature: MODEL_TASK_POLICIES.group_report.temperature
   })
 
   const timeoutMs = Math.max(2_000, Math.min(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, 90_000))

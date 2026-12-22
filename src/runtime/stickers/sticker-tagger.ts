@@ -6,7 +6,7 @@ import {
   type ModelRequest,
   type ModelUsage
 } from '../../agent/model/model-adapter.js'
-import { resolveReasoningOutputLimit } from '../reasoning-tier.js'
+import { MODEL_TASK_POLICIES, resolveReasoningOutputLimit } from '../reasoning-tier.js'
 import { detectImageMagic } from './sticker-ingestor.js'
 import { inspectImageDimensions } from '../image-dimensions.js'
 import type { StickerRecord, StickerTagUpdate } from './sticker-store.js'
@@ -178,9 +178,14 @@ async function runSingleVisionCall (
     : Object.freeze({ role: 'user' as const, content: prompt, imageUrls: payloads })
 
   const reasoning = port.reasoning?.() ?? Object.freeze({ enabled: false })
-  const baseLimit = Math.min(2_048, Math.max(512, deduped.length * 256))
-  const thinkingLimit = Math.min(4_096, Math.max(1_024, deduped.length * 512))
-  const outputLimit = resolveReasoningOutputLimit(reasoning, baseLimit, thinkingLimit)
+  const baseLimit = Math.min(MODEL_TASK_POLICIES.sticker_tag.baseLimit, Math.max(512, deduped.length * 256))
+  const thinkingLimit = Math.min(MODEL_TASK_POLICIES.sticker_tag.lowThinkingLimit, Math.max(1_024, deduped.length * 512))
+  const outputLimit = resolveReasoningOutputLimit(
+    reasoning,
+    baseLimit,
+    thinkingLimit,
+    MODEL_TASK_POLICIES.sticker_tag.maxCeiling
+  )
   const request: ModelRequest = Object.freeze({
     model,
     messages: Object.freeze([
@@ -192,7 +197,7 @@ async function runSingleVisionCall (
     streaming: false,
     maxOutputTokens: outputLimit,
     reasoning,
-    temperature: 0.2
+    temperature: MODEL_TASK_POLICIES.sticker_tag.temperature
   })
 
   const controller = new AbortController()

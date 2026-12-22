@@ -2,7 +2,7 @@ import { configureProductionAtMePortV1, createAtMeTracker, createYunzaiAtMePort 
 import { resolveYunzaiGroupHistoryCursor } from '../agent-service-bridge.js';
 import { configureAuxiliaryCompletionService } from '../auxiliary-completion-service.js';
 import { fetchPaginatedGroupHistory } from '../cognition/cognition-service.js';
-import { resolveTierReasoningOptions } from '../reasoning-tier.js';
+import { MODEL_TASK_POLICIES, resolveTierReasoningOptions } from '../reasoning-tier.js';
 import { fetchFullDayGroupHistory } from '../report/group-report-history.js';
 import { renderGroupReportImage } from '../report/group-report-renderer.js';
 import { GroupReportService } from '../report/group-report-service.js';
@@ -223,7 +223,7 @@ export async function bootstrapGroupMateHost(dependencies) {
             model: () => normalizedText(config.model, 256),
             adapter: modelPort,
             timeoutMs: () => finiteInteger(config.defaultTimeoutMs, 120_000, 1, 120_000),
-            temperature: () => config.temperature,
+            temperature: MODEL_TASK_POLICIES.translation.temperature,
             reasoning: () => resolveTierReasoningOptions(config, 'lightweight')
         },
         fetch: dependencies.fetch,
