@@ -428,9 +428,32 @@ export async function bootstrapGroupMateHost(dependencies) {
                 }).catch(() => Object.freeze([]));
             },
             loadScheduledTarget: async (groupId, targetDay, opts) => {
-                const bot = botPicker.pick(configuredBotId({}));
-                const group = bot?.pickGroup?.(Number(groupId) || groupId);
-                if (group === undefined || typeof group.sendMsg !== 'function')
+                const gidArg = Number(groupId) || groupId;
+                const candidateAccounts = [];
+                try {
+                    candidateAccounts.push(configuredBotId({}));
+                }
+                catch { /* fall back to hostBot uin list */ }
+                const hostBotRaw = dependencies.hostBot();
+                const uinList = Array.isArray(hostBotRaw?.uin) ? hostBotRaw.uin : (hostBotRaw?.uin !== undefined ? [hostBotRaw.uin] : []);
+                for (const uin of uinList) {
+                    const text = String(uin ?? '').trim();
+                    if (text !== '' && text !== 'stdin' && !candidateAccounts.includes(text)) {
+                        candidateAccounts.push(text);
+                    }
+                }
+                let group;
+                for (const accountId of candidateAccounts) {
+                    const bot = await botPicker.pick(accountId);
+                    if (typeof bot?.pickGroup !== 'function')
+                        continue;
+                    const picked = await bot.pickGroup(gidArg);
+                    if (picked !== null && picked !== undefined && typeof picked.sendMsg === 'function') {
+                        group = picked;
+                        break;
+                    }
+                }
+                if (group === null || group === undefined || typeof group.sendMsg !== 'function')
                     return null;
                 const history = opts?.skipHistory !== true && typeof group.getChatHistory === 'function'
                     ? await fetchFullDayGroupHistory({
@@ -453,6 +476,9 @@ export async function bootstrapGroupMateHost(dependencies) {
                 };
             },
             cacheDir: resolvePluginPath('data', 'reports'),
+            onDiagnostic: entry => runtimeLogger.info(Object.freeze({
+                event: 'groupmate.report', ...entry
+            })),
             analyzer: {
                 adapter: modelPort,
                 model: () => normalizedText(config.model, 128),

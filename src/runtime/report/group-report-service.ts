@@ -50,6 +50,7 @@ export interface GroupReportServiceOptions {
   readonly now?: () => number
   readonly cooldownMs?: number
   readonly enableScheduler?: boolean
+  readonly onDiagnostic?: (entry: Readonly<Record<string, unknown>>) => void
 }
 
 export interface GeneratedGroupReport {
@@ -160,6 +161,7 @@ export class GroupReportService {
   readonly #cache: GroupReportCache | undefined
   readonly #now: () => number
   readonly #cooldownMs: number
+  readonly #onDiagnostic: ((entry: Readonly<Record<string, unknown>>) => void) | undefined
   readonly #lastManualMs = new Map<string, number>()
   readonly #lastCacheReplayMs = new Map<string, number>()
   readonly #inFlight = new Set<string>()
@@ -181,6 +183,7 @@ export class GroupReportService {
     )
     this.#now = options.now ?? (() => Date.now())
     this.#cooldownMs = Math.max(0, options.cooldownMs ?? 60_000)
+    this.#onDiagnostic = options.onDiagnostic
 
     if (options.enableScheduler !== false && options.loadScheduledTarget !== undefined) {
       this.#schedulerTimer = setInterval(() => {
@@ -424,7 +427,14 @@ export class GroupReportService {
         targetDay,
         cached !== null ? { skipHistory: true } : undefined
       ).catch(() => null)
-      if (target === null) continue
+      if (target === null) {
+        this.#onDiagnostic?.(Object.freeze({
+          action: 'scheduled_no_target',
+          targetDay,
+          fromCache: cached !== null
+        }))
+        continue
+      }
       const report = cached ?? await this.generateReport({
         groupId,
         groupName: target.groupName,
@@ -432,7 +442,15 @@ export class GroupReportService {
         history: target.history,
         persistFinalCache: true
       })
-      if (report === null || report.stats.totalMessages < MIN_SCHEDULED_MESSAGES) continue
+      if (report === null || report.stats.totalMessages < MIN_SCHEDULED_MESSAGES) {
+        this.#onDiagnostic?.(Object.freeze({
+          action: 'scheduled_below_min',
+          targetDay,
+          fromCache: cached !== null,
+          totalMessages: report?.stats.totalMessages ?? 0
+        }))
+        continue
+      }
 
       await this.#redis.set(sentKey, '1', { EX: SENT_TTL_SECONDS })
       if (report.image !== null) {
@@ -442,6 +460,14 @@ export class GroupReportService {
       } else {
         await target.sendText(report.text).catch(() => undefined)
       }
+      this.#onDiagnostic?.(Object.freeze({
+        action: 'scheduled_sent',
+        targetDay,
+        fromCache: cached !== null,
+        totalMessages: report.stats.totalMessages,
+        hasImage: report.image !== null,
+        hasAnalysis: report.analysis !== null
+      }))
       sentCount += 1
     }
     return sentCount

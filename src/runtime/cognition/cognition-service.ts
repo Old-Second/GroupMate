@@ -4,6 +4,7 @@ import {
   isGroupAllowedForAiFeature
 } from '../ai-feature-whitelist.js'
 import type { MemoryRetrievalCandidateV2 } from '../../agent/memory/memory-retrieval.js'
+import type { ModelUsage } from '../../agent/model/model-adapter.js'
 import {
   resolveCognitionRuntimeConfig,
   type CognitionRuntimeConfig
@@ -12,6 +13,7 @@ import {
   isSensitiveCognitionText,
   runCognitionDigest,
   runPrivateCognitionDigest,
+  type CognitionDigestFailureDetail,
   type CognitionDigestModelPort
 } from './cognition-digester.js'
 import {
@@ -439,6 +441,10 @@ export class CognitionService {
         existing?.displayName ?? ''
 
       let failureReason: string | null = null
+      let failureDetail: CognitionDigestFailureDetail | undefined
+      let lastFinishReason: string | undefined
+      let lastIn: number | null = null
+      let lastOut: number | null = null
       const result = await runPrivateCognitionDigest({
         contextMessages,
         messages,
@@ -447,9 +453,16 @@ export class CognitionService {
         maxChars: cfg.memberProfileMaxChars,
         port: Object.freeze({
           ...this.#digestModel,
-          onFailure: (reason: string) => {
+          onUsage: (usage: ModelUsage | undefined, messageCount: number, finishReason?: string) => {
+            lastFinishReason = finishReason
+            lastIn = usage?.inputTokens ?? null
+            lastOut = usage?.outputTokens ?? null
+            this.#digestModel?.onUsage?.(usage, messageCount, finishReason)
+          },
+          onFailure: (reason: string, detail?: CognitionDigestFailureDetail) => {
             failureReason = reason
-            this.#digestModel?.onFailure?.(reason)
+            failureDetail = detail
+            this.#digestModel?.onFailure?.(reason, detail)
           }
         })
       })
@@ -457,7 +470,8 @@ export class CognitionService {
         this.#onDiagnostic?.(Object.freeze({
           action: 'private_digest_failed',
           messageCount: messages.length,
-          failureReason: failureReason ?? (this.#closed ? 'closed' : 'unknown')
+          failureReason: failureReason ?? (this.#closed ? 'closed' : 'unknown'),
+          ...(failureDetail ?? {})
         }))
         return false
       }
@@ -476,7 +490,10 @@ export class CognitionService {
       this.#onDiagnostic?.(Object.freeze({
         action: 'private_digest_completed',
         messageCount: messages.length,
-        contextOverlapCount: contextMessages.length
+        contextOverlapCount: contextMessages.length,
+        ...(lastFinishReason === undefined ? {} : { finishReason: lastFinishReason }),
+        inputTokens: lastIn,
+        outputTokens: lastOut
       }))
       return true
     } finally {
@@ -537,7 +554,7 @@ export class CognitionService {
       const lastDigestedId = this.#store.getDigestState(groupId)?.lastDigestedMessageId ?? 0
       const allBuffered = this.#store.takeBufferedMessages(
         groupId,
-        Math.max(cfg.maxMessages + HARD_OVERFLOW_EXTRA_MESSAGES, 2_000) + this.#overlapMessages
+        Math.max(cfg.maxMessages * 4, 4_000) + this.#overlapMessages
       )
       const contextMessages = allBuffered.filter(m => m.id <= lastDigestedId).slice(-this.#overlapMessages)
       const messages = allBuffered.filter(m => m.id > lastDigestedId)
@@ -556,6 +573,10 @@ export class CognitionService {
       const existingMemberProfiles = this.#store.listMemberProfiles(groupId, 40)
 
       let failureReason: string | null = null
+      let failureDetail: CognitionDigestFailureDetail | undefined
+      let lastFinishReason: string | undefined
+      let lastIn: number | null = null
+      let lastOut: number | null = null
       const result = await runCognitionDigest({
         contextMessages,
         messages,
@@ -566,9 +587,16 @@ export class CognitionService {
         memberProfileMaxChars: cfg.memberProfileMaxChars,
         port: Object.freeze({
           ...this.#digestModel,
-          onFailure: (reason: string) => {
+          onUsage: (usage: ModelUsage | undefined, messageCount: number, finishReason?: string) => {
+            lastFinishReason = finishReason
+            lastIn = usage?.inputTokens ?? null
+            lastOut = usage?.outputTokens ?? null
+            this.#digestModel?.onUsage?.(usage, messageCount, finishReason)
+          },
+          onFailure: (reason: string, detail?: CognitionDigestFailureDetail) => {
             failureReason = reason
-            this.#digestModel?.onFailure?.(reason)
+            failureDetail = detail
+            this.#digestModel?.onFailure?.(reason, detail)
           }
         })
       })
@@ -576,7 +604,8 @@ export class CognitionService {
         this.#onDiagnostic?.(Object.freeze({
           action: 'digest_failed',
           messageCount: messages.length,
-          failureReason: failureReason ?? (this.#closed ? 'closed' : 'unknown')
+          failureReason: failureReason ?? (this.#closed ? 'closed' : 'unknown'),
+          ...(failureDetail ?? {})
         }))
         return false
       }
@@ -612,7 +641,10 @@ export class CognitionService {
         messageCount: messages.length,
         contextOverlapCount: contextMessages.length,
         updatedGroupProfile: result.groupProfile !== null,
-        updatedMembers: result.memberProfiles.length
+        updatedMembers: result.memberProfiles.length,
+        ...(lastFinishReason === undefined ? {} : { finishReason: lastFinishReason }),
+        inputTokens: lastIn,
+        outputTokens: lastOut
       }))
       return true
     } finally {

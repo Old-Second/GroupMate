@@ -1079,3 +1079,70 @@ test('group_profiles style_notes migrates legacy schema, updates via digest, and
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('cognition digest diagnostics record redacted finishReason and token usage on both failure and success', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'groupmate-cognition-diag-'))
+  const store = new CognitionStore(path.join(dir, 'cognition.sqlite'))
+  const diagnostics: Array<Readonly<Record<string, unknown>>> = []
+  let mode: 'truncated' | 'ok' = 'truncated'
+  const service = new CognitionService({
+    store,
+    config: () => ({ cognitionDigestEnabled: true }),
+    now: () => Date.parse('2026-12-23T19:35:00.000Z'),
+    enableNightlyTimer: false,
+    onDiagnostic: entry => diagnostics.push(entry),
+    digestModel: {
+      model: () => 'digest-model',
+      adapter: {
+        async complete (): Promise<ModelTurn> {
+          if (mode === 'truncated') {
+            return {
+              text: '',
+              toolCalls: [],
+              finishReason: 'length',
+              reasoning: { text: 'r'.repeat(42), truncated: false },
+              usage: { inputTokens: 900, outputTokens: 8_192, totalTokens: 9_092 }
+            }
+          }
+          return {
+            text: JSON.stringify({
+              groupProfile: { summary: '正常群摘要', culture: '', topics: '', styleNotes: '' },
+              memberProfiles: []
+            }),
+            toolCalls: [],
+            finishReason: 'stop',
+            usage: { inputTokens: 900, outputTokens: 210, totalTokens: 1_110 }
+          }
+        }
+      }
+    }
+  })
+  try {
+    store.appendMessage({
+      groupId: '93001',
+      userId: '80001',
+      speakerName: '阿明',
+      text: '今天测一下认知诊断字段',
+      observedAtMs: Date.parse('2026-12-23T12:00:00.000Z'),
+      maxBufferPerGroup: 500
+    })
+    assert.equal(await service.digestGroup('93001', '10000'), false)
+    mode = 'ok'
+    assert.equal(await service.digestGroup('93001', '10000'), true)
+
+    const failed = diagnostics.find(d => d.action === 'digest_failed')
+    const completed = diagnostics.find(d => d.action === 'digest_completed')
+    assert.equal(failed?.failureReason, 'empty_text')
+    assert.equal(failed?.finishReason, 'length')
+    assert.equal(failed?.outputTokens, 8_192)
+    assert.equal(failed?.inputTokens, 900)
+    assert.equal(failed?.textChars, 0)
+    assert.equal(failed?.reasoningChars, 42)
+    assert.equal(completed?.finishReason, 'stop')
+    assert.equal(completed?.outputTokens, 210)
+    assert.equal(completed?.inputTokens, 900)
+  } finally {
+    service.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

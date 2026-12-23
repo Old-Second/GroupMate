@@ -426,3 +426,50 @@ test('fetchFullDayGroupHistory pulls >200 messages past midnight without cap and
   assert.equal(cursors[1], undefined)
   assert.ok(pulled.length > 250)
 })
+
+test('host-composition awaits async botPicker.pick and pickGroup, and GroupReportService emits redacted schedule diagnostics', async () => {
+  const { readFileSync } = await import('node:fs')
+  const compSource = readFileSync(path.join(process.cwd(), 'src/runtime/host/host-composition.ts'), 'utf8')
+  const scheduledStart = compSource.indexOf('loadScheduledTarget:')
+  assert.ok(scheduledStart >= 0)
+  const scheduledBlock = compSource.slice(scheduledStart, scheduledStart + 2_000)
+  assert.match(scheduledBlock, /await botPicker\.pick\(/)
+  assert.match(scheduledBlock, /await bot\.pickGroup\(/)
+
+  const redis = new MemoryRedis()
+  const nowMs = Date.parse('2026-12-21T16:05:00.000Z') // Beijing 2026-12-22 00:05
+  const yMs = Date.parse('2026-12-21T06:00:00.000Z')
+  const diagnostics: Array<Readonly<Record<string, unknown>>> = []
+  const service = new GroupReportService({
+    redis,
+    config: () => ({ groupReportEnabled: true, groupReportWhitelistGroups: ['90001', '90002'] }),
+    now: () => nowMs,
+    enableScheduler: false,
+    onDiagnostic: entry => diagnostics.push(entry),
+    loadScheduledTarget: async groupId => {
+      if (groupId === '90002') return null
+      return {
+        groupName: `Group-${groupId}`,
+        history: Array.from({ length: 16 }, (_, idx) => ({
+          user_id: 200 + (idx % 2),
+          sender: { nickname: `U${idx % 2}` },
+          raw_message: `secret-chat-${idx}`,
+          time: Math.floor((yMs + idx * 60_000) / 1000)
+        })),
+        sendImage: async () => undefined,
+        sendText: async () => undefined
+      }
+    }
+  })
+  try {
+    assert.equal(await service.runScheduledIfDue(), 1)
+    assert.deepEqual(diagnostics, [
+      { action: 'scheduled_sent', targetDay: '2026-12-21', fromCache: false, totalMessages: 16, hasImage: false, hasAnalysis: false },
+      { action: 'scheduled_no_target', targetDay: '2026-12-21', fromCache: false }
+    ])
+    const serialized = JSON.stringify(diagnostics)
+    assert.ok(!serialized.includes('90001') && !serialized.includes('90002') && !serialized.includes('secret-chat'))
+  } finally {
+    service.close()
+  }
+})

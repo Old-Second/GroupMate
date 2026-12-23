@@ -69,9 +69,9 @@ export const MODEL_TASK_POLICIES: Readonly<Record<ModelTaskKind, ModelTaskPolicy
   translation: Object.freeze({ temperature: 0.2, baseLimit: 2_048, lowThinkingLimit: 4_096, maxCeiling: 16_384 }),
   personal_memory: Object.freeze({ temperature: 0.2, baseLimit: 1_024, lowThinkingLimit: 2_048, maxCeiling: 16_384 }),
   group_memory: Object.freeze({ temperature: 0.2, baseLimit: 512, lowThinkingLimit: 2_048, maxCeiling: 16_384 }),
-  private_cognition: Object.freeze({ temperature: 0.2, baseLimit: 2_048, lowThinkingLimit: 4_096, maxCeiling: 16_384 }),
-  group_cognition: Object.freeze({ temperature: 0.2, baseLimit: 8_192, lowThinkingLimit: 8_192, maxCeiling: 32_768 }),
-  group_report: Object.freeze({ temperature: 0.3, baseLimit: 1_200, lowThinkingLimit: 4_096, maxCeiling: 16_384 }),
+  private_cognition: Object.freeze({ temperature: 0.2, baseLimit: 2_048, lowThinkingLimit: 8_192, maxCeiling: 32_768 }),
+  group_cognition: Object.freeze({ temperature: 0.2, baseLimit: 8_192, lowThinkingLimit: 32_768, maxCeiling: 131_072 }),
+  group_report: Object.freeze({ temperature: 0.3, baseLimit: 2_048, lowThinkingLimit: 8_192, maxCeiling: 32_768 }),
   sticker_tag: Object.freeze({ temperature: 0.2, baseLimit: 2_048, lowThinkingLimit: 4_096, maxCeiling: 16_384 }),
   image_caption: Object.freeze({ temperature: 0.2, baseLimit: 1_024, lowThinkingLimit: 2_048, maxCeiling: 16_384 })
 })

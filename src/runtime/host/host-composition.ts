@@ -542,15 +542,38 @@ export async function bootstrapGroupMateHost (
         }).catch(() => Object.freeze([]))
       },
       loadScheduledTarget: async (groupId, targetDay, opts) => {
-        const bot = botPicker.pick(configuredBotId({})) as {
-          pickGroup?: (gid: number | string) => {
-            name?: string
-            getChatHistory?: (cursor: string | number | undefined, count: number) => Promise<unknown>
-            sendMsg?: (msg: unknown) => Promise<unknown>
+        type ScheduledGroupLike = {
+          name?: string
+          getChatHistory?: (cursor: string | number | undefined, count: number) => Promise<unknown>
+          sendMsg?: (msg: unknown) => Promise<unknown>
+        }
+        type ScheduledBotLike = {
+          pickGroup?: (gid: number | string) => ScheduledGroupLike | Promise<ScheduledGroupLike | null | undefined>
+        }
+        const gidArg = Number(groupId) || groupId
+        const candidateAccounts: string[] = []
+        try {
+          candidateAccounts.push(configuredBotId({}))
+        } catch { /* fall back to hostBot uin list */ }
+        const hostBotRaw = dependencies.hostBot() as { uin?: unknown } | null | undefined
+        const uinList = Array.isArray(hostBotRaw?.uin) ? hostBotRaw.uin : (hostBotRaw?.uin !== undefined ? [hostBotRaw.uin] : [])
+        for (const uin of uinList) {
+          const text = String(uin ?? '').trim()
+          if (text !== '' && text !== 'stdin' && !candidateAccounts.includes(text)) {
+            candidateAccounts.push(text)
           }
-        } | undefined
-        const group = bot?.pickGroup?.(Number(groupId) || groupId)
-        if (group === undefined || typeof group.sendMsg !== 'function') return null
+        }
+        let group: ScheduledGroupLike | null | undefined
+        for (const accountId of candidateAccounts) {
+          const bot = await botPicker.pick(accountId) as ScheduledBotLike | null | undefined
+          if (typeof bot?.pickGroup !== 'function') continue
+          const picked = await bot.pickGroup(gidArg)
+          if (picked !== null && picked !== undefined && typeof picked.sendMsg === 'function') {
+            group = picked
+            break
+          }
+        }
+        if (group === null || group === undefined || typeof group.sendMsg !== 'function') return null
         const history = opts?.skipHistory !== true && typeof group.getChatHistory === 'function'
           ? await fetchFullDayGroupHistory({
               getChatHistory: async (cursor, count) => await group.getChatHistory!(cursor, count),
@@ -571,6 +594,9 @@ export async function bootstrapGroupMateHost (
         }
       },
       cacheDir: resolvePluginPath('data', 'reports'),
+      onDiagnostic: entry => runtimeLogger.info(Object.freeze({
+        event: 'groupmate.report', ...entry
+      })),
       analyzer: {
         adapter: modelPort,
         model: () => normalizedText(config.model, 128),

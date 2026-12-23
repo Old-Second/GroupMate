@@ -1,4 +1,4 @@
-import type { ModelAdapter, ModelReasoningOptions, ModelRequest, ModelUsage } from '../../agent/model/model-adapter.js'
+import type { ModelAdapter, ModelReasoningOptions, ModelRequest, ModelTurn, ModelUsage } from '../../agent/model/model-adapter.js'
 import { MODEL_TASK_POLICIES, resolveTaskOutputLimit } from '../reasoning-tier.js'
 import { memoryCredentialRejectionReasonV1 } from '../../agent/memory/memory-candidate-pipeline.js'
 import type {
@@ -7,13 +7,31 @@ import type {
   MemberProfileRecord
 } from './cognition-store.js'
 
+export interface CognitionDigestFailureDetail {
+  readonly finishReason?: string
+  readonly inputTokens?: number | null
+  readonly outputTokens?: number | null
+  readonly textChars?: number
+  readonly reasoningChars?: number
+}
+
 export interface CognitionDigestModelPort {
   readonly adapter: Pick<ModelAdapter, 'complete'>
   readonly model: () => string
   readonly reasoning?: () => ModelReasoningOptions
   readonly timeoutMs?: number
-  readonly onUsage?: (usage: ModelUsage | undefined, messageCount: number) => void
-  readonly onFailure?: (reason: string) => void
+  readonly onUsage?: (usage: ModelUsage | undefined, messageCount: number, finishReason?: string) => void
+  readonly onFailure?: (reason: string, detail?: CognitionDigestFailureDetail) => void
+}
+
+function buildTurnDetail (turn: ModelTurn): CognitionDigestFailureDetail {
+  return Object.freeze({
+    finishReason: turn.finishReason,
+    inputTokens: turn.usage?.inputTokens ?? null,
+    outputTokens: turn.usage?.outputTokens ?? null,
+    textChars: typeof turn.text === 'string' ? [...turn.text].length : 0,
+    reasoningChars: typeof turn.reasoning?.text === 'string' ? [...turn.reasoning.text].length : 0
+  })
 }
 
 export interface PrivateProfileDigestResult {
@@ -86,20 +104,21 @@ export async function runPrivateCognitionDigest (input: Readonly<{
 
   try {
     const turn = await input.port.adapter.complete(request, controller.signal)
-    input.port.onUsage?.(turn.usage, input.messages.length)
+    input.port.onUsage?.(turn.usage, input.messages.length, turn.finishReason)
+    const detail = buildTurnDetail(turn)
     if (typeof turn.text !== 'string' || turn.text.trim() === '') {
-      input.port.onFailure?.('empty_text')
+      input.port.onFailure?.('empty_text', detail)
       return null
     }
     const parsed = parseJsonObject(turn.text)
     if (parsed === null) {
-      input.port.onFailure?.('invalid_json')
+      input.port.onFailure?.('invalid_json', detail)
       return null
     }
     const rawSummary = typeof parsed.summary === 'string' ? parsed.summary : ''
     const summary = clampChars(rawSummary, input.maxChars)
     if (summary === '' || isSensitiveCognitionText(summary)) {
-      input.port.onFailure?.('empty_or_sensitive')
+      input.port.onFailure?.('empty_or_sensitive', detail)
       return null
     }
     return Object.freeze({ summary })
@@ -293,14 +312,15 @@ export async function runCognitionDigest (input: Readonly<{
 
   try {
     const turn = await input.port.adapter.complete(request, controller.signal)
-    input.port.onUsage?.(turn.usage, input.messages.length)
+    input.port.onUsage?.(turn.usage, input.messages.length, turn.finishReason)
+    const detail = buildTurnDetail(turn)
     if (typeof turn.text !== 'string' || turn.text.trim() === '') {
-      input.port.onFailure?.('empty_text')
+      input.port.onFailure?.('empty_text', detail)
       return null
     }
     const parsed = parseJsonObject(turn.text)
     if (parsed === null) {
-      input.port.onFailure?.('invalid_json')
+      input.port.onFailure?.('invalid_json', detail)
       return null
     }
 

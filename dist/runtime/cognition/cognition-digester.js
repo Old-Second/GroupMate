@@ -1,5 +1,14 @@
 import { MODEL_TASK_POLICIES, resolveTaskOutputLimit } from '../reasoning-tier.js';
 import { memoryCredentialRejectionReasonV1 } from '../../agent/memory/memory-candidate-pipeline.js';
+function buildTurnDetail(turn) {
+    return Object.freeze({
+        finishReason: turn.finishReason,
+        inputTokens: turn.usage?.inputTokens ?? null,
+        outputTokens: turn.usage?.outputTokens ?? null,
+        textChars: typeof turn.text === 'string' ? [...turn.text].length : 0,
+        reasoningChars: typeof turn.reasoning?.text === 'string' ? [...turn.reasoning.text].length : 0
+    });
+}
 const PRIVATE_SYSTEM_PROMPT = [
     '你是 QQ 私聊的个人长期画像归纳器。',
     '下面会提供：1）当前已有的该用户个人画像（可能为空）；2）近期该用户与机器人的私聊发言（仅含用户本人消息）。',
@@ -53,20 +62,21 @@ export async function runPrivateCognitionDigest(input) {
         timer.unref();
     try {
         const turn = await input.port.adapter.complete(request, controller.signal);
-        input.port.onUsage?.(turn.usage, input.messages.length);
+        input.port.onUsage?.(turn.usage, input.messages.length, turn.finishReason);
+        const detail = buildTurnDetail(turn);
         if (typeof turn.text !== 'string' || turn.text.trim() === '') {
-            input.port.onFailure?.('empty_text');
+            input.port.onFailure?.('empty_text', detail);
             return null;
         }
         const parsed = parseJsonObject(turn.text);
         if (parsed === null) {
-            input.port.onFailure?.('invalid_json');
+            input.port.onFailure?.('invalid_json', detail);
             return null;
         }
         const rawSummary = typeof parsed.summary === 'string' ? parsed.summary : '';
         const summary = clampChars(rawSummary, input.maxChars);
         if (summary === '' || isSensitiveCognitionText(summary)) {
-            input.port.onFailure?.('empty_or_sensitive');
+            input.port.onFailure?.('empty_or_sensitive', detail);
             return null;
         }
         return Object.freeze({ summary });
@@ -229,14 +239,15 @@ export async function runCognitionDigest(input) {
         timer.unref();
     try {
         const turn = await input.port.adapter.complete(request, controller.signal);
-        input.port.onUsage?.(turn.usage, input.messages.length);
+        input.port.onUsage?.(turn.usage, input.messages.length, turn.finishReason);
+        const detail = buildTurnDetail(turn);
         if (typeof turn.text !== 'string' || turn.text.trim() === '') {
-            input.port.onFailure?.('empty_text');
+            input.port.onFailure?.('empty_text', detail);
             return null;
         }
         const parsed = parseJsonObject(turn.text);
         if (parsed === null) {
-            input.port.onFailure?.('invalid_json');
+            input.port.onFailure?.('invalid_json', detail);
             return null;
         }
         let groupProfile = null;

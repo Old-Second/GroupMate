@@ -154,9 +154,10 @@ export class CognitionStore {
             return 0;
         this.#db.prepare('INSERT INTO cognition_buffer(group_id, user_id, speaker_name, text, observed_at_ms) VALUES (?, ?, ?, ?, ?)').run(input.groupId, input.userId, input.speakerName, input.text, input.observedAtMs);
         const countRow = this.#db.prepare('SELECT COUNT(*) AS cnt FROM cognition_buffer WHERE group_id = ?').get(input.groupId);
-        const cap = Math.max(input.maxBufferPerGroup + 200, 150);
+        const cap = Math.max(input.maxBufferPerGroup * 4, 4_000);
+        const trimTo = Math.max(input.maxBufferPerGroup * 3, 3_000);
         if (countRow.cnt > cap) {
-            const drop = countRow.cnt - (input.maxBufferPerGroup + 150);
+            const drop = countRow.cnt - trimTo;
             this.#db.prepare('DELETE FROM cognition_buffer WHERE id IN (SELECT id FROM cognition_buffer WHERE group_id = ? ORDER BY id ASC LIMIT ?)').run(input.groupId, drop);
         }
         return this.countNewBuffered(input.groupId);
