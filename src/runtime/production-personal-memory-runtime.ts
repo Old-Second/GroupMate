@@ -997,7 +997,7 @@ export async function createProductionPersonalMemoryRuntimeV1 (
               bufferedBefore < Math.max(cfg.minMessages, 50)
             if (shouldPullHistory && typeof ev.group?.getChatHistory === 'function') {
               try {
-                const targetCount = requestedCount ?? cfg.maxMessages
+                const targetCount = requestedCount ?? Math.min(cfg.maxMessages, 2_000)
                 // OneBot v11 (LLBot / NapCat / go-cqhttp) treats message_seq = 0 as "start from latest".
                 // Never pass ev.message_id (32-bit hash) as message_seq, which causes empty history.
                 let history = await fetchPaginatedGroupHistory({

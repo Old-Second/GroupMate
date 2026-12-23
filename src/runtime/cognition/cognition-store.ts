@@ -291,6 +291,53 @@ export class CognitionStore {
     })))
   }
 
+  takeDigestWindow (
+    groupId: string,
+    lastDigestedId: number,
+    overlapCount: number,
+    pendingLimit: number
+  ): Readonly<{
+    readonly contextMessages: readonly BufferedGroupMessage[]
+    readonly pendingMessages: readonly BufferedGroupMessage[]
+  }> {
+    if (this.#closed) {
+      return Object.freeze({
+        contextMessages: Object.freeze([]),
+        pendingMessages: Object.freeze([])
+      })
+    }
+    type BufferRow = {
+      id: number
+      group_id: string
+      user_id: string
+      speaker_name: string
+      text: string
+      observed_at_ms: number
+    }
+    const mapRow = (r: BufferRow): BufferedGroupMessage => Object.freeze({
+      id: r.id,
+      groupId: r.group_id,
+      userId: r.user_id,
+      speakerName: r.speaker_name,
+      text: r.text,
+      observedAtMs: r.observed_at_ms
+    })
+    const contextRows = overlapCount > 0 && lastDigestedId > 0
+      ? (this.#db.prepare(
+          'SELECT id, group_id, user_id, speaker_name, text, observed_at_ms FROM cognition_buffer WHERE group_id = ? AND id <= ? ORDER BY id DESC LIMIT ?'
+        ).all(groupId, lastDigestedId, overlapCount) as BufferRow[]).reverse()
+      : []
+    const pendingRows = pendingLimit > 0
+      ? this.#db.prepare(
+          'SELECT id, group_id, user_id, speaker_name, text, observed_at_ms FROM cognition_buffer WHERE group_id = ? AND id > ? ORDER BY id ASC LIMIT ?'
+        ).all(groupId, lastDigestedId, pendingLimit) as BufferRow[]
+      : []
+    return Object.freeze({
+      contextMessages: Object.freeze(contextRows.map(mapRow)),
+      pendingMessages: Object.freeze(pendingRows.map(mapRow))
+    })
+  }
+
   pruneKeepingOverlap (groupId: string, maxDigestedId: number, overlapCount: number): void {
     if (this.#closed) return
     if (overlapCount <= 0) {

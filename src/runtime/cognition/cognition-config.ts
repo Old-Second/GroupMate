@@ -10,7 +10,7 @@ export interface CognitionRuntimeConfig {
 
 export const DEFAULT_COGNITION_RUNTIME_CONFIG: CognitionRuntimeConfig = Object.freeze({
   enabled: true,
-  maxMessages: 500,
+  maxMessages: 2_000,
   nightlyHour: 3,
   minMessages: 15,
   groupProfileMaxChars: 600,
@@ -19,7 +19,7 @@ export const DEFAULT_COGNITION_RUNTIME_CONFIG: CognitionRuntimeConfig = Object.f
 })
 
 export const COGNITION_CONFIG_BOUNDS = Object.freeze({
-  maxMessages: Object.freeze({ min: 20, max: 2_000 }),
+  maxMessages: Object.freeze({ min: 20, max: 5_000 }),
   nightlyHour: Object.freeze({ min: 0, max: 23 }),
   minMessages: Object.freeze({ min: 1, max: 200 }),
   groupProfileMaxChars: Object.freeze({ min: 100, max: 1_500 }),

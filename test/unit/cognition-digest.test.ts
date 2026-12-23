@@ -57,10 +57,10 @@ function makeToolContext (facts: ToolRuntimeFacts): AuthorizedToolContext {
   }
 }
 
-test('cognition config resolves defaults (500 msgs / 03:30 nightly) and clamps bounds', () => {
+test('cognition config resolves defaults (2000 msgs / 03:30 nightly) and clamps bounds', () => {
   const defaults = resolveCognitionRuntimeConfig({})
   assert.deepEqual(defaults, DEFAULT_COGNITION_RUNTIME_CONFIG)
-  assert.equal(defaults.maxMessages, 500)
+  assert.equal(defaults.maxMessages, 2_000)
   assert.equal(defaults.nightlyHour, 3)
   assert.equal(defaults.minMessages, 15)
   assert.equal(defaults.groupProfileMaxChars, 600)
@@ -74,7 +74,7 @@ test('cognition config resolves defaults (500 msgs / 03:30 nightly) and clamps b
     cognitionMaxNotesPerScope: 500
   })
   assert.equal(clamped.enabled, false)
-  assert.equal(clamped.maxMessages, 2_000)
+  assert.equal(clamped.maxMessages, 5_000)
   assert.equal(clamped.nightlyHour, 23)
   assert.equal(clamped.minMessages, 1)
   assert.equal(clamped.maxNotesPerScope, 200)
@@ -1144,5 +1144,186 @@ test('cognition digest diagnostics record redacted finishReason and token usage 
   } finally {
     service.close()
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('nightly digest drains oversized buffer sequentially with overlap and retries partial failure cleanly', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'groupmate-cognition-chunks-'))
+  const store = new CognitionStore(path.join(dir, 'cognition.sqlite'))
+  const prompts: string[] = []
+  const diagnostics: Array<Readonly<Record<string, unknown>>> = []
+  let callCount = 0
+  // Start at Beijing 2026-12-24 03:45:00 => UTC 2026-12-23 19:45:00
+  let nowMs = Date.parse('2026-12-23T19:45:00.000Z')
+
+  const service = new CognitionService({
+    store,
+    config: () => ({
+      cognitionDigestEnabled: true,
+      cognitionDigestMaxMessages: 20,
+      cognitionDigestNightlyHour: 3,
+      cognitionDigestMinMessages: 5
+    }),
+    now: () => nowMs,
+    enableNightlyTimer: false,
+    overlapMessages: 3,
+    onDiagnostic: entry => diagnostics.push(entry),
+    digestModel: {
+      model: () => 'digest-model',
+      adapter: {
+        async complete (req: ModelRequest): Promise<ModelTurn> {
+          callCount += 1
+          prompts.push(String(req.messages.find(m => m.role === 'user')?.content ?? ''))
+          if (callCount === 2) {
+            return {
+              text: '',
+              toolCalls: [],
+              finishReason: 'length',
+              usage: { inputTokens: 400, outputTokens: 200, totalTokens: 600 }
+            }
+          }
+          const summaryMap: Readonly<Record<number, string>> = {
+            1: '第一批归纳',
+            3: '第二批归纳',
+            4: '第三批归纳'
+          }
+          const summary = summaryMap[callCount] ?? `第${callCount}次归纳`
+          return {
+            text: JSON.stringify({
+              groupProfile: { summary, culture: '', topics: '', styleNotes: '' },
+              memberProfiles: []
+            }),
+            toolCalls: [],
+            finishReason: 'stop',
+            usage: { inputTokens: 300, outputTokens: 100, totalTokens: 400 }
+          }
+        }
+      }
+    }
+  })
+
+  try {
+    const baseMsgTime = nowMs - 20 * 60_000
+    for (let i = 1; i <= 45; i += 1) {
+      store.appendMessage({
+        groupId: '95001',
+        userId: '80001',
+        speakerName: '阿杰',
+        text: `分段测试消息第${i}条`,
+        observedAtMs: baseMsgTime + i * 1_000,
+        maxBufferPerGroup: 20
+      })
+    }
+
+    // Attempt 1 at 03:45: chunk 0 (1..20) succeeds, chunk 1 (21..40) fails -> day NOT stamped
+    assert.equal(await service.runNightlyDigestIfDue('10000'), 0)
+    assert.equal(callCount, 2)
+    assert.equal(store.getGroupProfile('95001')?.summary, '第一批归纳')
+    assert.equal(store.countNewBuffered('95001'), 25)
+    assert.equal(store.getDigestState('95001')?.lastDigestDay, '')
+    const failedDiag = diagnostics.find(d => d.action === 'digest_failed')
+    assert.equal(failedDiag?.chunkIndex, 1)
+    assert.equal(failedDiag?.hasMorePending, true)
+    assert.equal(failedDiag?.finishReason, 'length')
+
+    // Attempt 2 at 03:50: drains remaining 25 msgs in 2 sequential chunks (21..40, then 41..45)
+    nowMs += 5 * 60_000
+    assert.equal(await service.runNightlyDigestIfDue('10000'), 1)
+    assert.equal(callCount, 4)
+    assert.match(prompts[2]!, /第一批归纳/)
+    assert.match(prompts[2]!, /上批衔接上下文（共 3 条/)
+    assert.match(prompts[2]!, /分段测试消息第18条/)
+    assert.match(prompts[2]!, /分段测试消息第20条/)
+    assert.match(prompts[2]!, /本批新增群聊记录（共 20 条）/)
+    assert.match(prompts[2]!, /分段测试消息第21条/)
+    assert.match(prompts[2]!, /分段测试消息第40条/)
+    assert.match(prompts[3]!, /第二批归纳/)
+    assert.match(prompts[3]!, /上批衔接上下文（共 3 条/)
+    assert.match(prompts[3]!, /分段测试消息第38条/)
+    assert.match(prompts[3]!, /分段测试消息第40条/)
+    assert.match(prompts[3]!, /本批新增群聊记录（共 5 条）/)
+    assert.match(prompts[3]!, /分段测试消息第41条/)
+    assert.match(prompts[3]!, /分段测试消息第45条/)
+    assert.equal(store.countNewBuffered('95001'), 0)
+    assert.equal(store.countBuffered('95001'), 3)
+    assert.equal(store.getGroupProfile('95001')?.summary, '第三批归纳')
+    assert.equal(store.getDigestState('95001')?.lastDigestDay, '2026-12-24')
+
+    // Attempt 3 at 03:55: already stamped for today -> 0 extra model calls
+    nowMs += 5 * 60_000
+    assert.equal(await service.runNightlyDigestIfDue('10000'), 0)
+    assert.equal(callCount, 4)
+  } finally {
+    service.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+
+  // Pre-03:30 safety-valve flush must NOT suppress the 03:30 nightly tail sweep on the same day
+  const dir2 = mkdtempSync(path.join(tmpdir(), 'groupmate-cognition-pre-nightly-'))
+  const store2 = new CognitionStore(path.join(dir2, 'cognition.sqlite'))
+  let sweepNowMs = Date.parse('2026-12-23T17:30:00.000Z') // Beijing 2026-12-24 01:30
+  let sweepCalls = 0
+  const service2 = new CognitionService({
+    store: store2,
+    config: () => ({
+      cognitionDigestEnabled: true,
+      cognitionDigestMaxMessages: 20,
+      cognitionDigestNightlyHour: 3,
+      cognitionDigestMinMessages: 5
+    }),
+    now: () => sweepNowMs,
+    enableNightlyTimer: false,
+    overlapMessages: 3,
+    digestModel: {
+      model: () => 'digest-model',
+      adapter: {
+        async complete (): Promise<ModelTurn> {
+          sweepCalls += 1
+          return {
+            text: JSON.stringify({
+              groupProfile: { summary: `第${sweepCalls}次归纳`, culture: '', topics: '', styleNotes: '' },
+              memberProfiles: []
+            }),
+            toolCalls: [],
+            finishReason: 'stop',
+            usage: { inputTokens: 200, outputTokens: 80, totalTokens: 280 }
+          }
+        }
+      }
+    }
+  })
+  try {
+    for (let i = 1; i <= 20; i += 1) {
+      store2.appendMessage({
+        groupId: '95002',
+        userId: '80001',
+        speakerName: '阿杰',
+        text: `凌晨刷屏消息第${i}条`,
+        observedAtMs: sweepNowMs - 10 * 60_000 + i * 1_000,
+        maxBufferPerGroup: 20
+      })
+    }
+    assert.equal(await service2.digestGroup('95002', '10000'), true)
+    assert.equal(sweepCalls, 1)
+    assert.equal(store2.getDigestState('95002')?.lastDigestDay, '')
+
+    for (let i = 21; i <= 26; i += 1) {
+      store2.appendMessage({
+        groupId: '95002',
+        userId: '80001',
+        speakerName: '阿杰',
+        text: `凌晨尾巴消息第${i}条`,
+        observedAtMs: sweepNowMs + i * 1_000,
+        maxBufferPerGroup: 20
+      })
+    }
+    sweepNowMs = Date.parse('2026-12-23T19:45:00.000Z') // Beijing 2026-12-24 03:45
+    assert.equal(await service2.runNightlyDigestIfDue('10000'), 1)
+    assert.equal(sweepCalls, 2)
+    assert.equal(store2.countNewBuffered('95002'), 0)
+    assert.equal(store2.getDigestState('95002')?.lastDigestDay, '2026-12-24')
+  } finally {
+    service2.close()
+    rmSync(dir2, { recursive: true, force: true })
   }
 })

@@ -209,6 +209,32 @@ export class CognitionStore {
             observedAtMs: r.observed_at_ms
         })));
     }
+    takeDigestWindow(groupId, lastDigestedId, overlapCount, pendingLimit) {
+        if (this.#closed) {
+            return Object.freeze({
+                contextMessages: Object.freeze([]),
+                pendingMessages: Object.freeze([])
+            });
+        }
+        const mapRow = (r) => Object.freeze({
+            id: r.id,
+            groupId: r.group_id,
+            userId: r.user_id,
+            speakerName: r.speaker_name,
+            text: r.text,
+            observedAtMs: r.observed_at_ms
+        });
+        const contextRows = overlapCount > 0 && lastDigestedId > 0
+            ? this.#db.prepare('SELECT id, group_id, user_id, speaker_name, text, observed_at_ms FROM cognition_buffer WHERE group_id = ? AND id <= ? ORDER BY id DESC LIMIT ?').all(groupId, lastDigestedId, overlapCount).reverse()
+            : [];
+        const pendingRows = pendingLimit > 0
+            ? this.#db.prepare('SELECT id, group_id, user_id, speaker_name, text, observed_at_ms FROM cognition_buffer WHERE group_id = ? AND id > ? ORDER BY id ASC LIMIT ?').all(groupId, lastDigestedId, pendingLimit)
+            : [];
+        return Object.freeze({
+            contextMessages: Object.freeze(contextRows.map(mapRow)),
+            pendingMessages: Object.freeze(pendingRows.map(mapRow))
+        });
+    }
     pruneKeepingOverlap(groupId, maxDigestedId, overlapCount) {
         if (this.#closed)
             return;

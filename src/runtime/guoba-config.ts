@@ -360,7 +360,7 @@ export function normalizeGuobaConfigValue (key: string, value: unknown): unknown
   }
 
   const cognitionNumericBounds: Readonly<Record<string, readonly [number, number, string]>> = {
-    cognitionDigestMaxMessages: [20, 2_000, '单群攒批触发归纳消息数'],
+    cognitionDigestMaxMessages: [20, 5_000, '单群安全分片归纳阈值'],
     cognitionDigestNightlyHour: [0, 23, '每日夜间归纳时间'],
     cognitionDigestMinMessages: [1, 200, '夜间归纳最少消息门槛'],
     cognitionGroupProfileMaxChars: [100, 1500, '单群认知档案字数上限'],

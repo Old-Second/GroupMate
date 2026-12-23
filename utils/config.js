@@ -234,7 +234,7 @@ const defaultConfig = {
   cognitionWhitelistGroups: [],
   stickerWhitelistGroups: [],
   cognitionDigestEnabled: true,
-  cognitionDigestMaxMessages: 500,
+  cognitionDigestMaxMessages: 2000,
   cognitionDigestNightlyHour: 3,
   cognitionDigestMinMessages: 15,
   cognitionGroupProfileMaxChars: 600,
