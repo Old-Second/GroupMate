@@ -62,14 +62,20 @@ test('json card parser extracts readable share summary and drops unsafe URLs', (
 
 test('MessageDebouncer merges rapid messages and discards earlier call cleanly', async () => {
   const debouncer = new MessageDebouncer({ windowMs: () => 40, maxMessages: 5 })
-  const first = debouncer.enqueue('g1:u1', '在吗')
-  const second = debouncer.enqueue('g1:u1', '帮我看个报错')
-  const [r1, r2] = await Promise.all([first, second])
-  assert.equal(r1.merged, true)
-  assert.equal(r2.merged, false)
-  assert.equal(r2.messageCount, 2)
-  assert.equal(r2.prompt, '在吗\n帮我看个报错')
-  debouncer.close()
+  // Production timers call unref() so idle buckets never hold exit; keep the Node 22 test loop alive until settled.
+  const keepAlive = setTimeout(() => undefined, 2_000)
+  try {
+    const first = debouncer.enqueue('g1:u1', '在吗')
+    const second = debouncer.enqueue('g1:u1', '帮我看个报错')
+    const [r1, r2] = await Promise.all([first, second])
+    assert.equal(r1.merged, true)
+    assert.equal(r2.merged, false)
+    assert.equal(r2.messageCount, 2)
+    assert.equal(r2.prompt, '在吗\n帮我看个报错')
+  } finally {
+    clearTimeout(keepAlive)
+    debouncer.close()
+  }
 })
 
 test('splitNaturalBubbles protects paired delimiters, code fences, lists, and URLs', () => {
