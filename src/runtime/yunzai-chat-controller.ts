@@ -217,6 +217,7 @@ export interface YunzaiChatController {
   setDefaultRole(event: YunzaiMessageEvent): Promise<void>
   totalAvailable(event: YunzaiMessageEvent): Promise<void>
   joinConversation(event: YunzaiMessageEvent): Promise<boolean>
+  close(): void
 }
 
 export interface YunzaiChatControllerOptions {
@@ -782,11 +783,17 @@ export function createYunzaiChatController (
     windowMs: () => lastDebounceMs
   })
   let lastDebounceMs = 0
+  let closed = false
   const controller: YunzaiChatController = {
     rules,
 
     hostRules (): YunzaiHostPluginRule[] {
       return rules.map(rule => ({ ...rule }))
+    },
+
+    close (): void {
+      closed = true
+      debouncer.close()
     },
 
     async chatgpt (event: YunzaiMessageEvent): Promise<false | void> {
@@ -817,7 +824,7 @@ export function createYunzaiChatController (
       if (debounceMs > 0 && !hasReply && !hasNonTextMedia && !parsed.forcePicture && !parsed.prompt.startsWith('#') && !parsed.prompt.startsWith('/')) {
         lastDebounceMs = debounceMs
         const debounced = await debouncer.enqueue(debounceKey, parsed.prompt)
-        if (debounced.merged) return
+        if (debounced.merged || debounced.cancelled || closed) return
         await runOrdinaryChat(options, event, current, debounced.prompt, parsed.forcePicture)
         return
       }

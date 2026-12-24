@@ -1331,3 +1331,57 @@ test('production cron and legacy group chat share Redis before the provider, not
     assert.equal(decisions.at(-1), 'bym.store_unavailable')
   } finally { await graph.shutdown('unit_test') }
 })
+
+test('production graph.shutdown cancels pending debounced chat messages without calling the model', async () => {
+  const base = options(() => {})
+  let calls = 0
+  const graph = createProductionYunzaiAgent({
+    ...base,
+    chatPolicy: Object.freeze({
+      ...base.chatPolicy,
+      snapshot: async () => Object.freeze({
+        toggleMode: 'prefix' as const,
+        enablePrivateChat: true,
+        whitelist: Object.freeze([]),
+        blacklist: Object.freeze([]),
+        imgOcr: false,
+        messageDebounceMs: 5_000,
+        groupMerge: false,
+        enableGroupContext: false,
+        thinkingMode: 'default' as const,
+        reasoningEffort: 'default' as const,
+        assistantLabel: 'GroupMate',
+        promptPrefixOverride: '',
+        actorCastApi: ''
+      })
+    }),
+    bridge: {
+      ...base.bridge,
+      getBotId: () => '101'
+    },
+    modelFactory: () => ({ ...model(), async complete (): Promise<ModelTurn> {
+      calls++
+      return { text: 'should not run', toolCalls: [], finishReason: 'stop' }
+    } })
+  })
+  const keepAlive = setTimeout(() => undefined, 2_000)
+  try {
+    const pending = graph.chatController.chatgpt({
+      isGroup: true,
+      group_id: 301,
+      self_id: 101,
+      user_id: 202,
+      message_id: 'debounce-shutdown-1',
+      msg: '#chat 你好呀',
+      message: [{ type: 'text', text: '#chat 你好呀' }],
+      sender: { user_id: 202, nickname: '示例', role: 'member' }
+    })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    await graph.shutdown('unit_test')
+    await pending
+    assert.equal(calls, 0)
+  } finally {
+    clearTimeout(keepAlive)
+    await graph.shutdown('unit_test')
+  }
+})

@@ -488,10 +488,15 @@ export function createYunzaiChatController(options, conversationModePrefixes) {
         windowMs: () => lastDebounceMs
     });
     let lastDebounceMs = 0;
+    let closed = false;
     const controller = {
         rules,
         hostRules() {
             return rules.map(rule => ({ ...rule }));
+        },
+        close() {
+            closed = true;
+            debouncer.close();
         },
         async chatgpt(event) {
             const current = await options.policy.snapshot(event);
@@ -524,7 +529,7 @@ export function createYunzaiChatController(options, conversationModePrefixes) {
             if (debounceMs > 0 && !hasReply && !hasNonTextMedia && !parsed.forcePicture && !parsed.prompt.startsWith('#') && !parsed.prompt.startsWith('/')) {
                 lastDebounceMs = debounceMs;
                 const debounced = await debouncer.enqueue(debounceKey, parsed.prompt);
-                if (debounced.merged)
+                if (debounced.merged || debounced.cancelled || closed)
                     return;
                 await runOrdinaryChat(options, event, current, debounced.prompt, parsed.forcePicture);
                 return;

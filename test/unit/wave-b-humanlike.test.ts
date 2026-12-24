@@ -78,6 +78,22 @@ test('MessageDebouncer merges rapid messages and discards earlier call cleanly',
   }
 })
 
+test('MessageDebouncer.close cancels pending and future enqueues without flushing', async () => {
+  const debouncer = new MessageDebouncer({ windowMs: () => 5_000, maxMessages: 5 })
+  const keepAlive = setTimeout(() => undefined, 2_000)
+  try {
+    const pending = debouncer.enqueue('g1:u1', '待取消消息')
+    debouncer.close()
+    const result = await pending
+    assert.deepEqual(result, { merged: true, cancelled: true, prompt: '', messageCount: 0 })
+    const afterClose = await debouncer.enqueue('g1:u1', '关闭后消息')
+    assert.deepEqual(afterClose, { merged: true, cancelled: true, prompt: '', messageCount: 0 })
+  } finally {
+    clearTimeout(keepAlive)
+    debouncer.close()
+  }
+})
+
 test('splitNaturalBubbles protects paired delimiters, code fences, lists, and URLs', () => {
   const withParens = '我觉得挺好的（真的不是在敷衍你。别怀疑我！）。那晚上吃什么？'
   const bubbles = splitNaturalBubbles(withParens, { maxParts: 3, maxTotalChars: 240 })

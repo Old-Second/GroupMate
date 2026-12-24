@@ -8,6 +8,7 @@
 | 表情包与互动 | searchStickers、sendSticker、reactToMessage、saveNote | 群表情池有就绪项时开放搜索与发图（`asface` 本地单张上限 16 MiB，已拦截表情保留磁盘记录防复审）；`reactToMessage` 仅限群聊；`saveNote` 面向所有用户 |
 | 文档与视频阅读 | readDocument、readBilibiliVideo | `readDocument` 依赖 `enableDeepSeekOcr` 开启（非文本二进制上限 16 MiB）；`readBilibiliVideo` 自动解析 `b23.tv` 重定向 |
 | 绘图、处理、识别 | draw、processPicture、imageCaption | 绘图适配器或 ap-plugin 入口；处理需要有效 HTTPS 扩展服务；`imageCaption` 未配 `extraUrl` 时自动回落至当前 OpenAI-compatible 视觉模型，并支持 `#<id>` 回看本会话懒加载历史图片 |
+| 图片与头像发送 | sendPicture、sendAvatar | 明确请求或已搜得候选图；单次最多 4 张、单张上限 8 MiB；头像须核验请求主体一致 |
 | 天气、群成员 | weather、queryUserinfo | `weather` 无 `amapKey` 或海外城市查无地区时自动免 Key 降级至 Open-Meteo；群成员查询限当前群可访问成员 |
 | 游戏面板 | queryGenshin、queryStarRail | 游戏适配器或对应 miao-plugin 入口，以及可查询的游戏资料 |
 | 其他媒体 | sendMusic、sendVideo、sendAudioMessage、sendDice、sendRPS | 明确请求；`sendMusic` 卡片确定失败时降级直链；`sendVideo` 遇 B 站 `-412` 自动刷新 `buvid` 重试；语音需要配置的合成适配器 |

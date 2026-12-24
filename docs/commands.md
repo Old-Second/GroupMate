@@ -255,6 +255,7 @@
 | 群状态变更 | `notice.group` 事件 | `apps/groupmate_notice.js` 在群成员或权限变化时失效在途任务的权限证据，始终返回 `false` 不阻断其他插件 |
 | 群表情包学习 | `message.group` 事件 | `apps/sticker_learning.js` 被动采集群聊动画表情（不收普通照片），累计达到门槛后批量异步视觉打标，始终返回 `false` 不阻断其他插件 |
 | 群艾特监听 | `message.group` 事件 | `apps/at_me_learning.js` 被动记录群内数值 @ 提及（忽略 @全体 与自艾特），始终返回 `false` 不阻断其他插件 |
+| 群戳一戳互动 | `notice.group.poke` 事件 | `apps/poke.js`，被群友戳一戳时按冷却短句回应或随机反戳（受 `enablePokeReply` / `pokeCooldownSeconds` / `pokeBackProbability` 控制） |
 | `chatgpt.markdown.convert` | 宿主 handler | `apps/md.js`，`enableMd` 开启时把回复转为 Markdown；需要适配器实现 `segment.markdown` |
 | `chatgpt.button.post` | 宿主 handler | `apps/button.js`，`enableMd` 开启时为回复附加按钮 |
 

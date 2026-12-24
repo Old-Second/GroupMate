@@ -936,6 +936,12 @@ export function createProductionYunzaiAgent(options) {
         shutdown: async (reason = 'process_shutdown') => {
             lifecycle.shutdownPromise ??= (async () => {
                 try {
+                    try {
+                        chatController.close();
+                    }
+                    catch {
+                        // Shutdown cleanup must not block exit.
+                    }
                     await activities.close();
                     return await bridge.shutdown(reason);
                 }

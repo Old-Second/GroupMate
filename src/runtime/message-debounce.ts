@@ -1,5 +1,6 @@
 export interface DebouncedMessageResult {
   readonly merged: boolean
+  readonly cancelled?: boolean
   readonly prompt: string
   readonly messageCount: number
 }
@@ -33,7 +34,10 @@ export class MessageDebouncer {
   enqueue (key: string, prompt: string): Promise<DebouncedMessageResult> {
     const rawWindow = Number(this.#windowMs())
     const windowMs = Number.isFinite(rawWindow) ? Math.min(Math.max(Math.trunc(rawWindow), 0), 8_000) : 0
-    if (this.#closed || windowMs <= 0) {
+    if (this.#closed) {
+      return Promise.resolve(Object.freeze({ merged: true, cancelled: true, prompt: '', messageCount: 0 }))
+    }
+    if (windowMs <= 0) {
       return Promise.resolve(Object.freeze({ merged: false, prompt, messageCount: 1 }))
     }
 
@@ -99,8 +103,18 @@ export class MessageDebouncer {
 
   close (): void {
     this.#closed = true
-    for (const key of [...this.#buckets.keys()]) {
-      this.#flush(key)
+    for (const [key, bucket] of [...this.#buckets.entries()]) {
+      this.#buckets.delete(key)
+      if (bucket.timer !== null) clearTimeout(bucket.timer)
+      const resolve = bucket.resolvers.at(-1)
+      if (resolve !== undefined) {
+        resolve(Object.freeze({
+          merged: true,
+          cancelled: true,
+          prompt: '',
+          messageCount: 0
+        }))
+      }
     }
   }
 }

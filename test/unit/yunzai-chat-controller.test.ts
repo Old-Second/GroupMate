@@ -425,7 +425,7 @@ test('prefix entry rule excludes only the chatgpt command family', () => {
 
 test('chat and chat1 preserve every command at permission OCR quote and force-picture gate', async () => {
   const expectedMethods = [
-    'hostRules', 'chatgpt', 'chatgpt1', 'getAllConversations', 'destroyConversations',
+    'hostRules', 'close', 'chatgpt', 'chatgpt1', 'getAllConversations', 'destroyConversations',
     'endAllConversations', 'switch2Picture', 'switch2Text', 'switch2Audio',
     'switchTTSSource', 'setDefaultRole', 'totalAvailable', 'joinConversation'
   ]
@@ -792,4 +792,28 @@ test('atMode strips the longer group card before a shorter nickname prefix', asy
   }))
   assert.equal(current.requestInputs.length, 1)
   assert.equal((current.requestInputs[0] as { prompt: string }).prompt, '今天天气怎么样')
+})
+
+test('controller.close cancels a pending debounced chat message without invoking the agent', async () => {
+  const current = fixture({
+    policy: Object.freeze({ ...policy, toggleMode: 'at', messageDebounceMs: 5_000 })
+  })
+  const keepAlive = setTimeout(() => undefined, 2_000)
+  try {
+    const pending = current.controller.chatgpt(event({
+      group_id: 303,
+      self_id: 'bot-1',
+      atme: true,
+      msg: '你好呀',
+      message: [{ type: 'at', qq: 'bot-1' }, { type: 'text', text: '你好呀' }]
+    }))
+    await new Promise<void>(resolve => setImmediate(resolve))
+    current.controller.close()
+    await pending
+    assert.equal(current.agentInputs.length, 0)
+    assert.equal(current.presentationInputs.length, 0)
+  } finally {
+    clearTimeout(keepAlive)
+    current.controller.close()
+  }
 })
