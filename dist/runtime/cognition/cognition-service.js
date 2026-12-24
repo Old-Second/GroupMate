@@ -8,6 +8,7 @@ const DEFAULT_QUIET_GAP_MS = 10 * 60_000;
 const DEFAULT_OVERLAP_MESSAGES = 20;
 const HARD_OVERFLOW_EXTRA_MESSAGES = 150;
 const MAX_CHUNKS_PER_DIGEST = 8;
+const CONTENT_FILTER_MIN_SPLIT_SIZE = 20;
 const CANDIDATE_TTL_MS = 30 * 86_400_000;
 const MEMBER_PROFILE_STALE_MS = 30 * 86_400_000;
 const PRIVATE_PROFILE_GROUP_KEY = 'private';
@@ -430,6 +431,17 @@ export class CognitionService {
                     failureReason: failureReason ?? (this.#closed ? 'closed' : 'unknown'),
                     ...(failureDetail ?? {})
                 }));
+                if (!this.#closed && failureDetail?.finishReason === 'content_filter') {
+                    const nowMs = this.#now();
+                    const lastId = messages.at(-1).id;
+                    this.#store.markDigested(scopeKey, beijingParts(nowMs).day, nowMs, lastId);
+                    this.#store.pruneKeepingOverlap(scopeKey, lastId, 0);
+                    this.#onDiagnostic?.(Object.freeze({
+                        action: 'private_digest_content_filter_skipped',
+                        messageCount: messages.length,
+                        finishReason: 'content_filter'
+                    }));
+                }
                 return false;
             }
             const nowMs = this.#now();
@@ -505,6 +517,101 @@ export class CognitionService {
         }
         return digested;
     }
+    async #runSingleGroupSlice(input) {
+        const excludedUserIds = new Set();
+        if (this.#isUserOptedOut !== undefined) {
+            for (const msg of [...input.contextMessages, ...input.messages]) {
+                if (this.#isUserOptedOut(input.accountId, msg.userId)) {
+                    excludedUserIds.add(msg.userId);
+                }
+            }
+        }
+        const existingGroupProfile = this.#store.getGroupProfile(input.groupId);
+        const existingMemberProfiles = this.#store.listMemberProfiles(input.groupId, 40);
+        let failureReason = null;
+        let failureDetail;
+        let lastFinishReason;
+        let lastIn = null;
+        let lastOut = null;
+        const result = await runCognitionDigest({
+            contextMessages: input.contextMessages,
+            messages: input.messages,
+            existingGroupProfile,
+            existingMemberProfiles,
+            excludedUserIds,
+            groupProfileMaxChars: input.cfg.groupProfileMaxChars,
+            memberProfileMaxChars: input.cfg.memberProfileMaxChars,
+            port: Object.freeze({
+                ...this.#digestModel,
+                onUsage: (usage, messageCount, finishReason) => {
+                    lastFinishReason = finishReason;
+                    lastIn = usage?.inputTokens ?? null;
+                    lastOut = usage?.outputTokens ?? null;
+                    this.#digestModel?.onUsage?.(usage, messageCount, finishReason);
+                },
+                onFailure: (reason, detail) => {
+                    failureReason = reason;
+                    failureDetail = detail;
+                    this.#digestModel?.onFailure?.(reason, detail);
+                }
+            })
+        });
+        if (result === null || this.#closed) {
+            this.#onDiagnostic?.(Object.freeze({
+                action: 'digest_failed',
+                chunkIndex: input.chunkIndex,
+                hasMorePending: input.hasMorePending,
+                messageCount: input.messages.length,
+                failureReason: failureReason ?? (this.#closed ? 'closed' : 'unknown'),
+                ...(failureDetail ?? {})
+            }));
+            return !this.#closed && failureDetail?.finishReason === 'content_filter'
+                ? 'content_filter'
+                : 'failed';
+        }
+        const nowMs = this.#now();
+        if (result.groupProfile !== null) {
+            this.#store.upsertGroupProfile({
+                groupId: input.groupId,
+                summary: result.groupProfile.summary,
+                culture: result.groupProfile.culture,
+                topics: result.groupProfile.topics,
+                styleNotes: result.groupProfile.styleNotes,
+                updatedAtMs: nowMs,
+                addedMessages: input.messages.length
+            });
+        }
+        for (const mp of result.memberProfiles) {
+            if (excludedUserIds.has(mp.userId))
+                continue;
+            this.#store.upsertMemberProfile({
+                groupId: input.groupId,
+                userId: mp.userId,
+                displayName: mp.displayName,
+                summary: mp.summary,
+                updatedAtMs: nowMs
+            });
+        }
+        const lastId = input.messages.at(-1).id;
+        const digestDay = input.markNightlyDay && !input.hasMorePending
+            ? beijingParts(nowMs).day
+            : input.prevDigestDay;
+        this.#store.markDigested(input.groupId, digestDay, nowMs, lastId);
+        this.#store.pruneKeepingOverlap(input.groupId, lastId, this.#overlapMessages);
+        this.#onDiagnostic?.(Object.freeze({
+            action: 'digest_completed',
+            chunkIndex: input.chunkIndex,
+            hasMorePending: input.hasMorePending,
+            messageCount: input.messages.length,
+            contextOverlapCount: input.contextMessages.length,
+            updatedGroupProfile: result.groupProfile !== null,
+            updatedMembers: result.memberProfiles.length,
+            ...(lastFinishReason === undefined ? {} : { finishReason: lastFinishReason }),
+            inputTokens: lastIn,
+            outputTokens: lastOut
+        }));
+        return 'completed';
+    }
     async digestGroup(groupId, accountId = '', options) {
         if (this.#closed || this.#digestModel === undefined || groupId === '')
             return false;
@@ -529,6 +636,7 @@ export class CognitionService {
                     break;
                 const prevState = this.#store.getDigestState(groupId);
                 const lastDigestedId = prevState?.lastDigestedMessageId ?? 0;
+                const prevDigestDay = prevState?.lastDigestDay ?? '';
                 const { contextMessages, pendingMessages } = this.#store.takeDigestWindow(groupId, lastDigestedId, this.#overlapMessages, chunkSize + 1);
                 if (pendingMessages.length === 0) {
                     if (chunkIndex === 0)
@@ -537,97 +645,73 @@ export class CognitionService {
                 }
                 const hasMorePending = pendingMessages.length > chunkSize;
                 const messages = hasMorePending ? pendingMessages.slice(0, chunkSize) : pendingMessages;
-                const excludedUserIds = new Set();
-                if (this.#isUserOptedOut !== undefined) {
-                    for (const msg of [...contextMessages, ...messages]) {
-                        if (this.#isUserOptedOut(accountId, msg.userId)) {
-                            excludedUserIds.add(msg.userId);
+                const skipFilteredSlice = (slice, isFinalSlice) => {
+                    const nowMs = this.#now();
+                    const lastId = slice.at(-1).id;
+                    const currentDigestDay = this.#store.getDigestState(groupId)?.lastDigestDay ?? prevDigestDay;
+                    const digestDay = markNightlyDay && isFinalSlice && !hasMorePending
+                        ? beijingParts(nowMs).day
+                        : currentDigestDay;
+                    this.#store.markDigested(groupId, digestDay, nowMs, lastId);
+                    this.#store.pruneKeepingOverlap(groupId, lastId, 0);
+                    this.#onDiagnostic?.(Object.freeze({
+                        action: 'digest_content_filter_skipped',
+                        chunkIndex,
+                        hasMorePending: hasMorePending || !isFinalSlice,
+                        messageCount: slice.length,
+                        finishReason: 'content_filter'
+                    }));
+                };
+                const outcome = await this.#runSingleGroupSlice({
+                    groupId,
+                    accountId,
+                    cfg,
+                    contextMessages,
+                    messages,
+                    chunkIndex,
+                    hasMorePending,
+                    markNightlyDay,
+                    prevDigestDay
+                });
+                if (outcome === 'failed')
+                    return false;
+                if (outcome === 'completed') {
+                    anyDigested = true;
+                }
+                else if (messages.length >= CONTENT_FILTER_MIN_SPLIT_SIZE * 2) {
+                    const mid = Math.floor(messages.length / 2);
+                    const halves = [
+                        messages.slice(0, mid),
+                        messages.slice(mid)
+                    ];
+                    for (let h = 0; h < halves.length; h += 1) {
+                        const half = halves[h];
+                        const isFinalSlice = h === halves.length - 1;
+                        const currentDigestDay = this.#store.getDigestState(groupId)?.lastDigestDay ?? prevDigestDay;
+                        const halfOutcome = await this.#runSingleGroupSlice({
+                            groupId,
+                            accountId,
+                            cfg,
+                            contextMessages: Object.freeze([]),
+                            messages: half,
+                            chunkIndex,
+                            hasMorePending: hasMorePending || !isFinalSlice,
+                            markNightlyDay,
+                            prevDigestDay: currentDigestDay
+                        });
+                        if (halfOutcome === 'failed')
+                            return false;
+                        if (halfOutcome === 'completed') {
+                            anyDigested = true;
+                        }
+                        else {
+                            skipFilteredSlice(half, isFinalSlice);
                         }
                     }
                 }
-                const existingGroupProfile = this.#store.getGroupProfile(groupId);
-                const existingMemberProfiles = this.#store.listMemberProfiles(groupId, 40);
-                let failureReason = null;
-                let failureDetail;
-                let lastFinishReason;
-                let lastIn = null;
-                let lastOut = null;
-                const result = await runCognitionDigest({
-                    contextMessages,
-                    messages,
-                    existingGroupProfile,
-                    existingMemberProfiles,
-                    excludedUserIds,
-                    groupProfileMaxChars: cfg.groupProfileMaxChars,
-                    memberProfileMaxChars: cfg.memberProfileMaxChars,
-                    port: Object.freeze({
-                        ...this.#digestModel,
-                        onUsage: (usage, messageCount, finishReason) => {
-                            lastFinishReason = finishReason;
-                            lastIn = usage?.inputTokens ?? null;
-                            lastOut = usage?.outputTokens ?? null;
-                            this.#digestModel?.onUsage?.(usage, messageCount, finishReason);
-                        },
-                        onFailure: (reason, detail) => {
-                            failureReason = reason;
-                            failureDetail = detail;
-                            this.#digestModel?.onFailure?.(reason, detail);
-                        }
-                    })
-                });
-                if (result === null || this.#closed) {
-                    this.#onDiagnostic?.(Object.freeze({
-                        action: 'digest_failed',
-                        chunkIndex,
-                        hasMorePending,
-                        messageCount: messages.length,
-                        failureReason: failureReason ?? (this.#closed ? 'closed' : 'unknown'),
-                        ...(failureDetail ?? {})
-                    }));
-                    return false;
+                else {
+                    skipFilteredSlice(messages, true);
                 }
-                const nowMs = this.#now();
-                if (result.groupProfile !== null) {
-                    this.#store.upsertGroupProfile({
-                        groupId,
-                        summary: result.groupProfile.summary,
-                        culture: result.groupProfile.culture,
-                        topics: result.groupProfile.topics,
-                        styleNotes: result.groupProfile.styleNotes,
-                        updatedAtMs: nowMs,
-                        addedMessages: messages.length
-                    });
-                }
-                for (const mp of result.memberProfiles) {
-                    if (excludedUserIds.has(mp.userId))
-                        continue;
-                    this.#store.upsertMemberProfile({
-                        groupId,
-                        userId: mp.userId,
-                        displayName: mp.displayName,
-                        summary: mp.summary,
-                        updatedAtMs: nowMs
-                    });
-                }
-                const lastId = messages.at(-1).id;
-                const digestDay = markNightlyDay && !hasMorePending
-                    ? beijingParts(nowMs).day
-                    : (prevState?.lastDigestDay ?? '');
-                this.#store.markDigested(groupId, digestDay, nowMs, lastId);
-                this.#store.pruneKeepingOverlap(groupId, lastId, this.#overlapMessages);
-                this.#onDiagnostic?.(Object.freeze({
-                    action: 'digest_completed',
-                    chunkIndex,
-                    hasMorePending,
-                    messageCount: messages.length,
-                    contextOverlapCount: contextMessages.length,
-                    updatedGroupProfile: result.groupProfile !== null,
-                    updatedMembers: result.memberProfiles.length,
-                    ...(lastFinishReason === undefined ? {} : { finishReason: lastFinishReason }),
-                    inputTokens: lastIn,
-                    outputTokens: lastOut
-                }));
-                anyDigested = true;
                 if (!hasMorePending)
                     break;
             }

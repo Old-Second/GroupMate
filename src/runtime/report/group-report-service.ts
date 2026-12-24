@@ -296,6 +296,7 @@ export class GroupReportService {
     readonly history: readonly unknown[]
     readonly markManualCooldown?: boolean
     readonly persistFinalCache?: boolean
+    readonly minMessages?: number
   }>): Promise<GeneratedGroupReport | null> {
     const g = normalizeId(input.groupId)
     if (g === '' || this.#inFlight.has(g)) return null
@@ -318,6 +319,9 @@ export class GroupReportService {
       const merged = dedupeReportMessages([...bufferedNormalized, ...historyNormalized])
       const dayMessages = filterMessagesForBeijingDay(input.targetDay, merged)
       const stats = computeGroupReportStats(input.targetDay, dayMessages)
+      if (input.minMessages !== undefined && stats.totalMessages < input.minMessages) {
+        return Object.freeze({ stats, analysis: null, html: '', text: '', image: null })
+      }
       const analysis = this.#analyzer !== undefined && dayMessages.length > 0
         ? await analyzeGroupReport(dayMessages, this.#analyzer)
         : null
@@ -327,7 +331,7 @@ export class GroupReportService {
         ? await this.#renderImage(html).catch(() => null)
         : null
       const report = Object.freeze({ stats, analysis, html, text, image })
-      if (input.persistFinalCache === true && this.#cache !== undefined &&
+      if (input.persistFinalCache === true && input.history.length > 0 && this.#cache !== undefined &&
         this.#isCacheableFinalReport(input.targetDay, report)) {
         this.#cache.write(g, input.targetDay, input.groupName, report, nowMs)
       }
@@ -440,7 +444,8 @@ export class GroupReportService {
         groupName: target.groupName,
         targetDay,
         history: target.history,
-        persistFinalCache: true
+        persistFinalCache: true,
+        minMessages: MIN_SCHEDULED_MESSAGES
       })
       if (report === null || report.stats.totalMessages < MIN_SCHEDULED_MESSAGES) {
         this.#onDiagnostic?.(Object.freeze({

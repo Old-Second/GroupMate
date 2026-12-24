@@ -473,3 +473,93 @@ test('host-composition awaits async botPicker.pick and pickGroup, and GroupRepor
     service.close()
   }
 })
+
+test('scheduled report below MIN_SCHEDULED_MESSAGES skips AI, Chromium render, and final cache persistence', async t => {
+  const cacheDir = mkdtempSync(path.join(tmpdir(), 'groupmate-report-below-min-'))
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
+  const redis = new MemoryRedis()
+  const nowMs = Date.parse('2026-12-21T16:05:00.000Z') // Beijing 2026-12-22 00:05
+  const yMs = Date.parse('2026-12-21T06:00:00.000Z')
+  const diagnostics: Array<Readonly<Record<string, unknown>>> = []
+  let analyzerCalls = 0
+  let renderCalls = 0
+
+  const service = new GroupReportService({
+    redis,
+    cacheDir,
+    config: () => ({ groupReportEnabled: true, groupReportWhitelistGroups: ['90001'] }),
+    now: () => nowMs,
+    cooldownMs: 0,
+    enableScheduler: false,
+    onDiagnostic: entry => diagnostics.push(entry),
+    analyzer: {
+      model: () => 'report-model',
+      adapter: {
+        async complete (): Promise<ModelTurn> {
+          analyzerCalls += 1
+          return {
+            text: JSON.stringify({ summary: 'ok', topics: [], quotes: [], titles: [] }),
+            toolCalls: [],
+            finishReason: 'stop'
+          }
+        }
+      }
+    },
+    renderImage: async () => {
+      renderCalls += 1
+      return Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    },
+    loadScheduledTarget: async () => ({
+      groupName: 'G1',
+      history: Array.from({ length: 4 }, (_, idx) => ({
+        user_id: 200 + (idx % 2),
+        sender: { nickname: `U${idx % 2}` },
+        raw_message: `short-${idx}`,
+        time: Math.floor((yMs + idx * 60_000) / 1000)
+      })),
+      sendImage: async () => undefined,
+      sendText: async () => undefined
+    }),
+    cognitionStore: {
+      listGroupsWithBuffer: () => [],
+      takeBufferedMessages: (groupId: string) => groupId === '90002'
+        ? Array.from({ length: 10 }, (_, idx) => ({
+            id: idx + 1,
+            groupId: '90002',
+            userId: String(300 + (idx % 2)),
+            speakerName: `U${idx % 2}`,
+            text: `buffer-only-${idx}`,
+            observedAtMs: yMs + idx * 60_000
+          }))
+        : []
+    },
+    loadHistory: async () => []
+  })
+  try {
+    assert.equal(await service.runScheduledIfDue(), 0)
+    assert.equal(analyzerCalls, 0)
+    assert.equal(renderCalls, 0)
+    assert.equal(existsSync(path.join(cacheDir, '90001', '2026-12-21.json')), false)
+    assert.equal(existsSync(path.join(cacheDir, '90001', '2026-12-21.png')), false)
+    assert.deepEqual(diagnostics, [
+      { action: 'scheduled_below_min', targetDay: '2026-12-21', fromCache: false, totalMessages: 4 }
+    ])
+
+    // Manual report with history=[] + 10 buffered messages still returns report but does NOT persist final cache
+    const res = await service.runManual({
+      event: {},
+      groupId: '90002',
+      groupName: 'G2',
+      targetDay: '2026-12-21'
+    })
+    assert.equal(res.kind, 'ok')
+    if (res.kind === 'ok') {
+      assert.equal(res.report.stats.totalMessages, 10)
+      assert.equal(res.fromCache, false)
+    }
+    assert.equal(existsSync(path.join(cacheDir, '90002', '2026-12-21.json')), false)
+    assert.equal(existsSync(path.join(cacheDir, '90002', '2026-12-21.png')), false)
+  } finally {
+    service.close()
+  }
+})

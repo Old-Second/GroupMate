@@ -1327,3 +1327,171 @@ test('nightly digest drains oversized buffer sequentially with overlap and retri
     rmSync(dir2, { recursive: true, force: true })
   }
 })
+
+test('cognition digest splits content_filter chunks to salvage clean halves and purges permanently blocked slices without sticking', async () => {
+  // 1. 44-message batch: full fails content_filter, left half fails content_filter (purged), right half succeeds
+  const dir1 = mkdtempSync(path.join(tmpdir(), 'groupmate-cognition-cf-split-'))
+  const store1 = new CognitionStore(path.join(dir1, 'cognition.sqlite'))
+  const diag1: Array<Readonly<Record<string, unknown>>> = []
+  let calls1 = 0
+  const now1 = Date.parse('2026-12-23T19:45:00.000Z') // Beijing 2026-12-24 03:45
+  const service1 = new CognitionService({
+    store: store1,
+    config: () => ({
+      cognitionDigestEnabled: true,
+      cognitionDigestMaxMessages: 100,
+      cognitionDigestNightlyHour: 3,
+      cognitionDigestMinMessages: 5
+    }),
+    now: () => now1,
+    enableNightlyTimer: false,
+    overlapMessages: 3,
+    onDiagnostic: e => diag1.push(e),
+    digestModel: {
+      model: () => 'digest-model',
+      adapter: {
+        async complete (): Promise<ModelTurn> {
+          calls1 += 1
+          if (calls1 <= 2) {
+            return { text: '', toolCalls: [], finishReason: 'content_filter', usage: { inputTokens: 200, outputTokens: 50, totalTokens: 250 } }
+          }
+          return {
+            text: JSON.stringify({
+              groupProfile: { summary: '右半段成功归纳', culture: '', topics: '', styleNotes: '' },
+              memberProfiles: []
+            }),
+            toolCalls: [],
+            finishReason: 'stop',
+            usage: { inputTokens: 200, outputTokens: 80, totalTokens: 280 }
+          }
+        }
+      }
+    }
+  })
+  try {
+    for (let i = 1; i <= 44; i += 1) {
+      store1.appendMessage({
+        groupId: '96001',
+        userId: '80001',
+        speakerName: '阿杰',
+        text: `过滤拆分测试消息第${i}条`,
+        observedAtMs: now1 - 20 * 60_000 + i * 1_000,
+        maxBufferPerGroup: 100
+      })
+    }
+    assert.equal(await service1.runNightlyDigestIfDue('10000'), 1)
+    assert.equal(calls1, 3)
+    assert.equal(store1.getGroupProfile('96001')?.summary, '右半段成功归纳')
+    assert.equal(store1.countNewBuffered('96001'), 0)
+    assert.equal(store1.countBuffered('96001'), 3)
+    assert.equal(store1.getDigestState('96001')?.lastDigestDay, '2026-12-24')
+    const skipped1 = diag1.find(d => d.action === 'digest_content_filter_skipped')
+    assert.equal(skipped1?.messageCount, 22)
+    assert.equal(skipped1?.finishReason, 'content_filter')
+    assert.equal(await service1.runNightlyDigestIfDue('10000'), 0)
+    assert.equal(calls1, 3)
+  } finally {
+    service1.close()
+    rmSync(dir1, { recursive: true, force: true })
+  }
+
+  // 2. Small batch (<40 msgs): purged directly so subsequent clean messages digest normally
+  const dir2 = mkdtempSync(path.join(tmpdir(), 'groupmate-cognition-cf-small-'))
+  const store2 = new CognitionStore(path.join(dir2, 'cognition.sqlite'))
+  const diag2: Array<Readonly<Record<string, unknown>>> = []
+  let calls2 = 0
+  const now2 = Date.parse('2026-12-23T19:45:00.000Z')
+  const service2 = new CognitionService({
+    store: store2,
+    config: () => ({
+      cognitionDigestEnabled: true,
+      cognitionDigestMaxMessages: 100,
+      cognitionDigestNightlyHour: 3,
+      cognitionDigestMinMessages: 5
+    }),
+    now: () => now2,
+    enableNightlyTimer: false,
+    overlapMessages: 3,
+    onDiagnostic: e => diag2.push(e),
+    digestModel: {
+      model: () => 'digest-model',
+      adapter: {
+        async complete (): Promise<ModelTurn> {
+          calls2 += 1
+          return { text: '', toolCalls: [], finishReason: 'content_filter', usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } }
+        }
+      }
+    }
+  })
+  try {
+    for (let i = 1; i <= 10; i += 1) {
+      store2.appendMessage({
+        groupId: '96002',
+        userId: '80001',
+        speakerName: '阿杰',
+        text: `小批过滤消息第${i}条`,
+        observedAtMs: now2 - 20 * 60_000 + i * 1_000,
+        maxBufferPerGroup: 100
+      })
+    }
+    assert.equal(await service2.runNightlyDigestIfDue('10000'), 0)
+    assert.equal(calls2, 1)
+    assert.equal(store2.countNewBuffered('96002'), 0)
+    assert.equal(store2.countBuffered('96002'), 0)
+    assert.equal(store2.getDigestState('96002')?.lastDigestDay, '2026-12-24')
+    assert.ok(diag2.some(d => d.action === 'digest_content_filter_skipped' && d.messageCount === 10))
+  } finally {
+    service2.close()
+    rmSync(dir2, { recursive: true, force: true })
+  }
+
+  // 3. Transient failure on split half must NOT skip or advance lastDigestedMessageId
+  const dir3 = mkdtempSync(path.join(tmpdir(), 'groupmate-cognition-cf-transient-'))
+  const store3 = new CognitionStore(path.join(dir3, 'cognition.sqlite'))
+  let calls3 = 0
+  const now3 = Date.parse('2026-12-23T19:45:00.000Z')
+  const service3 = new CognitionService({
+    store: store3,
+    config: () => ({
+      cognitionDigestEnabled: true,
+      cognitionDigestMaxMessages: 100,
+      cognitionDigestNightlyHour: 3,
+      cognitionDigestMinMessages: 5
+    }),
+    now: () => now3,
+    enableNightlyTimer: false,
+    overlapMessages: 3,
+    digestModel: {
+      model: () => 'digest-model',
+      adapter: {
+        async complete (): Promise<ModelTurn> {
+          calls3 += 1
+          return {
+            text: '',
+            toolCalls: [],
+            finishReason: calls3 === 1 ? 'content_filter' : 'length',
+            usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 }
+          }
+        }
+      }
+    }
+  })
+  try {
+    for (let i = 1; i <= 44; i += 1) {
+      store3.appendMessage({
+        groupId: '96003',
+        userId: '80001',
+        speakerName: '阿杰',
+        text: `瞬时失败测试消息第${i}条`,
+        observedAtMs: now3 - 20 * 60_000 + i * 1_000,
+        maxBufferPerGroup: 100
+      })
+    }
+    assert.equal(await service3.digestGroup('96003', '10000'), false)
+    assert.equal(calls3, 2)
+    assert.equal(store3.countNewBuffered('96003'), 44)
+  } finally {
+    service3.close()
+    rmSync(dir3, { recursive: true, force: true })
+  }
+})
