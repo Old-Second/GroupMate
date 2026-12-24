@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { checkpointRuntimeSqlite, configureRuntimeSqlite } from '../sqlite-runtime-pragma.js';
 export const STICKER_SQLITE_APPLICATION_ID = 0x474d5354;
 const SCHEMA_VERSION = 1;
 const SCHEMA_STATEMENTS = [
@@ -195,7 +196,7 @@ export class StickerStore {
         this.#db = new DatabaseSync(dbPath);
         try {
             chmodSync(dbPath, 0o600);
-            this.#db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 50; PRAGMA cache_size = -64');
+            configureRuntimeSqlite(this.#db);
             const appId = pragmaInt(this.#db, 'application_id');
             const userVer = pragmaInt(this.#db, 'user_version');
             const objRow = this.#db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").get();
@@ -266,6 +267,7 @@ export class StickerStore {
         return path.join(this.#blobDir, `${record.sha256}.${record.ext}`);
     }
     close() {
+        checkpointRuntimeSqlite(this.#db);
         this.#db.close();
     }
     isGroupEnabled(groupId) {
@@ -701,6 +703,8 @@ export class StickerStore {
         for (const item of expired) {
             removeBlobIfExists(this.#blobDir, item.sha256, item.ext);
         }
+        if (evictedCount > 0)
+            checkpointRuntimeSqlite(this.#db);
         return Object.freeze({ evictedCount, freedBytes });
     }
     blockInGroup(groupId, stickerId, nowMs) {

@@ -6,7 +6,7 @@ import { AgentError, serializeAgentError } from '../agent/contracts/error.js';
 import { agentMessageText, resourceReferenceLabel } from '../agent/contracts/content-projection.js';
 import { parseRunAdvanceResult } from '../agent/contracts/result.js';
 import { imageInputExpired, referenceInstantMs } from '../agent/context/context-engine.js';
-import { publicModelImageUrl } from '../agent/model/model-adapter.js';
+import { MAX_MODEL_IMAGE_URLS, publicModelImageUrl } from '../agent/model/model-adapter.js';
 import { recoveredLegacyRoute } from '../agent/contracts/interaction.js';
 import { RunAdmissionRejectionError } from '../agent/run/run-admission.js';
 import { RunReferenceConflictError } from '../agent/run/run-store.js';
@@ -392,7 +392,7 @@ function coalesceModelMessages(messages) {
                 ? Object.freeze([...new Set([
                         ...(previous.role === 'user' ? previous.imageUrls ?? [] : []),
                         ...(message.role === 'user' ? message.imageUrls ?? [] : [])
-                    ])])
+                    ])].slice(0, MAX_MODEL_IMAGE_URLS))
                 : undefined;
             result[result.length - 1] = Object.freeze({
                 role,

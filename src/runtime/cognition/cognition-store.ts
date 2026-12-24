@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { checkpointRuntimeSqlite, configureRuntimeSqlite } from '../sqlite-runtime-pragma.js'
 
 export interface BufferedGroupMessage {
   readonly id: number
@@ -164,10 +165,7 @@ export class CognitionStore {
   constructor (dbPath: string) {
     mkdirSync(path.dirname(dbPath), { recursive: true })
     this.#db = new DatabaseSync(dbPath)
-    this.#db.exec('PRAGMA journal_mode = WAL')
-    this.#db.exec('PRAGMA synchronous = NORMAL')
-    this.#db.exec('PRAGMA busy_timeout = 3000')
-    this.#db.exec('PRAGMA cache_size = -64')
+    configureRuntimeSqlite(this.#db)
     for (const stmt of SCHEMA_STATEMENTS) {
       this.#db.exec(stmt)
     }
@@ -216,6 +214,7 @@ export class CognitionStore {
   close (): void {
     if (this.#closed) return
     this.#closed = true
+    checkpointRuntimeSqlite(this.#db)
     try { this.#db.close() } catch { /* ignore database close failure during shutdown */ }
   }
 

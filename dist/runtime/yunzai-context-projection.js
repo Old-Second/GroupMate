@@ -158,7 +158,8 @@ export function runtimeIdentityItem(request, event, messageEvidence) {
     });
 }
 export function projectGroupContext(history, limit, requestId, createdAt, references) {
-    const fetched = history.slice(-MAX_GROUP_CONTEXT_ITEMS);
+    const retainedCap = Math.min(80, Math.max(MAX_GROUP_CONTEXT_ITEMS, Math.max(1, Math.trunc(limit) || 1) + 16));
+    const fetched = history.slice(-retainedCap);
     const window = stableGroupContextWindow(fetched, limit);
     return Object.freeze(window.flatMap((raw, position) => {
         const item = groupContextItem(requestId, raw, position, createdAt, references);

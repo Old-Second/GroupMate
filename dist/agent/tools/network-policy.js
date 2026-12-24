@@ -88,11 +88,9 @@ function publicIpv6(address) {
     const [first, second] = words;
     if ((first & 0xe000) !== 0x2000)
         return false;
-    if (first === 0x2001 && (second === 0x0000 || second === 0x0002 || second === 0x0db8 || (second >= 0x0010 && second <= 0x001f)))
+    if (first === 0x2001 && (second === 0x0000 || second === 0x0002 || second === 0x0db8 || (second >= 0x0010 && second <= 0x002f)))
         return false;
     if (first === 0x2002)
-        return false;
-    if (first === 0x0064 && second === 0xff9b && words.slice(2, 6).every(word => word === 0))
         return false;
     return true;
 }

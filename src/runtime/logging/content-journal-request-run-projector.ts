@@ -252,7 +252,7 @@ function parseModelRequest (value: unknown): ModelRequest {
     input,
     [
       'model', 'messages', 'tools', 'toolMode', 'streaming', 'maxOutputTokens',
-      'reasoning', 'temperature', 'topP'
+      'reasoning', 'imageDetail', 'temperature', 'topP'
     ],
     ['model', 'messages', 'tools', 'toolMode', 'streaming', 'maxOutputTokens', 'reasoning'],
     'model request'
@@ -274,6 +274,10 @@ function parseModelRequest (value: unknown): ModelRequest {
   if (typeof input.streaming !== 'boolean') throw new TypeError('model streaming is invalid')
   safeInteger(input.maxOutputTokens, 'model output tokens', 1)
   parseReasoning(input.reasoning, 'model reasoning')
+  if (input.imageDetail !== undefined &&
+    input.imageDetail !== 'low' && input.imageDetail !== 'high' && input.imageDetail !== 'auto') {
+    throw new TypeError('model image detail is invalid')
+  }
   if (input.temperature !== undefined) finiteNumber(input.temperature, 'model temperature')
   if (input.topP !== undefined) finiteNumber(input.topP, 'model top P')
   return Object.freeze({

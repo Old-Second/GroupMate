@@ -320,6 +320,7 @@ export class PolicyFetch {
           try {
             item = await withNetworkAbort(iterator.next(), controller.signal)
           } catch (error) {
+            transportResponse.cancel?.()
             if (cancelled(request.signal)) throw new NetworkPolicyError('network_cancelled')
             if (timedOut) throw new NetworkPolicyError('network_timeout')
             if (error instanceof NetworkPolicyError) throw error

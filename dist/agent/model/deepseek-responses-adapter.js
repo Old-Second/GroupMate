@@ -172,7 +172,7 @@ function encodeMessageItems(message, request, toolsEnabled) {
                     ...combinedImages.map(url => Object.freeze({
                         type: 'input_image',
                         image_url: url,
-                        detail: 'low'
+                        detail: request.imageDetail ?? 'low'
                     }))
                 ])
             })];

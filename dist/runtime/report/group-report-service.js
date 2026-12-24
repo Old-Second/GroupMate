@@ -92,6 +92,17 @@ function normalizeOneBotHistory(history, fallbackNowMs) {
     }
     return Object.freeze(out);
 }
+const MAX_REPORT_MAP_ENTRIES = 512;
+function setBoundedTimestamp(map, key, value) {
+    if (map.has(key))
+        map.delete(key);
+    else if (map.size >= MAX_REPORT_MAP_ENTRIES) {
+        const oldest = map.keys().next().value;
+        if (oldest !== undefined)
+            map.delete(oldest);
+    }
+    map.set(key, value);
+}
 export class GroupReportService {
     #redis;
     #config;
@@ -240,7 +251,7 @@ export class GroupReportService {
         this.#inFlight.add(g);
         try {
             if (input.markManualCooldown === true) {
-                this.#lastManualMs.set(g, this.#now());
+                setBoundedTimestamp(this.#lastManualMs, g, this.#now());
             }
             const nowMs = this.#now();
             const buffered = this.#cognitionStore?.takeBufferedMessages(g, MAX_BUFFERED_READ) ?? [];
@@ -295,7 +306,7 @@ export class GroupReportService {
                         return { kind: 'cooldown', waitSeconds: Math.max(1, Math.ceil((replayCooldown - elapsed) / 1_000)) };
                     }
                 }
-                this.#lastCacheReplayMs.set(g, this.#now());
+                setBoundedTimestamp(this.#lastCacheReplayMs, g, this.#now());
                 return { kind: 'ok', report: cached, fromCache: true };
             }
         }

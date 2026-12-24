@@ -79,11 +79,6 @@
       "count": 2
     }
   },
-  "src/runtime/logging/groupmate-disk-log.ts": {
-    "no-empty": {
-      "count": 1
-    }
-  },
   "src/runtime/logging/journaled-yunzai-outbound.ts": {
     "no-empty": {
       "count": 1

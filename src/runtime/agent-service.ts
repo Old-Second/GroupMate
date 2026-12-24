@@ -37,7 +37,7 @@ import type {
   ModelMessage,
   ModelProviderError
 } from '../agent/model/model-adapter.js'
-import { publicModelImageUrl } from '../agent/model/model-adapter.js'
+import { MAX_MODEL_IMAGE_URLS, publicModelImageUrl } from '../agent/model/model-adapter.js'
 import type { ModelCapabilityOverride } from '../agent/model/model-capability.js'
 import type {
   PresentationRouteV1,
@@ -666,7 +666,7 @@ function coalesceModelMessages (
         ? Object.freeze([...new Set([
             ...(previous.role === 'user' ? previous.imageUrls ?? [] : []),
             ...(message.role === 'user' ? message.imageUrls ?? [] : [])
-          ])])
+          ])].slice(0, MAX_MODEL_IMAGE_URLS))
         : undefined
       result[result.length - 1] = Object.freeze({
         role,

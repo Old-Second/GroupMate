@@ -153,6 +153,7 @@ export class GroupMateDiskLog {
     #limits;
     #queue = [];
     #writerDates = new Set();
+    #cachedFiles = null;
     #sequence = 0;
     #sequenceBase = null;
     #pendingBytes = 0;
@@ -238,6 +239,7 @@ export class GroupMateDiskLog {
                 await this.#write(entry);
             }
             catch {
+                this.#cachedFiles = null;
                 this.#reportFailure('write_failed');
             }
             finally {
@@ -263,6 +265,7 @@ export class GroupMateDiskLog {
             }
             const materialized = this.#materialize(entry);
             if (this.#lastExpiryCleanupDate !== materialized.date) {
+                this.#cachedFiles = null;
                 await this.#removeExpiredFiles(materialized.recordedAt, operationRoot);
                 this.#lastExpiryCleanupDate = materialized.date;
             }
@@ -279,6 +282,7 @@ export class GroupMateDiskLog {
                 await file.chmod(0o600);
                 await file.writeFile(materialized.line);
                 this.#writerDates.add(materialized.date);
+                this.#recordCachedFileWrite(target, materialized, operationRoot);
             }
             finally {
                 await file.close();
@@ -314,13 +318,36 @@ export class GroupMateDiskLog {
     }
     async #removeExpiredFiles(now, operationRoot) {
         const cutoff = now.getTime() - this.#limits.retentionMs;
-        for (const file of await this.#matchingFiles(operationRoot)) {
+        const files = await this.#matchingFiles(operationRoot);
+        const kept = [];
+        for (const file of files) {
             if (file.dateStart < cutoff)
                 await unlink(file.path);
+            else
+                kept.push(file);
         }
+        this.#cachedFiles = kept;
+    }
+    #recordCachedFileWrite(target, entry, operationRoot) {
+        if (this.#cachedFiles === null)
+            return;
+        const existing = this.#cachedFiles.find(file => file.name === target);
+        if (existing !== undefined) {
+            const idx = this.#cachedFiles.indexOf(existing);
+            this.#cachedFiles[idx] = { ...existing, bytes: existing.bytes + entry.bytes };
+            return;
+        }
+        const metadata = fileMetadata(target);
+        if (metadata === null) {
+            this.#cachedFiles = null;
+            return;
+        }
+        this.#cachedFiles.push({ ...metadata, path: path.join(operationRoot, target), bytes: entry.bytes });
+        this.#cachedFiles.sort((left, right) => left.name.localeCompare(right.name));
     }
     async #targetFor(entry, operationRoot) {
-        const files = await this.#matchingFiles(operationRoot);
+        const files = this.#cachedFiles ?? [...await this.#matchingFiles(operationRoot)];
+        this.#cachedFiles = files;
         const sameDate = files.filter(file => file.date === entry.date);
         const latest = sameDate.at(-1);
         let target;
@@ -342,13 +369,18 @@ export class GroupMateDiskLog {
             return null;
         }
         let totalBytes = files.reduce((total, file) => total + file.bytes, 0);
+        const removed = new Set();
         for (const file of files) {
             if (totalBytes + entry.bytes <= this.#limits.maxDirectoryBytes)
                 break;
             if (file.name === target)
                 continue;
             await unlink(file.path);
+            removed.add(file.name);
             totalBytes -= file.bytes;
+        }
+        if (removed.size > 0) {
+            this.#cachedFiles = files.filter(file => !removed.has(file.name));
         }
         return totalBytes + entry.bytes <= this.#limits.maxDirectoryBytes ? target : null;
     }
@@ -388,6 +420,8 @@ export class GroupMateDiskLog {
         try {
             this.#onFailure?.(Object.freeze({ event: 'groupmate.disk_log.failure', code }));
         }
-        catch { }
+        catch {
+            // Failure reporting must not interrupt logging.
+        }
     }
 }

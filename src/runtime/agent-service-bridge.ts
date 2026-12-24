@@ -216,6 +216,7 @@ export interface YunzaiAgentHandleOptions extends YunzaiRequestProjectionOptions
   readonly reserveProactive?: () => Promise<boolean>
   readonly participation?: import('../agent/participation/ParticipationRun.js').ParticipationRun
   readonly enableGroupContext?: boolean
+  readonly extraRuntimeFacts?: readonly string[]
   readonly progress?: ProgressDelivery
   readonly presentationLifecycle?: RunPresentationLifecycle
 }
@@ -769,7 +770,8 @@ async function loadGroupContext (
     MAX_GROUP_CONTEXT_ITEMS
   )
   try {
-    const history = await readGroupHistory(event, MAX_GROUP_CONTEXT_ITEMS)
+    const fetchLimit = Math.min(80, Math.max(MAX_GROUP_CONTEXT_ITEMS, limit + 16))
+    const history = await readGroupHistory(event, fetchLimit)
     return projectGroupContext(history, limit, requestId, createdAt, references)
   } catch {
     options.logger?.warn?.('获取群聊上下文失败，本次运行不携带群聊历史。')
@@ -1051,11 +1053,36 @@ export class YunzaiAgentServiceBridge {
         ? await this.#preferenceFacts(request)
         : Object.freeze([])
       memoryTurn?.expect(preferenceFacts)
+      const extraFacts: ContextItem[] = (options.extraRuntimeFacts ?? [])
+        .map(text => text.trim())
+        .filter(Boolean)
+        .slice(0, 8)
+        .map((text, index) => {
+          const id = `runtime-extra:${requestId}:${index}`
+          return Object.freeze({
+            id,
+            source: 'runtime_fact' as const,
+            message: Object.freeze({
+              id,
+              role: 'user' as const,
+              parts: Object.freeze([{ type: 'text' as const, text }]),
+              createdAt: request.createdAt,
+              provenance: Object.freeze({
+                source: 'qq_runtime_metadata',
+                trust: 'untrusted' as const,
+                sensitivity: 'private' as const,
+                sourceId: id,
+                createdAt: request.createdAt
+              })
+            })
+          })
+        })
       this.#prepared.set(requestId, Object.freeze({
         memoryTurn,
         run: toolRun,
         runtimeFacts: Object.freeze([
           ...preferenceFacts,
+          ...extraFacts,
           runtimeIdentityItem(request, event, messageEvidence)
         ]),
         groupContext,

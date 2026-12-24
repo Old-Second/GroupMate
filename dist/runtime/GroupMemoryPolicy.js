@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { chmodSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { checkpointRuntimeSqlite, configureRuntimeSqlite } from './sqlite-runtime-pragma.js';
 export const GROUP_MEMORY_POLICY_SQLITE_APPLICATION_ID_V1 = 0x474d4750;
 const SCHEMA_VERSION = 1;
 const MAXIMUM_POLICIES = 8_192;
@@ -39,7 +40,7 @@ export function openGroupMemoryPolicyStoreV1(location) {
     const database = new DatabaseSync(location);
     try {
         chmodSync(location, 0o600);
-        database.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 50; PRAGMA cache_size = -64');
+        configureRuntimeSqlite(database);
         const applicationId = pragma(database, 'application_id');
         const version = pragma(database, 'user_version');
         const objects = Number(database.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").get()?.n);
@@ -132,6 +133,9 @@ export function openGroupMemoryPolicyStoreV1(location) {
                 throw error;
             }
         },
-        close: () => { database.close(); }
+        close: () => {
+            checkpointRuntimeSqlite(database);
+            database.close();
+        }
     });
 }

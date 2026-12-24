@@ -196,7 +196,7 @@ function wireToolCall (call: Readonly<{
 function wireMessage (
   message: ModelMessage,
   profile: OpenAICompatibleProfile,
-  request: Pick<ModelRequest, 'reasoning'>,
+  request: Pick<ModelRequest, 'reasoning' | 'imageDetail'>,
   toolsEnabled: boolean
 ): JsonObject {
   if (message.role === 'system' || message.role === 'developer') {
@@ -234,7 +234,11 @@ function wireMessage (
         Object.freeze({ type: 'text', text: content }),
         ...combinedImages.map(url => Object.freeze({
           type: 'image_url',
-          image_url: Object.freeze({ url, ...profile.encodeImageOptions?.() })
+          image_url: Object.freeze({
+            url,
+            ...profile.encodeImageOptions?.(),
+            ...(request.imageDetail === undefined ? {} : { detail: request.imageDetail })
+          })
         }))
       ])
     })

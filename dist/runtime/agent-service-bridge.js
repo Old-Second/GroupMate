@@ -401,7 +401,8 @@ async function loadGroupContext(options, event, requestId, createdAt, enabled, r
     }
     const limit = configInteger(options.config, 'groupContextLength', 50, 1, MAX_GROUP_CONTEXT_ITEMS);
     try {
-        const history = await readGroupHistory(event, MAX_GROUP_CONTEXT_ITEMS);
+        const fetchLimit = Math.min(80, Math.max(MAX_GROUP_CONTEXT_ITEMS, limit + 16));
+        const history = await readGroupHistory(event, fetchLimit);
         return projectGroupContext(history, limit, requestId, createdAt, references);
     }
     catch {
@@ -619,11 +620,36 @@ export class YunzaiAgentServiceBridge {
                 ? await this.#preferenceFacts(request)
                 : Object.freeze([]);
             memoryTurn?.expect(preferenceFacts);
+            const extraFacts = (options.extraRuntimeFacts ?? [])
+                .map(text => text.trim())
+                .filter(Boolean)
+                .slice(0, 8)
+                .map((text, index) => {
+                const id = `runtime-extra:${requestId}:${index}`;
+                return Object.freeze({
+                    id,
+                    source: 'runtime_fact',
+                    message: Object.freeze({
+                        id,
+                        role: 'user',
+                        parts: Object.freeze([{ type: 'text', text }]),
+                        createdAt: request.createdAt,
+                        provenance: Object.freeze({
+                            source: 'qq_runtime_metadata',
+                            trust: 'untrusted',
+                            sensitivity: 'private',
+                            sourceId: id,
+                            createdAt: request.createdAt
+                        })
+                    })
+                });
+            });
             this.#prepared.set(requestId, Object.freeze({
                 memoryTurn,
                 run: toolRun,
                 runtimeFacts: Object.freeze([
                     ...preferenceFacts,
+                    ...extraFacts,
                     runtimeIdentityItem(request, event, messageEvidence)
                 ]),
                 groupContext,

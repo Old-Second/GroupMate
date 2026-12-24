@@ -103,6 +103,7 @@ export function createImageCaptionTool(options) {
                     streaming: false,
                     maxOutputTokens: outputLimit,
                     reasoning: visionReasoning,
+                    imageDetail: 'auto',
                     temperature: MODEL_TASK_POLICIES.image_caption.temperature
                 });
                 try {

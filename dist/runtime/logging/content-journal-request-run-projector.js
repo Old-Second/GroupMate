@@ -191,7 +191,7 @@ function parseModelRequest(value) {
     const input = boundedRecord(value, RUN_RESOURCE_LIMITS.requestBytes, 'model request');
     exactKeys(input, [
         'model', 'messages', 'tools', 'toolMode', 'streaming', 'maxOutputTokens',
-        'reasoning', 'temperature', 'topP'
+        'reasoning', 'imageDetail', 'temperature', 'topP'
     ], ['model', 'messages', 'tools', 'toolMode', 'streaming', 'maxOutputTokens', 'reasoning'], 'model request');
     text(input.model, 'model request name');
     // Long-context sessions can replay thousands of messages; the byte bound
@@ -211,6 +211,10 @@ function parseModelRequest(value) {
         throw new TypeError('model streaming is invalid');
     safeInteger(input.maxOutputTokens, 'model output tokens', 1);
     parseReasoning(input.reasoning, 'model reasoning');
+    if (input.imageDetail !== undefined &&
+        input.imageDetail !== 'low' && input.imageDetail !== 'high' && input.imageDetail !== 'auto') {
+        throw new TypeError('model image detail is invalid');
+    }
     if (input.temperature !== undefined)
         finiteNumber(input.temperature, 'model temperature');
     if (input.topP !== undefined)

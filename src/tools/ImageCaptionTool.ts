@@ -131,6 +131,7 @@ export function createImageCaptionTool (options: ImageCaptionToolOptions): ToolD
             streaming: false,
             maxOutputTokens: outputLimit,
             reasoning: visionReasoning,
+            imageDetail: 'auto',
             temperature: MODEL_TASK_POLICIES.image_caption.temperature
           })
         try {

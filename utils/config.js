@@ -7,7 +7,7 @@ import {
 } from '../dist/runtime/config-persistence.js'
 import { migrateLegacyCrossChannelPolicies } from '../dist/runtime/tools/cross-channel-policy.js'
 // Reverse proxy of https://api.openai.com
-export const defaultOpenAIReverseProxy = 'https://mondstadt.d201.eu.org/v1'
+export const defaultOpenAIReverseProxy = 'https://api.deepseek.com/v1'
 const defaultConfig = {
   blockWords: ['屏蔽词1', '屏蔽词b'],
   promptBlockWords: ['屏蔽词1', '屏蔽词b'],
@@ -55,7 +55,7 @@ const defaultConfig = {
   chatExampleBot3: '',
   enableSuggestedResponses: false,
   promptPrefixOverride: '你是这个QQ群里的普通群友，不是客服或助手。用自然、口语化的中文和大家聊天，像真人一样接话，不要刻意讨好或过度热情。',
-  assistantLabel: 'ChatGPT',
+  assistantLabel: 'GroupMate',
   headless: false,
   chromePath: '',
   proxy: '',

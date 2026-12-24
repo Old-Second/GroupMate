@@ -121,6 +121,7 @@ export interface ModelRequest {
   readonly streaming: boolean
   readonly maxOutputTokens: number
   readonly reasoning: ModelReasoningOptions
+  readonly imageDetail?: 'low' | 'high' | 'auto'
   readonly metadata?: ProviderRequestMetadata
   readonly temperature?: number
   readonly topP?: number

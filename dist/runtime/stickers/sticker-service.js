@@ -13,6 +13,8 @@ function normalizeId(value) {
 function formatMiB(bytes) {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
+const MAX_INGEST_QUEUE_PENDING = 64;
+const MAX_URL_SHA_CACHE_ENTRIES = 512;
 export class StickerService {
     #store;
     #config;
@@ -22,9 +24,11 @@ export class StickerService {
     #now;
     #onDiagnostic;
     #enableFlushTimer;
+    #urlShaCache = new Map();
     #flushTimer = null;
     #taggingInFlight = null;
     #ingestQueue = Promise.resolve();
+    #pendingIngestCount = 0;
     #lastPendingPruneMs = 0;
     #closed = false;
     constructor(options) {
@@ -122,13 +126,34 @@ export class StickerService {
         const candidates = extractAnimatedStickerCandidates(ev.message);
         if (candidates.length === 0)
             return;
+        if (this.#pendingIngestCount >= MAX_INGEST_QUEUE_PENDING) {
+            this.#onDiagnostic?.(Object.freeze({
+                action: 'ingest_dropped_queue_full',
+                pending: this.#pendingIngestCount
+            }));
+            return;
+        }
+        this.#pendingIngestCount += 1;
         this.#ingestQueue = this.#ingestQueue
             .then(async () => {
             if (this.#closed)
                 return;
             await this.ingestCandidates(groupId, candidates.map(c => c.url));
         })
-            .catch(() => undefined);
+            .catch(() => undefined)
+            .finally(() => {
+            this.#pendingIngestCount = Math.max(0, this.#pendingIngestCount - 1);
+        });
+    }
+    #rememberUrlSha(url, sha256) {
+        if (this.#urlShaCache.has(url))
+            this.#urlShaCache.delete(url);
+        else if (this.#urlShaCache.size >= MAX_URL_SHA_CACHE_ENTRIES) {
+            const oldest = this.#urlShaCache.keys().next().value;
+            if (oldest !== undefined)
+                this.#urlShaCache.delete(oldest);
+        }
+        this.#urlShaCache.set(url, sha256);
     }
     async ingestCandidates(groupId, urls) {
         if (this.#closed || urls.length === 0)
@@ -141,12 +166,42 @@ export class StickerService {
         for (const url of urls) {
             if (this.#closed)
                 break;
+            const cachedSha = this.#urlShaCache.get(url);
+            if (cachedSha !== undefined) {
+                const existing = this.#store.getBySha256(cachedSha);
+                if (existing !== null) {
+                    const sighting = this.#store.recordSighting({
+                        sha256: existing.sha256,
+                        ext: existing.ext,
+                        mimeType: existing.mimeType,
+                        byteSize: existing.byteSize,
+                        groupId,
+                        sourceUrl: url,
+                        minSightings: cfg.tagMinSightings,
+                        nowMs: this.#now()
+                    });
+                    this.#rememberUrlSha(url, existing.sha256);
+                    recorded += 1;
+                    this.#onDiagnostic?.(Object.freeze({
+                        action: 'ingest_recorded',
+                        stickerId: sighting.id,
+                        created: sighting.created,
+                        status: sighting.status,
+                        sightingCount: sighting.sightingCount,
+                        cacheHit: true
+                    }));
+                    continue;
+                }
+                this.#urlShaCache.delete(url);
+            }
             const outcome = await downloadStickerBlob({
                 url,
                 blobDir: this.#store.blobDir,
                 maxBytes,
                 ...(this.#fetchFn === undefined ? {} : { fetchFn: this.#fetchFn })
             });
+            if (this.#closed)
+                break;
             if (!outcome.ok) {
                 this.#onDiagnostic?.(Object.freeze({
                     action: 'ingest_skipped', reason: outcome.reason
@@ -154,6 +209,7 @@ export class StickerService {
                 continue;
             }
             const { blob } = outcome;
+            this.#rememberUrlSha(url, blob.sha256);
             const sighting = this.#store.recordSighting({
                 sha256: blob.sha256,
                 ext: blob.ext,
@@ -173,7 +229,7 @@ export class StickerService {
                 sightingCount: sighting.sightingCount
             }));
         }
-        if (recorded > 0) {
+        if (recorded > 0 && !this.#closed) {
             this.#maybePruneExpiredPending(false);
             this.#store.enforceCapacity(cfg.maxCount, cfg.maxDiskMiB * 1024 * 1024);
             if (this.#tagModel !== undefined) {
@@ -220,6 +276,10 @@ export class StickerService {
             const basePort = this.#tagModel;
             const tagPort = Object.freeze({
                 ...basePort,
+                maxVisionImageDimension: basePort.maxVisionImageDimension ?? (() => {
+                    const raw = Number(this.#config().maxVisionImageDimension);
+                    return Number.isFinite(raw) ? Math.min(4_096, Math.max(512, Math.floor(raw))) : 2_048;
+                }),
                 resolveBlobPath: basePort.resolveBlobPath ?? ((record) => this.#store.blobPathFor(record)),
                 onError: (error, batchCount) => {
                     basePort.onError?.(error, batchCount);
@@ -234,6 +294,8 @@ export class StickerService {
                 }
             });
             const results = await tagStickerBatch(batch, tagPort);
+            if (this.#closed)
+                return 0;
             let succeeded = 0;
             for (const item of results) {
                 if (item.ok && item.update !== undefined) {

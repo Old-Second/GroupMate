@@ -15,6 +15,7 @@ export interface StickerTagModelPort {
   readonly adapter: Pick<ModelAdapter, 'complete'>
   readonly model: () => string
   readonly reasoning?: () => ModelReasoningOptions
+  readonly maxVisionImageDimension?: () => number
   readonly timeoutMs?: number
   readonly resolveBlobPath?: (record: StickerRecord) => string
   readonly onUsage?: (usage: ModelUsage | undefined, batchCount: number) => void
@@ -122,7 +123,10 @@ function prepareStickerMedia (
         const detected = detectImageMagic(bytes)
         const mime = detected?.mimeType ?? record.mimeType
         const dims = inspectImageDimensions(bytes)
-        const maxDim = 2_048
+        const rawMaxDim = port.maxVisionImageDimension?.()
+        const maxDim = typeof rawMaxDim === 'number' && Number.isFinite(rawMaxDim)
+          ? Math.min(4_096, Math.max(512, Math.floor(rawMaxDim)))
+          : 2_048
         if (dims !== null && dims.format !== 'gif' && (dims.width > maxDim || dims.height > maxDim)) {
           // Skip excessively large static images in inline tagging to protect vision budgets.
         } else if (INLINE_MIME_TYPES.has(mime)) {
@@ -197,6 +201,7 @@ async function runSingleVisionCall (
     streaming: false,
     maxOutputTokens: outputLimit,
     reasoning,
+    imageDetail: 'auto',
     temperature: MODEL_TASK_POLICIES.sticker_tag.temperature
   })
 

@@ -129,7 +129,6 @@ const requiredGuobaFields = [
   'apiKey',
   'openAiBaseUrl',
   'openAiCompatibilityProfile',
-  'openAiForceUseReverse',
   'model',
   'apiStream',
   'apiMaxToken',
@@ -153,7 +152,6 @@ const requiredGuobaFields = [
   'disabledTools',
   'toolApprovalTtlSeconds',
   'enableGroupContext',
-  'groupContextTip',
   'groupContextLength',
   'groupMerge',
   'hostImageLinkRefresh',
@@ -228,8 +226,6 @@ const requiredGuobaFields = [
   'chromeTimeoutMS',
   'chatViewWidth',
   'toneStyle',
-  'serverPort',
-  'serverHost',
   'viewHost',
   'cloudRender',
   'cloudDPR',
@@ -285,10 +281,7 @@ const requiredGuobaFields = [
   'groupReportWhitelistGroups',
   'atMeTrackerEnabled',
   'bymFuckList',
-  'bymFuckBlacklist',
-  'sunoSessToken',
-  'sunoClientToken',
-  'enableChatSuno'
+  'bymFuckBlacklist'
 ] as const
 
 const expectedGuobaGroups = [
@@ -307,8 +300,8 @@ const expectedGuobaGroups = [
       'promptPrefixOverride', 'temperature',
       'apiStream', 'apiMaxToken', 'apiContextWindowTokens',
       'apiReasoningEffort', 'lightweightReasoningEffort', 'digestReasoningEffort', 'visionReasoningEffort',
-      'forwardReasoning', 'forwardToolDetails', 'openAiForceUseReverse', 'enableGroupContext',
-      'groupContextLength', 'groupContextTip', 'groupMerge',
+      'forwardReasoning', 'forwardToolDetails', 'enableGroupContext',
+      'groupContextLength', 'groupMerge',
       'hostImageLinkRefresh', 'lazyHistoryImages', 'maxVisionImageDimension',
       'messageDebounceMs', 'naturalBubbleSplit', 'hostImageLinkProbeBudgetMs',
       'conversationPreserveTime'
@@ -408,7 +401,7 @@ const expectedGuobaGroups = [
   {
     label: '渲染服务与外观',
     fields: [
-      'viewHost', 'cloudRender', 'serverHost', 'serverPort', 'showQRCode'
+      'viewHost', 'cloudRender', 'showQRCode'
     ]
   },
   {
@@ -423,8 +416,8 @@ const expectedGuobaGroups = [
     ]
   },
   {
-    label: '表情与音乐',
-    fields: ['emojiBaseURL', 'sunoSessToken', 'sunoClientToken', 'enableChatSuno']
+    label: '扩展功能',
+    fields: ['emojiBaseURL']
   }
 ] as const
 
@@ -505,13 +498,13 @@ test('Guoba exposes every supported user-facing configuration with an explanatio
   }
 })
 
-test('Guoba explains the retired legacy approval behavior', () => {
+test('Guoba explains the current approval workflow behavior', () => {
   const fields = new Map(buildGuobaSchemas({
     vitsRoleOptions: [], voicevoxRoleOptions: [], azureRoleOptions: []
   }).flatMap(schema => schema.field ? [[schema.field, schema] as const] : []))
 
-  assert.match(fields.get('toolPolicyProfile')?.bottomHelpMessage ?? '', /需要审批的操作会拒绝执行/)
-  assert.match(fields.get('toolApprovalTtlSeconds')?.bottomHelpMessage ?? '', /新审批流程预留/)
+  assert.match(fields.get('toolPolicyProfile')?.bottomHelpMessage ?? '', /群内\/私聊审批流程/)
+  assert.match(fields.get('toolApprovalTtlSeconds')?.bottomHelpMessage ?? '', /超时未确认将自动取消/)
 })
 
 test('Guoba explains the current bounded Redis trace retention', () => {
@@ -799,7 +792,9 @@ test('Guoba masks every password field and routes saves through the reviewed pat
   )).sort()
   assert.deepEqual(
     passwordFields,
-    GUOBA_MASKED_SECRET_FIELDS.filter(field => field !== 'azSerpKey').sort()
+    GUOBA_MASKED_SECRET_FIELDS.filter(
+      field => field !== 'azSerpKey' && field !== 'sunoSessToken' && field !== 'sunoClientToken'
+    ).sort()
   )
   assert.equal(GUOBA_MASKED_SECRET_FIELDS.includes('azSerpKey'), true)
 

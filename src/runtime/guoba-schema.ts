@@ -62,8 +62,8 @@ export function buildGuobaSchemas ({
 }: BuildGuobaSchemasOptions): GuobaSchema[] {
   return [
     divider('网络与调试'),
-    field('proxy', '代理服务器', '供网络请求和 Chromium 使用的 HTTP 或 SOCKS5 代理地址；普通网络请求立即生效，Chromium 启动参数需重启后生效。'),
-    field('defaultTimeoutMs', '默认请求超时毫秒', 'OpenAI-compatible 等普通网络请求的默认超时时间。', 'InputNumber', { min: 1 }),
+    field('proxy', '代理服务器', '供常规网络请求和 Chromium 使用的 HTTP 或 SOCKS5 代理地址；修改后建议重启以确保 Chromium 启动参数同步生效。'),
+    field('defaultTimeoutMs', '默认请求超时毫秒', '辅助与兼容 HTTP 请求的默认超时毫秒数（Agent 主运行另有独立截止预算）。', 'InputNumber', { min: 1 }),
     field('observabilityLevel', '可观测性级别', '关闭时不采集运行事实并同步清理已保留轨迹；基础模式仅保留脱敏的失败、异常和按「成功轨迹采样率」抽取的成功样本（默认 5%）；诊断模式保留更多脱敏轨迹。Redis 轨迹最长保留 7 天，最多 2048 条且总量硬上限 16 MiB。', 'Select', {
       options: [
         { label: '完全关闭', value: 'off' },
@@ -130,10 +130,8 @@ export function buildGuobaSchemas ({
     field('visionReasoningEffort', '视觉识图思考强度', '表情包视觉打标与内置 imageCaption 识图统一使用的思考强度，默认 low。', 'Select', { options: reasoningTierOptions }),
     field('forwardReasoning', '转发思考过程', '将兼容服务返回的 reasoning_content 以转发消息展示；可能增加消息数量并暴露模型推理文本。', 'Switch'),
     field('forwardToolDetails', '转发工具执行详情', '以转发消息展示脱敏后的工具名、参数和结果摘要；仍可能暴露用户输入、任务目标和执行结果，群聊中请按需开启。', 'Switch'),
-    field('openAiForceUseReverse', '强制保留自定义 API 地址', '开启后即使设置了代理或环境可直连，也始终使用上方自定义 API Base URL。', 'Switch'),
     field('enableGroupContext', '读取群聊上下文', '将近期群聊记录加入模型上下文；会增加 Token 消耗并向模型服务发送相关消息内容。', 'Switch'),
     field('groupContextLength', '群聊上下文条数', '最多读取的近期群消息数量；越大越消耗 Token。', 'InputNumber', { min: 0 }),
-    field('groupContextTip', '群聊上下文提示词', '读取群聊记录时附加给模型的说明，用于强调身份区分和上下文使用方式。', 'InputTextArea'),
     field('groupMerge', '群会话合并', '开启后同一群成员共享模型会话；关闭后按群和用户隔离。', 'Switch'),
     field('hostImageLinkRefresh', '历史图片链接续签', '重放会话历史里的图片时，用宿主当前的签名参数换掉捕获时那一份。QQ 图片链接的签名约 57 分钟轮换一次，不续签会让整条请求被模型服务判为格式错误。关闭后历史图片按捕获时的链接原样重放，超过 10 分钟的会只保留文字。修改后需重启。', 'Switch'),
     field('lazyHistoryImages', '历史图片懒加载（省流稳缓存）', '开启后仅当轮直接发送图片给模型，历史轮次图片只保留轻量文字标记，显著降低视觉 Token 消耗、避免旧图链接过期并稳住前缀缓存；需要时模型可按需调用 imageCaption 识图。修改后需重启。', 'Switch'),
@@ -210,7 +208,7 @@ export function buildGuobaSchemas ({
     ),
     field('participationMode', '群参与策略', '默认保持现有策略；影子模式只记录比对；受控参与仅对下方指定群生效，支持点名和同人续问，未启用冷启动随机插话。', 'Select', { options: [{ label: '现有策略', value: 'legacy' }, { label: '影子比对', value: 'shadow' }, { label: '受控参与', value: 'active' }] }),
     field('participationActiveGroups', '受控参与试点群', '仅这些群使用受控参与；空列表不启用任何新群。仍服从随机参与开关、禁用群和现有权限。', 'GTags', { allowAdd: true, closable: true }),
-    field('bymRate', '随机参与触发概率', '每条符合条件的群消息触发随机参与的概率，单位为百分比。', 'InputNumber', { min: 0, max: 100 }),
+    field('bymRate', '随机参与触发概率', '关闭智能门控时为每条群消息直接触发概率（%）；开启智能门控后作为启用开关（需大于 0），实际进入门控的比例由“智能门控预筛采样率”和冷却时间共同控制。', 'InputNumber', { min: 0, max: 100 }),
     field('bymSmartGateEnabled', '随机参与智能门控', '开启后未点名的随机参与候选消息先经轻量判断，再决定回复、贴表情或安静跳过（失败默认跳过，减少尬聊刷屏）。', 'Switch'),
     field('bymCooldownSeconds', '随机参与礼貌冷却（秒）', '同一群主动插话或贴表情后的冷却时间（默认 45，范围 0–600）；被直接点名不受冷却限制。', 'InputNumber', { min: 0, max: 600 }),
     field('bymGateSampleRate', '智能门控预筛采样率（%）', '未点名消息进入轻量判断前的抽样比例（默认 35，0–100）。', 'InputNumber', { min: 0, max: 100 }),
@@ -292,14 +290,14 @@ export function buildGuobaSchemas ({
     field('disabledTools', '隐藏指定工具', '填入工具名，例如 searchVideo；下一次请求生效。用于停用故障服务或不需要的能力，移除后恢复发现。', 'Select', {
       mode: 'multiple', options: CONFIGURABLE_TOOL_NAMES.map(value => ({ label: value, value }))
     }),
-    field('toolPolicyProfile', '工具权限策略', '兼容模式在通过运行时权限校验后执行；安全与严格模式中需要审批的操作会拒绝执行，不会生成旧口令；新的风险分级审批将在新运行引擎接入后启用。', 'Select', {
+    field('toolPolicyProfile', '工具权限策略', '兼容模式在通过运行时权限校验后直接执行；安全与严格模式对需要授权的副作用操作会暂停并走群内/私聊审批流程，按审批结果执行或取消。', 'Select', {
       options: [
         { label: '兼容', value: 'compatible' },
         { label: '安全', value: 'safe' },
         { label: '严格', value: 'strict' }
       ]
     }),
-    field('toolApprovalTtlSeconds', '审批有效秒数', '为新审批流程预留的有效时间，范围 30 到 300 秒；当前旧运行器不生成审批口令。', 'InputNumber', { min: 30, max: 300 }),
+    field('toolApprovalTtlSeconds', '审批有效秒数', '工具审批请求的有效时间，范围 30 到 300 秒；超时未确认将自动取消。', 'InputNumber', { min: 30, max: 300 }),
     field('toolPrivateSendPolicy', '工具发起私聊权限', '控制谁能通过工具向明确指定的 QQ 用户发起私聊；所有人允许仍要求当前请求给出精确目标和明确发送意图，修改对下一次运行生效。', 'Select', {
       options: crossChannelPolicyOptions
     }),
@@ -358,9 +356,7 @@ export function buildGuobaSchemas ({
 
     divider('渲染服务与外观'),
     field('viewHost', '独立渲染服务地址', '可选的完整渲染服务 URL；填写后聊天图片缓存和页面请求会发往该地址。'),
-    field('cloudRender', '公开本机渲染资源', '将本机渲染地址替换为外部可访问地址；需要正确配置端口、防火墙和 serverHost。', 'Switch'),
-    field('serverHost', '本机服务外部主机', '旧管理和云渲染对外访问的 host[:port]，不要填写 http:// 前缀。'),
-    field('serverPort', '渲染服务端口', '本地安全图片渲染服务监听端口；修改后需重启。', 'InputNumber', { min: 1, max: 65535 }),
+    field('cloudRender', '公开本机渲染资源', '将本机渲染地址替换为外部可访问地址；需要正确配置端口、防火墙和独立渲染服务地址。', 'Switch'),
     field('showQRCode', '图片显示访问二维码', '在渲染图片中加入缓存页面二维码；二维码可能让持有者访问对应的渲染内容。', 'Switch'),
 
     divider('语音回复'),
@@ -404,10 +400,7 @@ export function buildGuobaSchemas ({
     field('azureTTSEmotion', 'Azure TTS 情绪', '根据模型输出的情绪标记选择 Azure TTS 说话风格。', 'Switch'),
     field('enhanceAzureTTSEmotion', '增强 Azure TTS 情绪提示', '在系统提示中要求模型输出 Azure TTS 情绪标记；会改变模型回复格式。', 'Switch'),
 
-    divider('表情与音乐'),
-    field('emojiBaseURL', 'Emoji Kitchen 服务地址', '两个 Emoji 合成图片时使用的兼容服务根地址。'),
-    field('sunoSessToken', 'Suno Session Token', '音乐合成功能使用的 Session Token；多个账号按相同顺序用逗号分隔。', 'InputPassword'),
-    field('sunoClientToken', 'Suno Client Token', '与 Session Token 一一对应的 Client Token；只保存到本机真实配置。', 'InputPassword'),
-    field('enableChatSuno', '对话生成 Suno 结构', '要求普通聊天在创作歌曲时输出 Suno 可消费的结构化歌词；只影响提示词。', 'Switch')
+    divider('扩展功能'),
+    field('emojiBaseURL', 'Emoji Kitchen 服务地址', '两个 Emoji 合成图片时使用的兼容服务根地址。')
   ]
 }

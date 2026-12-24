@@ -89,7 +89,10 @@ function prepareStickerMedia(record, port) {
                 const detected = detectImageMagic(bytes);
                 const mime = detected?.mimeType ?? record.mimeType;
                 const dims = inspectImageDimensions(bytes);
-                const maxDim = 2_048;
+                const rawMaxDim = port.maxVisionImageDimension?.();
+                const maxDim = typeof rawMaxDim === 'number' && Number.isFinite(rawMaxDim)
+                    ? Math.min(4_096, Math.max(512, Math.floor(rawMaxDim)))
+                    : 2_048;
                 if (dims !== null && dims.format !== 'gif' && (dims.width > maxDim || dims.height > maxDim)) {
                     // Skip excessively large static images in inline tagging to protect vision budgets.
                 }
@@ -157,6 +160,7 @@ async function runSingleVisionCall(prepared, port) {
         streaming: false,
         maxOutputTokens: outputLimit,
         reasoning,
+        imageDetail: 'auto',
         temperature: MODEL_TASK_POLICIES.sticker_tag.temperature
     });
     const controller = new AbortController();

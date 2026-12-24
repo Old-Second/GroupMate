@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { isManualMemoryEnrollmentPolicy } from './ManualMemoryEnrollment.js'
 import { chmodSync, existsSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
+import { configureRuntimeSqlite } from './sqlite-runtime-pragma.js'
 import type { MemoryCandidateModelV1 } from '../agent/memory/OpenAiMemoryCandidateExtractor.js'
 import { createOpenAiMemoryCandidateExtractorV1 } from '../agent/memory/OpenAiMemoryCandidateExtractor.js'
 import { createMemoryAccessCapabilityIssuerV1, issueMemoryAccessCapabilityV1 } from '../agent/memory/memory-access-gate.js'
@@ -177,7 +178,11 @@ export function createProductionShadowMemoryV1 (options: ShadowOptions) {
     const database = new DatabaseSync(options.queueLocation)
     try {
       chmodSync(options.queueLocation, 0o600)
-      database.exec('PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON; PRAGMA busy_timeout = 50; PRAGMA cache_size = -256; PRAGMA max_page_count = 8192')
+      configureRuntimeSqlite(database, {
+        secureDelete: true,
+        cacheSizeKiB: 256,
+        maxPageCount: 8_192
+      })
       queue = createSqliteMemoryExtractionQueueV1({ database, now: options.now })
       queueDatabase = database
       const sink = createMemoryCandidateLifecycleSinkV1({ lifecycle: options.lifecycle,

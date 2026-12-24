@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { checkpointRuntimeSqlite, configureRuntimeSqlite } from '../sqlite-runtime-pragma.js'
 import type { StickerPoolScope } from './sticker-config.js'
 
 export type StickerStatus = 'pending' | 'queued' | 'ready' | 'blocked' | 'tag_failed'
@@ -283,7 +284,7 @@ export class StickerStore {
     this.#db = new DatabaseSync(dbPath)
     try {
       chmodSync(dbPath, 0o600)
-      this.#db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 50; PRAGMA cache_size = -64')
+      configureRuntimeSqlite(this.#db)
       const appId = pragmaInt(this.#db, 'application_id')
       const userVer = pragmaInt(this.#db, 'user_version')
       const objRow = this.#db.prepare(
@@ -356,6 +357,7 @@ export class StickerStore {
   }
 
   close (): void {
+    checkpointRuntimeSqlite(this.#db)
     this.#db.close()
   }
 
@@ -880,6 +882,7 @@ export class StickerStore {
     for (const item of expired) {
       removeBlobIfExists(this.#blobDir, item.sha256, item.ext)
     }
+    if (evictedCount > 0) checkpointRuntimeSqlite(this.#db)
     return Object.freeze({ evictedCount, freedBytes })
   }
 

@@ -182,7 +182,8 @@ export function projectGroupContext (
   createdAt: string,
   references: Pick<PreparedYunzaiMessageEvidenceV1, 'currentMessageId' | 'quotedMessageId'>
 ): readonly ContextItem[] {
-  const fetched = history.slice(-MAX_GROUP_CONTEXT_ITEMS)
+  const retainedCap = Math.min(80, Math.max(MAX_GROUP_CONTEXT_ITEMS, Math.max(1, Math.trunc(limit) || 1) + 16))
+  const fetched = history.slice(-retainedCap)
   const window = stableGroupContextWindow(fetched, limit)
   return Object.freeze(window.flatMap((raw, position) => {
     const item = groupContextItem(

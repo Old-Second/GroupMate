@@ -165,7 +165,11 @@ function wireMessage(message, profile, request, toolsEnabled) {
                 Object.freeze({ type: 'text', text: content }),
                 ...combinedImages.map(url => Object.freeze({
                     type: 'image_url',
-                    image_url: Object.freeze({ url, ...profile.encodeImageOptions?.() })
+                    image_url: Object.freeze({
+                        url,
+                        ...profile.encodeImageOptions?.(),
+                        ...(request.imageDetail === undefined ? {} : { detail: request.imageDetail })
+                    })
                 }))
             ])
         });

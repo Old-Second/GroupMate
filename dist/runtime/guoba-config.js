@@ -98,6 +98,7 @@ export const RESTART_REQUIRED_CONFIG_FIELDS = new Set([
     'personalMemoryRecallMaxItems',
     'personalMemoryRecallMaxTokens',
     'personalMemoryRecallTimeoutMs',
+    'helloInterval',
     'hostImageLinkRefresh',
     'lazyHistoryImages',
     'hostImageLinkProbeBudgetMs'
@@ -513,15 +514,15 @@ export function normalizeGuobaConfigValue(key, value) {
     }
     if (GROUP_IDENTIFIER_LIST_FIELDS.has(key)) {
         return splitList(value, /[,，;；|\s]/)
-            .filter(item => /^[1-9]\d{5,9}$/.test(item));
+            .filter(item => /^[1-9]\d{4,19}$/.test(item));
     }
     if (QQ_SCOPE_FIELDS.has(key)) {
         return splitList(value, /[,，;；|\s]/)
-            .filter(item => /^\^?[1-9]\d{5,9}(\^[1-9]\d{5,9})?$/.test(item));
+            .filter(item => /^\^?[1-9]\d{4,19}(\^[1-9]\d{4,19})?$/.test(item));
     }
     if (QQ_IDENTIFIER_FIELDS.has(key)) {
         return splitList(value, /[,，;；|\s]/)
-            .filter(item => /^[1-9]\d{5,9}$/.test(item));
+            .filter(item => /^[1-9]\d{4,19}$/.test(item));
     }
     return value;
 }

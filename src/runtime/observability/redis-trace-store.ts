@@ -122,9 +122,9 @@ local function oldestEvictable(skip)
   return nil
 end
 
-local function projectedNamespaceBytes(key, oldLength, newLength)
-  local dataBytes = math.max(0, currentDataBytes() - oldLength + newLength)
-  local metadataBytes = entryMetadataBytes()
+local function projectedNamespaceBytes(key, oldLength, newLength, metadataBytesOverride, dataBytesOverride)
+  local dataBytes = math.max(0, (dataBytesOverride or currentDataBytes()) - oldLength + newLength)
+  local metadataBytes = metadataBytesOverride or entryMetadataBytes()
   if oldLength > 0 then
     metadataBytes = math.max(0, metadataBytes - string.len(key) - string.len(tostring(oldLength)))
   end
@@ -136,17 +136,23 @@ end
 
 local function ensureCapacity(key, oldLength, newLength, additionalRecords, skip)
   local records = redis.call('ZCARD', successIndex) + redis.call('ZCARD', failureIndex)
+  local dataBytes = currentDataBytes()
+  local metadataBytes = entryMetadataBytes()
   local guard = ${TRACE_STORE_LIMITS.maxRecords}
-  while (records + additionalRecords > ${TRACE_STORE_LIMITS.maxRecords} or projectedNamespaceBytes(key, oldLength, newLength) > ${TRACE_STORE_LIMITS.maxBytes}) and guard > 0 do
+  while (records + additionalRecords > ${TRACE_STORE_LIMITS.maxRecords} or projectedNamespaceBytes(key, oldLength, newLength, metadataBytes, dataBytes) > ${TRACE_STORE_LIMITS.maxBytes}) and guard > 0 do
     local victim = oldestEvictable(skip)
     if not victim then return false end
-    local dataBytes = math.max(0, currentDataBytes() - removeKey(victim))
-    saveDataBytes(dataBytes)
+    local removedLength = removeKey(victim)
+    if removedLength > 0 then
+      metadataBytes = math.max(0, metadataBytes - string.len(victim) - string.len(tostring(removedLength)))
+      dataBytes = math.max(0, dataBytes - removedLength)
+      saveDataBytes(dataBytes)
+    end
     records = records - 1
     guard = guard - 1
   end
   return records + additionalRecords <= ${TRACE_STORE_LIMITS.maxRecords} and
-    projectedNamespaceBytes(key, oldLength, newLength) <= ${TRACE_STORE_LIMITS.maxBytes}
+    projectedNamespaceBytes(key, oldLength, newLength, metadataBytes, dataBytes) <= ${TRACE_STORE_LIMITS.maxBytes}
 end
 
 local function generationCheck(expected)

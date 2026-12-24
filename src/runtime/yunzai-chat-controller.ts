@@ -652,9 +652,9 @@ async function runOrdinaryChat (
       presentationLifecycle: lifecycle,
       systemInstructions: Object.freeze([
         systemInstruction,
-        ...(feedbackInstruction === '' ? [] : [feedbackInstruction]),
         ...(participation?.instructions ?? [])
       ]),
+      ...(feedbackInstruction === '' ? {} : { extraRuntimeFacts: Object.freeze([feedbackInstruction]) }),
       enableGroupContext: policy.enableGroupContext,
       thinkingMode: policy.thinkingMode,
       reasoningEffort: policy.reasoningEffort,

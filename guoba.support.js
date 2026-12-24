@@ -59,7 +59,10 @@ export function supportGuoba () {
           ]).map(roleOption)
         ),
         azureRoleOptions: [roleOption('随机')].concat(
-          azureRoleList.map(item => roleOption(item.roleInfo || item.code))
+          azureRoleList.map(item => ({
+            label: item.roleInfo || item.code,
+            value: item.code
+          }))
         )
       }),
       async getConfigData () {
@@ -112,7 +115,7 @@ export function supportGuoba () {
         }
 
         const azureSpeaker = azureRoleList.find(item =>
-          (item.roleInfo || item.code) === data.azureTTSSpeaker
+          item.code === data.azureTTSSpeaker || (item.roleInfo || item.code) === data.azureTTSSpeaker
         )
         if (azureSpeaker) {
           Config.azureTTSSpeaker = azureSpeaker.code

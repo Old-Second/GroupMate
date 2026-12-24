@@ -185,7 +185,7 @@ function validateAssistantToolCall (call: Readonly<{
 
 function encodeMessageItems (
   message: ModelMessage,
-  request: Pick<ModelRequest, 'reasoning'>,
+  request: Pick<ModelRequest, 'reasoning' | 'imageDetail'>,
   toolsEnabled: boolean
 ): readonly JsonObject[] {
   if (message.role === 'system' || message.role === 'developer') {
@@ -229,7 +229,7 @@ function encodeMessageItems (
         ...combinedImages.map(url => Object.freeze({
           type: 'input_image',
           image_url: url,
-          detail: 'low'
+          detail: request.imageDetail ?? 'low'
         }))
       ])
     })]

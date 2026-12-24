@@ -34,6 +34,13 @@ export function createYunzaiPokeController(options) {
             const prev = lastGroupPokeMs.get(groupId) ?? 0;
             if (ts - prev < cooldownMs)
                 return false;
+            if (lastGroupPokeMs.has(groupId))
+                lastGroupPokeMs.delete(groupId);
+            else if (lastGroupPokeMs.size >= 512) {
+                const oldest = lastGroupPokeMs.keys().next().value;
+                if (oldest !== undefined)
+                    lastGroupPokeMs.delete(oldest);
+            }
             lastGroupPokeMs.set(groupId, ts);
             const sender = ev.sender !== null && typeof ev.sender === 'object'
                 ? ev.sender
