@@ -49,6 +49,19 @@ const SCHEMA_STATEMENTS = [
     last_digest_at_ms INTEGER NOT NULL,
     last_digest_day TEXT NOT NULL,
     last_digested_message_id INTEGER NOT NULL DEFAULT 0
+  ) STRICT`,
+    `CREATE TABLE IF NOT EXISTS memory_preferences(
+    scope_kind TEXT NOT NULL CHECK(scope_kind IN ('personal', 'group', 'group_culture')),
+    scope_id TEXT NOT NULL,
+    enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+    mode TEXT NOT NULL DEFAULT 'auto' CHECK(mode IN ('auto', 'manual_only', 'off')),
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY(scope_kind, scope_id)
+  ) STRICT`,
+    `CREATE TABLE IF NOT EXISTS cognition_meta(
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
   ) STRICT`
 ];
 function extractQueryTerms(raw) {
@@ -123,6 +136,21 @@ export class CognitionStore {
         if (!groupCols.includes('style_notes')) {
             this.#db.exec("ALTER TABLE group_profiles ADD COLUMN style_notes TEXT NOT NULL DEFAULT ''");
         }
+        const noteCols = this.#db.prepare('PRAGMA table_info(explicit_notes)').all()
+            .map(c => c.name);
+        if (!noteCols.includes('category')) {
+            this.#db.exec("ALTER TABLE explicit_notes ADD COLUMN category TEXT NOT NULL DEFAULT ''");
+        }
+        if (!noteCols.includes('source')) {
+            this.#db.exec("ALTER TABLE explicit_notes ADD COLUMN source TEXT NOT NULL DEFAULT 'explicit'");
+        }
+        if (!noteCols.includes('expires_at_ms')) {
+            this.#db.exec('ALTER TABLE explicit_notes ADD COLUMN expires_at_ms INTEGER');
+        }
+        if (!noteCols.includes('legacy_key')) {
+            this.#db.exec('ALTER TABLE explicit_notes ADD COLUMN legacy_key TEXT');
+        }
+        this.#db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_explicit_notes_legacy_key ON explicit_notes(legacy_key) WHERE legacy_key IS NOT NULL');
         this.#ensureTrigramNotesFts();
         if (existsSync(dbPath)) {
             try {
@@ -407,13 +435,125 @@ export class CognitionStore {
             throw error;
         }
     }
+    runInTransaction(fn) {
+        this.#db.exec('BEGIN IMMEDIATE');
+        try {
+            const value = fn();
+            this.#db.exec('COMMIT');
+            return value;
+        }
+        catch (error) {
+            try {
+                this.#db.exec('ROLLBACK');
+            }
+            catch { /* rollback best effort */ }
+            throw error;
+        }
+    }
+    getMeta(key) {
+        if (this.#closed)
+            return null;
+        const row = this.#db.prepare('SELECT value FROM cognition_meta WHERE key = ?').get(key);
+        return row?.value ?? null;
+    }
+    setMeta(key, value, nowMs) {
+        if (this.#closed)
+            return;
+        this.#db.prepare(`
+      INSERT INTO cognition_meta(key, value, updated_at_ms)
+      VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms
+    `).run(key, value, nowMs);
+    }
+    getMemoryPreference(scopeKind, scopeId) {
+        if (this.#closed)
+            return null;
+        const row = this.#db.prepare('SELECT scope_kind, scope_id, enabled, mode, updated_at_ms FROM memory_preferences WHERE scope_kind = ? AND scope_id = ?').get(scopeKind, scopeId);
+        if (row === undefined)
+            return null;
+        return Object.freeze({
+            scopeKind: row.scope_kind,
+            scopeId: row.scope_id,
+            enabled: row.enabled === 1,
+            mode: row.mode,
+            updatedAtMs: row.updated_at_ms
+        });
+    }
+    setMemoryPreference(input) {
+        if (this.#closed) {
+            return Object.freeze({ ...input });
+        }
+        this.#db.prepare(`
+      INSERT INTO memory_preferences(scope_kind, scope_id, enabled, mode, updated_at_ms)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(scope_kind, scope_id) DO UPDATE SET
+        enabled = excluded.enabled,
+        mode = excluded.mode,
+        updated_at_ms = excluded.updated_at_ms
+    `).run(input.scopeKind, input.scopeId, input.enabled ? 1 : 0, input.mode, input.updatedAtMs);
+        return Object.freeze({
+            scopeKind: input.scopeKind,
+            scopeId: input.scopeId,
+            enabled: input.enabled,
+            mode: input.mode,
+            updatedAtMs: input.updatedAtMs
+        });
+    }
+    listMemoryPreferences(scopeKind) {
+        if (this.#closed)
+            return Object.freeze([]);
+        const rows = (scopeKind === undefined
+            ? this.#db.prepare('SELECT scope_kind, scope_id, enabled, mode, updated_at_ms FROM memory_preferences ORDER BY scope_kind, scope_id').all()
+            : this.#db.prepare('SELECT scope_kind, scope_id, enabled, mode, updated_at_ms FROM memory_preferences WHERE scope_kind = ? ORDER BY scope_id').all(scopeKind));
+        return Object.freeze(rows.map(row => Object.freeze({
+            scopeKind: row.scope_kind,
+            scopeId: row.scope_id,
+            enabled: row.enabled === 1,
+            mode: row.mode,
+            updatedAtMs: row.updated_at_ms
+        })));
+    }
+    importLegacyNote(input) {
+        if (this.#closed)
+            return false;
+        const scopeGroupId = input.scopeKind === 'group' ? input.groupId : '';
+        const scopeUserId = input.scopeKind === 'personal' ? input.userId : '';
+        const res = this.#db.prepare(`
+      INSERT OR IGNORE INTO explicit_notes(
+        scope_kind, group_id, user_id, content, created_at_ms, updated_at_ms,
+        category, source, expires_at_ms, legacy_key
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(input.scopeKind, scopeGroupId, scopeUserId, input.content, input.createdAtMs, input.updatedAtMs, input.category, input.source, input.expiresAtMs, input.legacyKey);
+        if (res.changes > 0) {
+            const id = Number(res.lastInsertRowid);
+            this.#db.prepare('INSERT INTO explicit_notes_fts(rowid, content) VALUES (?, ?)').run(id, input.content);
+            return true;
+        }
+        return false;
+    }
     listExplicitNotes(input) {
         if (this.#closed)
             return Object.freeze([]);
         const scopeGroupId = input.scopeKind === 'group' ? input.groupId : '';
         const scopeUserId = input.scopeKind === 'personal' ? input.userId : '';
         const limit = input.limit ?? 20;
-        const rows = this.#db.prepare('SELECT id, scope_kind, group_id, user_id, content, created_at_ms, updated_at_ms FROM explicit_notes WHERE scope_kind = ? AND group_id = ? AND user_id = ? ORDER BY updated_at_ms DESC LIMIT ?').all(input.scopeKind, scopeGroupId, scopeUserId, limit);
+        const offset = Math.max(0, input.offset ?? 0);
+        const clauses = ['scope_kind = ?', 'group_id = ?', 'user_id = ?'];
+        const params = [input.scopeKind, scopeGroupId, scopeUserId];
+        if (input.nowMs !== undefined) {
+            clauses.push('(expires_at_ms IS NULL OR expires_at_ms > ?)');
+            params.push(input.nowMs);
+        }
+        if (input.category !== undefined) {
+            clauses.push('category = ?');
+            params.push(input.category);
+        }
+        params.push(limit, offset);
+        const rows = this.#db.prepare(`SELECT id, scope_kind, group_id, user_id, content, created_at_ms, updated_at_ms, category, source, expires_at_ms
+       FROM explicit_notes
+       WHERE ${clauses.join(' AND ')}
+       ORDER BY updated_at_ms DESC, id DESC
+       LIMIT ? OFFSET ?`).all(...params);
         return Object.freeze(rows.map(r => Object.freeze({
             id: r.id,
             scopeKind: r.scope_kind,
@@ -421,8 +561,72 @@ export class CognitionStore {
             userId: r.user_id,
             content: r.content,
             createdAtMs: r.created_at_ms,
-            updatedAtMs: r.updated_at_ms
+            updatedAtMs: r.updated_at_ms,
+            category: r.category,
+            source: r.source,
+            expiresAtMs: r.expires_at_ms
         })));
+    }
+    getExplicitNote(id, scopeKind, groupId, userId) {
+        if (this.#closed)
+            return null;
+        const scopeGroupId = scopeKind === 'group' ? groupId : '';
+        const scopeUserId = scopeKind === 'personal' ? userId : '';
+        const r = this.#db.prepare(`SELECT id, scope_kind, group_id, user_id, content, created_at_ms, updated_at_ms, category, source, expires_at_ms
+       FROM explicit_notes
+       WHERE id = ? AND scope_kind = ? AND group_id = ? AND user_id = ?`).get(id, scopeKind, scopeGroupId, scopeUserId);
+        if (r === undefined)
+            return null;
+        return Object.freeze({
+            id: r.id,
+            scopeKind: r.scope_kind,
+            groupId: r.group_id,
+            userId: r.user_id,
+            content: r.content,
+            createdAtMs: r.created_at_ms,
+            updatedAtMs: r.updated_at_ms,
+            category: r.category,
+            source: r.source,
+            expiresAtMs: r.expires_at_ms
+        });
+    }
+    updateExplicitNoteContent(input) {
+        if (this.#closed)
+            return null;
+        const scopeGroupId = input.scopeKind === 'group' ? input.groupId : '';
+        const scopeUserId = input.scopeKind === 'personal' ? input.userId : '';
+        return this.runInTransaction(() => {
+            const res = this.#db.prepare('UPDATE explicit_notes SET content = ?, updated_at_ms = ? WHERE id = ? AND scope_kind = ? AND group_id = ? AND user_id = ?').run(input.content, input.nowMs, input.id, input.scopeKind, scopeGroupId, scopeUserId);
+            if (res.changes === 0)
+                return null;
+            this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(input.id);
+            this.#db.prepare('INSERT INTO explicit_notes_fts(rowid, content) VALUES (?, ?)').run(input.id, input.content);
+            return this.getExplicitNote(input.id, input.scopeKind, scopeGroupId, scopeUserId);
+        });
+    }
+    renewExplicitNote(input) {
+        if (this.#closed)
+            return null;
+        const scopeGroupId = input.scopeKind === 'group' ? input.groupId : '';
+        const scopeUserId = input.scopeKind === 'personal' ? input.userId : '';
+        const res = this.#db.prepare('UPDATE explicit_notes SET expires_at_ms = ?, updated_at_ms = ? WHERE id = ? AND scope_kind = ? AND group_id = ? AND user_id = ?').run(input.expiresAtMs, input.nowMs, input.id, input.scopeKind, scopeGroupId, scopeUserId);
+        if (res.changes === 0)
+            return null;
+        return this.getExplicitNote(input.id, input.scopeKind, scopeGroupId, scopeUserId);
+    }
+    clearExplicitNotesByScope(scopeKind, groupId, userId) {
+        if (this.#closed)
+            return 0;
+        const scopeGroupId = scopeKind === 'group' ? groupId : '';
+        const scopeUserId = scopeKind === 'personal' ? userId : '';
+        return this.runInTransaction(() => {
+            const noteIds = this.#db.prepare('SELECT id FROM explicit_notes WHERE scope_kind = ? AND group_id = ? AND user_id = ?').all(scopeKind, scopeGroupId, scopeUserId);
+            for (const row of noteIds) {
+                this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(row.id);
+            }
+            this.#db.prepare('DELETE FROM explicit_notes WHERE scope_kind = ? AND group_id = ? AND user_id = ?').run(scopeKind, scopeGroupId, scopeUserId);
+            return noteIds.length;
+        });
     }
     searchExplicitNotes(input) {
         if (this.#closed || input.limit <= 0)
@@ -431,18 +635,24 @@ export class CognitionStore {
         const scopeUserId = input.scopeKind === 'personal' ? input.userId : '';
         const results = [];
         const seen = new Set();
+        const expirySql = input.nowMs !== undefined ? ' AND (n.expires_at_ms IS NULL OR n.expires_at_ms > ?)' : '';
         const ftsQuery = buildFtsQuery(input.query);
         if (ftsQuery !== null) {
             try {
+                const params = [ftsQuery, input.scopeKind, scopeGroupId, scopeUserId];
+                if (input.nowMs !== undefined)
+                    params.push(input.nowMs);
+                params.push(input.limit);
                 const rows = this.#db.prepare(`
-          SELECT n.id, n.scope_kind, n.group_id, n.user_id, n.content, n.created_at_ms, n.updated_at_ms
+          SELECT n.id, n.scope_kind, n.group_id, n.user_id, n.content, n.created_at_ms, n.updated_at_ms,
+                 n.category, n.source, n.expires_at_ms
           FROM explicit_notes_fts f
           JOIN explicit_notes n ON n.id = f.rowid
           WHERE explicit_notes_fts MATCH ?
-            AND n.scope_kind = ? AND n.group_id = ? AND n.user_id = ?
+            AND n.scope_kind = ? AND n.group_id = ? AND n.user_id = ?${expirySql}
           ORDER BY bm25(explicit_notes_fts) ASC, n.updated_at_ms DESC
           LIMIT ?
-        `).all(ftsQuery, input.scopeKind, scopeGroupId, scopeUserId, input.limit);
+        `).all(...params);
                 for (const r of rows) {
                     if (seen.has(r.id))
                         continue;
@@ -454,7 +664,10 @@ export class CognitionStore {
                         userId: r.user_id,
                         content: r.content,
                         createdAtMs: r.created_at_ms,
-                        updatedAtMs: r.updated_at_ms
+                        updatedAtMs: r.updated_at_ms,
+                        category: r.category,
+                        source: r.source,
+                        expiresAtMs: r.expires_at_ms
                     }));
                 }
             }
@@ -466,7 +679,8 @@ export class CognitionStore {
                 scopeKind: input.scopeKind,
                 groupId: scopeGroupId,
                 userId: scopeUserId,
-                limit: 200
+                limit: 200,
+                ...(input.nowMs === undefined ? {} : { nowMs: input.nowMs })
             });
             const queryTerms = extractQueryTerms(input.query).filter(term => term.length >= 1);
             const scoredMatches = queryTerms.length > 0
