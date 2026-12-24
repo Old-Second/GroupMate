@@ -263,7 +263,7 @@
 
 这些是已确认的现状，不是待修的遗漏：
 
-- **Live2D 装饰不可用。** `live2d`、`live2dModel` 和 `live2dOption_*` 七个配置项仍在配置文件里，但当前图片链没有接入可审计的独立 Live2D renderer，渲染会固定降级为无装饰图片。锅巴里这些字段已标记“暂不可用”且不可编辑；真实配置中的原值不会被删除。
+- **Live2D 装饰不可用。** `live2d`、`live2dModel` 和 `live2dOption_*` 七个配置项已从锅巴面板与 `config/config.example.json` 移除；当前图片链没有接入可审计的独立 Live2D renderer，运行期固定降级为无装饰图片，旧真实配置中的原值不会被删除。
 - **`#chatgpt导出聊天记录` 是说明桩。** OpenAI-compatible 会话没有可导出的旧式聊天记录结构，该命令返回明确说明而不是静默失败。
 - **后处理器按目录动态加载。** `utils/postprocessors/` 下除 `BasicProcessor.js` 以外的文件没有静态引用，由 `collectProcessors` 扫描目录后动态 `import` 并实例化。`apps/` 下的命令与事件处理器同样只由 `index.js` 的目录扫描加载。做死代码清理前必须排除这两条动态路径。
 - **工具开关只有 `disabledTools`。** 工具是否暴露给模型由当前场景、机器人实际群权限、必要配置和锅巴的“隐藏指定工具”共同决定，没有全局的工具总开关。

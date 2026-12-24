@@ -1123,3 +1123,106 @@ test('keeps an image-carrying failure unrecoverable outside a rejected request',
     assert.equal(standardOpenAIProfile.recoveryHint(observed as ModelProviderError), 'none')
   }
 })
+
+test('DeepSeek non-streaming final turn drops oversized reasoning providerState without failing', async () => {
+  const longReasoning = '思'.repeat(50_000)
+  const response = JSON.stringify({
+    id: 'fixture-deepseek-long-final',
+    choices: [{
+      index: 0,
+      finish_reason: 'stop',
+      message: {
+        role: 'assistant',
+        content: '最终回答完整保留',
+        reasoning_content: longReasoning
+      }
+    }]
+  })
+  const adapter = adapterWithFetch(
+    async () => fixtureResponse(response),
+    deepSeekCompatibilityProfile
+  )
+
+  const turn = await adapter.complete(frozenRequest(), new AbortController().signal)
+
+  assert.equal(turn.text, '最终回答完整保留')
+  assert.equal(turn.providerState, undefined)
+  assert.equal(turn.reasoning?.truncated, true)
+})
+
+test('DeepSeek streaming final turn caps oversized reasoning_content without throwing provider_state_too_large', async () => {
+  const chunk = '思'.repeat(20_000)
+  const sse = [
+    { id: 'fixture-deepseek-stream-long', choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: chunk } }] },
+    { id: 'fixture-deepseek-stream-long', choices: [{ index: 0, delta: { reasoning_content: chunk } }] },
+    { id: 'fixture-deepseek-stream-long', choices: [{ index: 0, delta: { reasoning_content: chunk } }] },
+    { id: 'fixture-deepseek-stream-long', choices: [{ index: 0, delta: { content: '流式最终回答' }, finish_reason: 'stop' }] }
+  ].map(item => `data: ${JSON.stringify(item)}\n\n`).join('') + 'data: [DONE]\n\n'
+  const adapter = adapterWithFetch(
+    async () => fixtureResponse(sse, { contentType: 'text/event-stream' }),
+    deepSeekCompatibilityProfile
+  )
+
+  const turn = await adapter.complete(frozenRequest({ streaming: true }), new AbortController().signal)
+
+  assert.equal(turn.text, '流式最终回答')
+  assert.equal(turn.providerState, undefined)
+  assert.equal(turn.reasoning?.truncated, true)
+})
+
+test('DeepSeek tool-call turns truncate oversized reasoning_content in both non-streaming and streaming modes', async () => {
+  const maxBytes = RUN_RESOURCE_LIMITS.providerStateBytes - 512
+  const longReasoning = '思'.repeat(50_000)
+  const nonStreamBody = JSON.stringify({
+    id: 'fixture-deepseek-tool-long',
+    choices: [{
+      index: 0,
+      finish_reason: 'tool_calls',
+      message: {
+        role: 'assistant',
+        content: null,
+        reasoning_content: longReasoning,
+        tool_calls: [{
+          id: 'call-long-1',
+          type: 'function',
+          function: { name: 'weather', arguments: '{}' }
+        }]
+      }
+    }]
+  })
+  const nonStreamTurn = await adapterWithFetch(
+    async () => fixtureResponse(nonStreamBody),
+    deepSeekCompatibilityProfile
+  ).complete(frozenRequest(), new AbortController().signal)
+
+  assert.equal(nonStreamTurn.toolCalls.length, 1)
+  assert.ok(nonStreamTurn.providerState)
+  const nonStreamPayload = nonStreamTurn.providerState.payload as { reasoningContent?: string }
+  assert.ok(Buffer.byteLength(String(nonStreamPayload.reasoningContent ?? ''), 'utf8') <= maxBytes)
+
+  const chunk = '思'.repeat(20_000)
+  const sse = [
+    { id: 'fixture-deepseek-stream-tool-long', choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: chunk } }] },
+    { id: 'fixture-deepseek-stream-tool-long', choices: [{ index: 0, delta: { reasoning_content: chunk } }] },
+    { id: 'fixture-deepseek-stream-tool-long', choices: [{ index: 0, delta: { reasoning_content: chunk } }] },
+    {
+      id: 'fixture-deepseek-stream-tool-long',
+      choices: [{
+        index: 0,
+        delta: {
+          tool_calls: [{ index: 0, id: 'call-long-2', type: 'function', function: { name: 'weather', arguments: '{}' } }]
+        },
+        finish_reason: 'tool_calls'
+      }]
+    }
+  ].map(item => `data: ${JSON.stringify(item)}\n\n`).join('') + 'data: [DONE]\n\n'
+  const streamTurn = await adapterWithFetch(
+    async () => fixtureResponse(sse, { contentType: 'text/event-stream' }),
+    deepSeekCompatibilityProfile
+  ).complete(frozenRequest({ streaming: true }), new AbortController().signal)
+
+  assert.equal(streamTurn.toolCalls.length, 1)
+  assert.ok(streamTurn.providerState)
+  const streamPayload = streamTurn.providerState.payload as { reasoningContent?: string }
+  assert.ok(Buffer.byteLength(String(streamPayload.reasoningContent ?? ''), 'utf8') <= maxBytes)
+})

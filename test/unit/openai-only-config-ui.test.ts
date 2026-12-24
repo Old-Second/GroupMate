@@ -608,6 +608,19 @@ test('Guoba accurately marks restart-only and deferred rendering settings', asyn
     assert.equal(fields.has(field), false, `${field} must be removed from Guoba UI`)
   }
 
+  const example = JSON.parse(
+    await readSource('config/config.example.json')
+  ) as Record<string, unknown>
+  const retiredExampleFields = [
+    'groupAdminPage', 'azSerpKey',
+    'live2d', 'live2dModel', 'live2dOption_scale', 'live2dOption_positionX',
+    'live2dOption_positionY', 'live2dOption_rotation', 'live2dOption_alpha'
+  ]
+  for (const field of retiredExampleFields) {
+    assert.equal(Object.hasOwn(example, field), false, `${field} must be removed from config.example.json`)
+  }
+  assert.equal(example.enableToolbox, false)
+
   const support = await readSource('guoba.support.js')
   assert.match(support, /guobaConfigSaveMessage/)
 })

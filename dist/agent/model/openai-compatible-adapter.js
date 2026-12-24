@@ -391,6 +391,46 @@ function captureProviderState(message, profile, reasoning) {
     }
     return parsed;
 }
+const MAX_REASONING_PROVIDER_STATE_BYTES = Math.max(0, RUN_RESOURCE_LIMITS.providerStateBytes - 512);
+function truncateUtf8Bytes(value, maxBytes) {
+    if (Buffer.byteLength(value, 'utf8') <= maxBytes)
+        return value;
+    let lo = 0;
+    let hi = value.length;
+    while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (Buffer.byteLength(value.slice(0, mid), 'utf8') <= maxBytes)
+            lo = mid;
+        else
+            hi = mid - 1;
+    }
+    let end = lo;
+    if (end > 0) {
+        const code = value.charCodeAt(end - 1);
+        if (code >= 0xd800 && code <= 0xdbff)
+            end -= 1;
+    }
+    return value.slice(0, end);
+}
+function captureBoundedProviderState(message, profile, toolCalls, reasoning, reasoningOverflowed = false) {
+    const rawReasoning = message.reasoning_content;
+    const reasoningTooLarge = reasoningOverflowed || (typeof rawReasoning === 'string' &&
+        Buffer.byteLength(rawReasoning, 'utf8') > MAX_REASONING_PROVIDER_STATE_BYTES);
+    if (!reasoningTooLarge) {
+        return captureProviderState(message, profile, reasoning);
+    }
+    // Only tool-calling turns need reasoning replayed on the next turn of the same tool loop.
+    // Never fail a completed final answer when a long reasoning trace exceeds providerStateBytes.
+    if (toolCalls.length === 0)
+        return undefined;
+    const boundedMessage = Object.freeze({
+        ...message,
+        ...(typeof rawReasoning === 'string'
+            ? { reasoning_content: truncateUtf8Bytes(rawReasoning, MAX_REASONING_PROVIDER_STATE_BYTES) }
+            : {})
+    });
+    return captureProviderState(boundedMessage, profile, reasoning);
+}
 function captureDisplayReasoning(message, profile) {
     try {
         return profile.extractAssistantReasoning(message);
@@ -450,7 +490,7 @@ async function readBoundedJsonTurn(response, profile, signal, reasoningOptions) 
     catch {
         throw modelProtocolError('invalid_assistant_message');
     }
-    const providerState = captureProviderState(frozenMessage, profile, reasoningOptions);
+    const providerState = captureBoundedProviderState(frozenMessage, profile, toolCalls, reasoningOptions);
     const reasoning = captureDisplayReasoning(frozenMessage, profile);
     return Object.freeze({
         text: typeof message.content === 'string' ? message.content : '',
@@ -480,6 +520,7 @@ class SseLineGuard {
 }
 class AssistantExtensionAccumulator {
     #values = new Map();
+    #reasoningOverflowed = false;
     addDelta(delta) {
         if (delta.function_call !== undefined)
             throw modelProtocolError('legacy_function_call_unsupported');
@@ -494,7 +535,21 @@ class AssistantExtensionAccumulator {
                 if (previous !== undefined && typeof previous !== 'string') {
                     throw modelProtocolError('inconsistent_assistant_extension');
                 }
-                this.#values.set(key, `${previous ?? ''}${value}`);
+                if (key === 'reasoning_content') {
+                    if (this.#reasoningOverflowed)
+                        continue;
+                    const next = `${previous ?? ''}${value}`;
+                    if (Buffer.byteLength(next, 'utf8') > MAX_REASONING_PROVIDER_STATE_BYTES) {
+                        this.#values.set(key, truncateUtf8Bytes(next, MAX_REASONING_PROVIDER_STATE_BYTES));
+                        this.#reasoningOverflowed = true;
+                    }
+                    else {
+                        this.#values.set(key, next);
+                    }
+                }
+                else {
+                    this.#values.set(key, `${previous ?? ''}${value}`);
+                }
             }
             else {
                 let parsed;
@@ -516,6 +571,9 @@ class AssistantExtensionAccumulator {
                 throw modelProtocolError('provider_state_too_large');
             }
         }
+    }
+    reasoningOverflowed() {
+        return this.#reasoningOverflowed;
     }
     value() {
         return Object.freeze(Object.fromEntries(this.#values));
@@ -630,7 +688,7 @@ async function readBoundedEventStream(response, profile, signal, reasoningOption
         ...(toolCallsWire.length > 0 ? { tool_calls: Object.freeze(toolCallsWire) } : {}),
         ...extensionAccumulator.value()
     });
-    const providerState = captureProviderState(assistantMessage, profile, reasoningOptions);
+    const providerState = captureBoundedProviderState(assistantMessage, profile, toolCalls, reasoningOptions, extensionAccumulator.reasoningOverflowed());
     const reasoning = captureDisplayReasoning(assistantMessage, profile);
     return Object.freeze({
         text,
