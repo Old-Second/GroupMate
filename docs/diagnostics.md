@@ -44,7 +44,7 @@
 
 费用用「已上报的 Token 计数 × 请求时冻结的价格表」算出，和账户实际扣费是两件事，所以每一处都标明是参考值或上界，而不是账单。
 
-价格目录有硬编码的复核日期。过了那个日期，所有报价解析为空，费用整体退化为「不可用」。`groupmate.agent.model_price` 计数器把这件事变成可数的事实：
+价格目录有硬编码的复核日期（当前 `deepseek-cny-2026-12-25`，复核日期 `2027-07-01`）。过了那个日期，所有报价解析为空，费用整体退化为「不可用」。`groupmate.agent.model_price` 计数器把这件事变成可数的事实：
 
 ```
 报价：available 15 / missing_or_expired 2
@@ -91,3 +91,7 @@
 3. **缺的是读取路径，不是传输协议。** 原本的问题是 8 个计数器和 2 个直方图没有任何读取者，补上命令就已经解决；聚合维度的缺口也来自仪表没有身份维度，换个传输协议并不会补上它。
 
 真要接外部监控时，接入点是 `MetricsRegistry.snapshot()`：它返回的结构已经是解析过、冻结的定值，写一个导出器不需要改仪表定义。
+
+## 离线健康告警（SMTP / Webhook）
+
+运行健康巡检模块支持在异常或磁盘越线时通过 SMTP 或 Webhook 发送离线告警（`src/verification/runtime-health.ts`、`runtime-health-smtp.ts`、`runtime-health-alert.ts`）。已加固 TLS 连接与取消信号、IP 字面量跳过 `servername`（规避 Node 26 `DEP0123`）、64 KiB 响应行上限及响应体取消；重复 `quiet` 分钟保持恢复状态中性，磁盘 `warn -> stop` 立即告警。配置 SMTP 或 Webhook 凭据后即可启用，凭据仅保存于本机配置。

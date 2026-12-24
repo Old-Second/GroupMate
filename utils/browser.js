@@ -1,6 +1,6 @@
 import lodash from 'lodash'
 import { Config } from './config.js'
-import { rememberBrowserConnection, releaseBrowserAfterRender } from '../dist/runtime/browser-release.js'
+import { releaseBrowserAfterRender } from '../dist/runtime/browser-release.js'
 let puppeteer = {}
 const MAX_BROWSER_START_TIMEOUT_MS = 120_000
 

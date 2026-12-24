@@ -34,7 +34,6 @@ const FUNCTION_WORDCLOUD_LATEST = 'wordcloud_latest'
 const FUNCTION_WORDCLOUD_NEW = 'wordcloud_new'
 const FUNCTION_TRANSLATE = 'translate'
 const FUNCTION_TRANSLATE_OCR = 'ocr'
-const FUNCTION_TRANSLATE_SCREENSHOT = 'screenshotUrl'
 
 const MAXIMUM_LEGACY_SUGGESTION_INPUT = 4_096
 const MAXIMUM_SUGGESTION_COUNT = 6
@@ -163,7 +162,6 @@ export class ChatGPTButtonHandler extends plugin {
       case `[${PLUGIN_ENTERTAINMENT}][${FUNCTION_WORDCLOUD_NEW}]`:
       case `[${PLUGIN_ENTERTAINMENT}][${FUNCTION_TRANSLATE}]`:
       case `[${PLUGIN_ENTERTAINMENT}][${FUNCTION_TRANSLATE_OCR}]`:
-      case `[${PLUGIN_ENTERTAINMENT}][${FUNCTION_TRANSLATE_SCREENSHOT}]`:
         return this.makeButtonEntertainment(policy)
       default:
         return null

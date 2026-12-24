@@ -112,7 +112,7 @@ test('button handler preserves every existing function-to-builder mapping', asyn
     ['entertainment', [
       '[ChatGPT-Plugin 娱乐小功能][wordcloud]', '[ChatGPT-Plugin 娱乐小功能][wordcloud_latest]',
       '[ChatGPT-Plugin 娱乐小功能][wordcloud_new]', '[ChatGPT-Plugin 娱乐小功能][translate]',
-      '[ChatGPT-Plugin 娱乐小功能][ocr]', '[ChatGPT-Plugin 娱乐小功能][screenshotUrl]'
+      '[ChatGPT-Plugin 娱乐小功能][ocr]'
     ]]
   ])
   const expected = {
@@ -149,7 +149,7 @@ test('button handler preserves every existing function-to-builder mapping', asyn
   ])
   assertCompleteButtonShape(handler.makeButtonEntertainment(), [
     ['今日词云|#今日词云|true', '最新词云|#最新词云|false', '我的词云|#我的今日词云|true'],
-    ['翻译|#翻译|false', 'OCR|#ocr|false', '截图|#url:|false']
+    ['翻译|#翻译|false', 'OCR|#ocr|false']
   ])
 })
 

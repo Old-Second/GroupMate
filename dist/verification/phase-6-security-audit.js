@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { access, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 const MAX_AUDIT_FILE_BYTES = 2 * 1024 * 1024;
@@ -479,18 +479,20 @@ export async function auditPhase6SecurityBoundaries(projectRoot, options = {}) {
         }
     }
     if (options.serverStaticChanged === true) {
-        forbiddenProductionEdges.add('server/static:changed');
+        forbiddenProductionEdges.add('server/static:present');
     }
     else if (options.skipGitDiffCheck !== true) {
-        const checks = [
-            gitChanged(root, ['diff', '--quiet', '--', 'server/static']),
-            gitChanged(root, ['diff', '--cached', '--quiet', '--', 'server/static']),
-            gitChanged(root, ['ls-files', '--others', '--exclude-standard', '--', 'server/static'])
-        ];
-        if (checks.includes('unavailable'))
-            forbiddenProductionEdges.add('server/static:audit_unavailable');
-        else if (checks.includes(true))
-            forbiddenProductionEdges.add('server/static:changed');
+        let serverStaticExists = false;
+        try {
+            await access(path.join(root, 'server/static'));
+            serverStaticExists = true;
+        }
+        catch {
+            serverStaticExists = false;
+        }
+        if (serverStaticExists) {
+            forbiddenProductionEdges.add('server/static:present');
+        }
     }
     if (options.skipSourceDistCheck !== true) {
         await auditSourceDist(root, readSource, sourceDistMismatches);

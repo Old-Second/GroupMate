@@ -5,7 +5,12 @@ import { checkDistDrift } from '../../src/verification/dist-drift-gate.js'
 function runner (
   responses: Readonly<Record<string, { status: number | null; stdout: string }>>
 ): (args: readonly string[]) => { status: number | null; stdout: string } {
-  return args => responses[args[0] ?? ''] ?? { status: 1, stdout: '' }
+  return args => {
+    if (args[0] === 'ls-files' && args[2] === 'src') {
+      return responses['ls-files:src'] ?? { status: 0, stdout: 'src/index.ts\nsrc/runtime/agent-service.ts\n' }
+    }
+    return responses[args[0] ?? ''] ?? { status: 1, stdout: '' }
+  }
 }
 
 const tracked = { status: 0, stdout: 'dist/index.js\ndist/runtime/agent-service.js\n' }
@@ -44,6 +49,23 @@ test('a large drift is reported with a bounded path list', () => {
   assert.equal(result.passed, false)
   assert.equal(result.paths.length, 50)
   assert.equal(result.truncated, 14)
+})
+
+test('orphan dist files without a matching src module fail the gate', () => {
+  const result = checkDistDrift({
+    runGit: args => {
+      if (args[0] === 'ls-files' && args[2] === 'dist') {
+        return { status: 0, stdout: 'dist/runtime/live.js\ndist/runtime/orphan.js\n' }
+      }
+      if (args[0] === 'ls-files' && args[2] === 'src') {
+        return { status: 0, stdout: 'src/runtime/live.ts\n' }
+      }
+      return { status: 0, stdout: '' }
+    }
+  })
+  assert.equal(result.passed, false)
+  assert.equal(result.reason, 'drifted')
+  assert.deepEqual(result.paths, ['ORPHAN dist/runtime/orphan.js'])
 })
 
 test('an untracked or unreadable dist tree fails instead of passing silently', () => {

@@ -44,31 +44,30 @@ function probes(...value) {
     return Object.freeze(value);
 }
 const RETIRED_MODULES = Object.freeze([
+    'server/index.js',
+    'server/modules/groupmate_reply_route.js',
     'server/modules/web_route.js',
     'server/modules/user.js',
     'server/modules/prompts.js',
     'server/modules/guoba.js',
     'server/modules/setting_view.js',
     'server/modules/user_data.js',
+    'server/static',
     'src/runtime/web-session-registry.ts'
 ]);
 const REQUIRED = Object.freeze({
-    'server/index.js': probes(['webSurfaceEdges', 'render_route_registered', 'await server.register(groupMateReplyRoute)']),
     'utils/prompts.js': probes(['unvalidatedPromptNames', 'sink_guard', 'const safe = safePromptName(name) if (!safe) throw new TypeError'], ['unvalidatedPromptNames', 'save_uses_stem', 'const stem = promptFileStem(name)']),
     'apps/prompts.js': probes(['unvalidatedPromptNames', 'shared_title_guard', 'if (!safePromptName(title)) {']),
-    'utils/common.js': probes(['unguardedPathSinks', 'user_cache_actor_guard', "const actor = safeActorId(user) if (!actor) throw new TypeError('user cache id is invalid')"]),
-    'src/runtime/web-request-guards.ts': probes(['unboundedOutboundProxy', 'relay_allow_list_closed', "Object.freeze({ 'api/config/data': Object.freeze(['GET', 'POST']), 'api/home/data': Object.freeze(['GET']), 'api/plugin/list': Object.freeze(['GET']) })"], ['unboundedOutboundProxy', 'relay_allow_list_own_property', 'if (!Object.hasOwn(GUOBA_RELAY_ALLOWED_ENDPOINTS, path)) return null'], ['unboundedOutboundProxy', 'relay_config_keys_closed', "Object.freeze(['system.bot', 'system.redis', 'system.other'])"], ['unboundedOutboundProxy', 'relay_config_key_own_property', "if (!Object.hasOwn(data, 'key')) return false"])
+    'utils/common.js': probes(['unguardedPathSinks', 'user_cache_actor_guard', "const actor = safeActorId(user) if (!actor) throw new TypeError('user cache id is invalid')"])
 });
 function forbidden(...value) {
     return Object.freeze(value);
 }
 const FORBIDDEN = Object.freeze({
-    'server/index.js': forbidden(['webSurfaceEdges', 'legacy_credentials', /CHATGPT:(?:BING_TOKENS|TOKEN)\b/], ['webSurfaceEdges', 'raw_config_response', /chatConfig:\s*(?:Config\b|\{\s*\.\.\.Config\b)/], ['webSurfaceEdges', 'raw_config_change', /\b(?:old|new):\s*(?:Config\[|value\b)/], ['webSurfaceEdges', 'media_relay_entry', /\bmediaLink\b/], ['webSurfaceEdges', 'media_relay_command', /\bpost_(?:login|command)\b/], ['webSurfaceEdges', 'media_relay_client', /(?:\bfrom\s*|\b(?:import|require)\s*\(\s*)['"]ws['"]/], ['unauthenticatedEffects', 'retired_admin_route', /server\.(?:post|get)\(\s*['"]\/(?:sysconfig|saveconfig|cache|cleanCache|page|help|ws|serverTest|login|quick|guobaApi|guobaLogin|addPrompt|deletePrompt|usePrompt|getPromptList|settingView|userData|deleteUser|changePassword)['"]/], ['webSurfaceEdges', 'retired_fastify_plugin', /@fastify\/(?:cookie|cors|static|websocket)/], ['unguardedPathSinks', 'raw_body_entry_path', /path\.join\([^)]*body\.(entry|code)/], ['unguardedPathSinks', 'raw_body_qq_cache', /(getUserData|setUserData)\(body\.qq/], ['sessionRegistryDefects', 'retired_bot_broadcast', /Bot\.on\(\s*['"]message['"]/]),
     'utils/prompts.js': forbidden(['unvalidatedPromptNames', 'raw_name_path', /path\.join\(promptsDirectory, `\$\{name\}\.txt`\)/])
 });
 const EDGES = Object.freeze({
-    'utils/config.js': probes(['webSurfaceEdges', 'toolbox_default_off', 'enableToolbox: false']),
-    'server/modules/groupmate_reply_route.js': probes(['webSurfaceEdges', 'render_route_no_store', "'Cache-Control', 'no-store'"], ['webSurfaceEdges', 'render_route_csp', "'Content-Security-Policy',"], ['webSurfaceEdges', 'render_route_csprng_token', 'const bytes = randomBytes(16)'])
+    'utils/config.js': probes(['webSurfaceEdges', 'toolbox_default_off', 'enableToolbox: false'])
 });
 export async function auditPhase12WebSecurity(projectRoot, options = {}) {
     const root = validateRoot(projectRoot);

@@ -90,8 +90,7 @@ export function buildEntertainmentButtonContent() {
         ],
         [
             button('翻译', '#翻译', false),
-            button('OCR', '#ocr', false),
-            button('截图', '#url:', false)
+            button('OCR', '#ocr', false)
         ]
     ]);
 }

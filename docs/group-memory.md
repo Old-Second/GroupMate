@@ -46,6 +46,8 @@
 
 `apps/memory.js` 仅保留 Yunzai 插件发现与文件送达接口；实现以 `src/runtime/GroupMemory.ts` 为唯一来源，由本地 TypeScript 构建生成 `dist/`，远端无需编译。
 
+群认知档案（`cognition.sqlite`）与策略库（`GroupMemoryPolicy.ts`）均接入统一的 SQLite WAL 限额与关闭截断检查点（`src/runtime/sqlite-runtime-pragma.ts`）；群认知默认于每日凌晨 `03:30` 按天全量归纳并按需顺序分片，私聊画像严格保持私聊隔离不泄漏进群聊，且与 canonical 记忆召回并行时保留独立预算槽位。
+
 
 群文化提案默认开启，可使用：
 

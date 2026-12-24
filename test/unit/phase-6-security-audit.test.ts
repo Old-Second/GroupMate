@@ -225,12 +225,12 @@ test('security audit rejects auth-after-read, non-thin scripts and source/dist d
   assert.equal(mismatch.passed, false)
 })
 
-test('security audit treats a server static diff as a forbidden production edge', async () => {
+test('security audit treats reintroduced server static assets as a forbidden production edge', async () => {
   const result = await auditPhase6SecurityBoundaries(root, {
     skipSourceDistCheck: true,
     skipGitDiffCheck: true,
     serverStaticChanged: true
   })
-  assert.ok(result.forbiddenProductionEdges.includes('server/static:changed'))
+  assert.ok(result.forbiddenProductionEdges.includes('server/static:present'))
   assert.equal(result.passed, false)
 })

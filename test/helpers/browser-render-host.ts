@@ -17,7 +17,7 @@ const code = ts.transpileModule(source, {
 }).outputText
 const loadManager = new Function('require', 'exports', 'logger', code)
 
-export function browserRenderHost (puppeteer: { connect(): Promise<unknown>, launch(): Promise<unknown> }) {
+export function browserRenderHost (puppeteer: { connect?: () => Promise<unknown>, launch(): Promise<unknown> }) {
   const logs: unknown[] = []
   const logger = { mark: () => undefined, error: () => undefined, info: (event: unknown) => logs.push(event) }
   const Config = { chromeTimeoutMS: 120_000, closeBrowserAfterRender: true }

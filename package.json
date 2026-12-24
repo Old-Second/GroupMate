@@ -19,7 +19,7 @@
     "lint:prune": "eslint . --prune-suppressions",
     "test": "pnpm run build && node --test --test-concurrency=1 test/unit/*.test.js test/characterization/*.test.js && pnpm run test:ts",
     "test:unit": "pnpm run build && node --test --test-concurrency=1 test/unit/*.test.js && pnpm run test:ts",
-    "test:ts": "tsc -p tsconfig.test.json && node --test --test-concurrency=1 .test-dist/test/unit/*.test.js",
+    "test:ts": "node -e \"import('node:fs').then(fs=>fs.rmSync('.test-dist',{recursive:true,force:true}))\" && tsc -p tsconfig.test.json && node --test --test-concurrency=1 .test-dist/test/unit/*.test.js && node -e \"import('node:fs').then(fs=>fs.rmSync('.test-dist',{recursive:true,force:true}))\"",
     "test:characterization": "node --test --test-concurrency=1 test/characterization/*.test.js",
     "test:resources:phase6": "pnpm run build && node scripts/measure-phase-6-resources.mjs",
     "test:redis:phase6": "pnpm run build && node scripts/smoke-phase-6-redis.mjs",
@@ -35,18 +35,12 @@
     "test:online:openai": "node scripts/smoke-openai-compatible.mjs"
   },
   "dependencies": {
-    "diff": "^5.1.0",
     "emoji-strip": "^1.0.1",
     "eventsource-parser": "^1.0.0",
-    "fastify": "^4.18.0",
-    "form-data": "^4.0.0",
     "https-proxy-agent": "7.0.1",
-    "keyv-file": "^0.2.0",
     "lodash": "^4.17.21",
     "microsoft-cognitiveservices-speech-sdk": "1.32.0",
-    "node-fetch": "^3.3.1",
-    "random": "^4.1.0",
-    "undici": "^5.21.0"
+    "node-fetch": "^3.3.1"
   },
   "optionalDependencies": {
     "@node-rs/jieba": "^1.6.2",
@@ -55,8 +49,6 @@
   "devDependencies": {
     "@types/node": "22.14.0",
     "eslint": "^10.13.0",
-    "ts-node": "^10.9.1",
-    "ts-node-register": "^1.0.0",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.72.1"
   }

@@ -5,7 +5,7 @@ import { generateHello } from '../utils/randomMessage.js'
 import { generateVitsAudio } from '../utils/tts.js'
 import fs from 'fs'
 import { emojiRegex } from '../dist/runtime/emoji-kitchen.js'
-import { getImageOcrText, getImg, makeForwardMsg, mkdirs, render, renderUrl } from '../utils/common.js'
+import { getImageOcrText, getImg, makeForwardMsg, mkdirs, render } from '../utils/common.js'
 import uploadRecord from '../utils/uploadRecord.js'
 import { makeWordcloud } from '../dist/runtime/wordcloud.js'
 import { translate, translateLangSupports } from '../dist/runtime/translation-service.js'
@@ -20,7 +20,6 @@ import {
   GREETING_HELP_TEXT,
   applyGreetingSettingsCommand,
   formatTranslateHelp,
-  normalizeScreenshotUrl,
   resolveEmojiComboUrl,
   resolveLatestWordcloudHours,
   resolveNamedWordcloudDurationHours
@@ -75,10 +74,6 @@ export class Entertainment extends plugin {
         {
           reg: '^#ocr',
           fnc: 'ocr'
-        },
-        {
-          reg: '^#url(：|:)',
-          fnc: 'screenshotUrl'
         },
       ]
     })
@@ -460,29 +455,5 @@ export class Entertainment extends plugin {
     }
     await this.reply(result.reply)
     return false
-  }
-
-  async screenshotUrl (e) {
-    let href
-    try {
-      href = normalizeScreenshotUrl(e.msg)
-      if (href === null) return false
-      await this.reply(
-        await renderUrl(
-          e, href,
-          {
-            retType: 'base64',
-            Viewport: {
-              width: Config.chatViewWidth,
-              height: parseInt(Config.chatViewWidth * 0.56)
-            },
-            deviceScaleFactor: parseFloat(Config.cloudDPR)
-          }
-        ),
-        e.isGroup && Config.quoteReply)
-    } catch {
-      await this.reply('无效url:' + (href ?? e.msg.replace(/^#url(：|:)/, '')))
-    }
-    return true
   }
 }

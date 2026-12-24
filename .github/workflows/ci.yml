@@ -22,16 +22,11 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: pnpm
-      # 不能加 --no-optional：ajv-formats 把 ajv 声明为可选 peer，跳过后
-      # .pnpm/ajv-formats@2.1.1_ajv@8.12.0 里不会链入 ajv，Fastify 的
-      # error serializer 一加载就 Cannot find module 'ajv/dist/compile/codegen'
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm run lint
       - run: pnpm test
       - run: node scripts/check-dist-drift.mjs
       - name: syntax check entry points
         run: |
-          for file in index.js guoba.support.js apps/*.js scripts/*.mjs; do
-            node --check "$file"
-          done
+          node -e "import('node:fs').then(async fs=>{const path=await import('node:path');const {spawnSync}=await import('node:child_process');const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(d,e.name)):e.name.endsWith('.js')||e.name.endsWith('.mjs')?[path.join(d,e.name)]:[]);const files=['index.js','guoba.support.js',...walk('apps'),...walk('utils'),...walk('scripts')];for(const f of files){const r=spawnSync(process.execPath,['--check',f],{stdio:'inherit'});if(r.status!==0)process.exit(r.status??1)}})"
       - run: git diff --check "$(git rev-list --max-parents=0 HEAD)"..HEAD

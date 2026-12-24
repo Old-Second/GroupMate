@@ -1,18 +1,12 @@
 import lodash from 'lodash'
 import fs from 'node:fs'
 import path from 'node:path'
-import yaml from 'yaml'
 import puppeteer from '../../../lib/puppeteer/puppeteer.js'
 import common from '../../../lib/common/common.js'
 import { Config } from './config.js'
 import { speakers as vitsRoleList } from './tts.js'
 import { supportConfigurations as voxRoleList } from './tts/voicevox.js'
 import { supportConfigurations as azureRoleList } from './tts/microsoft-azure.js'
-import {
-  createBrowserReleaseLog,
-  releaseBrowserAfterRender
-} from '../dist/runtime/browser-release.js'
-import { createChatErrorLog } from '../dist/runtime/safe-chat-logging.js'
 import { safeActorId } from '../dist/runtime/web-request-guards.js'
 import fetch, { FormData, fileFromSync } from 'node-fetch'
 import https from 'https'
@@ -24,23 +18,6 @@ export {
   parseDuration,
   wrapTextByLanguage
 } from '../dist/runtime/common-text-helpers.js'
-let _puppeteer
-try {
-  const Puppeteer = (await import('../../../renderers/puppeteer/lib/puppeteer.js')).default
-  let puppeteerCfg = {}
-  let configFile = './renderers/puppeteer/config.yaml'
-  if (fs.existsSync(configFile)) {
-    try {
-      puppeteerCfg = yaml.parse(fs.readFileSync(configFile, 'utf8'))
-    } catch (e) {
-      puppeteerCfg = {}
-    }
-  }
-  _puppeteer = new Puppeteer(puppeteerCfg)
-} catch (e) {
-  logger.debug('未能加载puppeteer，尝试降级到Yunzai的puppeteer尝试')
-  _puppeteer = puppeteer
-}
 
 let localIP = ''
 
@@ -121,85 +98,6 @@ export async function render (e, pluginKey, htmlPath, data = {}, renderCfg = {})
   }
   // 截图
   let base64 = await puppeteer.screenshot(`${pluginKey}/${htmlPath}`, data)
-  if (renderCfg.retType === 'base64') {
-    return base64
-  }
-  let ret = true
-  if (base64) {
-    ret = await e.reply(base64)
-  }
-  return renderCfg.retType === 'msgId' ? ret : true
-}
-
-export async function renderUrl (e, url, renderCfg = {}) {
-  // 云渲染
-  if (Config.cloudRender) {
-    url = url.replace(`127.0.0.1:${Config.serverPort || 3321}`, Config.serverHost || `${await getPublicIP()}:${Config.serverPort || 3321}`)
-    const cloudUrl = new URL(Config.cloudTranscode)
-    const resultres = await fetch(`${cloudUrl.href}screenshot`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        url,
-        option: {
-          width: renderCfg.Viewport.width || 1280,
-          height: renderCfg.Viewport.height || 720,
-          timeout: 120000,
-          waitUtil: renderCfg.waitUtil || 'networkidle2',
-          wait: renderCfg.wait || 1000,
-          func: renderCfg.func || '',
-          dpr: renderCfg.deviceScaleFactor || 1
-        },
-        type: 'image'
-      })
-    })
-    if (resultres.ok) {
-      const buff = Buffer.from(await resultres.arrayBuffer())
-      if (buff) {
-        const base64 = segment.image(buff)
-        if (renderCfg.retType === 'base64') {
-          return base64
-        }
-        let ret = true
-        if (base64) {
-          ret = await e.reply(base64)
-        }
-        return renderCfg.retType === 'msgId' ? ret : true
-      }
-    }
-  }
-
-  let page
-  let base64
-  try {
-    await _puppeteer.browserInit()
-    page = await _puppeteer.browser.newPage()
-    await page.setViewport(renderCfg.Viewport || {
-      width: 1280,
-      height: 720
-    })
-    await page.goto(url, { timeout: 120000, waitUntil: 'networkidle0' })
-    const buff = await page.screenshot({ fullPage: true })
-    const imageBase64 = Buffer.from(buff).toString('base64')
-    base64 = segment.image(`base64://${imageBase64}`)
-  } catch (error) {
-    logger.error(createChatErrorLog({ mode: 'picture', error }))
-  } finally {
-    await page?.close().catch(error => {
-      logger.warn(createChatErrorLog({ mode: 'picture_cleanup', error }))
-    })
-    if (Config.closeBrowserAfterRender && _puppeteer.browser) {
-      const releaseResult = await releaseBrowserAfterRender({
-        browser: _puppeteer.browser,
-        reportFailure: (error) => logger.warn(createChatErrorLog({ mode: 'picture_cleanup', error }))
-      })
-      if (Config.debug) logger.info(createBrowserReleaseLog(releaseResult))
-      if (releaseResult !== 'failed') _puppeteer.browser = false
-    }
-  }
-
   if (renderCfg.retType === 'base64') {
     return base64
   }

@@ -61,7 +61,7 @@ test('typed button content preserves chat management mode and entertainment rows
   ])
   assert.deepEqual(rows(buildEntertainmentButtonContent()), [
     ['今日词云|#今日词云|true', '最新词云|#最新词云|false', '我的词云|#我的今日词云|true'],
-    ['翻译|#翻译|false', 'OCR|#ocr|false', '截图|#url:|false']
+    ['翻译|#翻译|false', 'OCR|#ocr|false']
   ])
 })
 

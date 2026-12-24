@@ -3,7 +3,6 @@ import { test } from 'node:test'
 import {
   applyGreetingSettingsCommand,
   formatTranslateHelp,
-  normalizeScreenshotUrl,
   resolveEmojiComboUrl,
   resolveLatestWordcloudHours,
   resolveNamedWordcloudDurationHours
@@ -26,7 +25,7 @@ test('greeting settings command helper validates group ids, clamps interval/prob
   assert.deepEqual(deleted.next?.initiativeChatGroups, ['987654321'])
 })
 
-test('wordcloud, emoji combo, translate help, and screenshot url helpers behave predictably', () => {
+test('wordcloud, emoji combo, and translate help helpers behave predictably', () => {
   assert.deepEqual(resolveLatestWordcloudHours('#词云'), { ok: true, hours: 12 })
   assert.deepEqual(resolveLatestWordcloudHours('#词云30h'), { ok: false, hours: 30 })
 
@@ -43,7 +42,5 @@ test('wordcloud, emoji combo, translate help, and screenshot url helpers behave 
   assert.equal(combo?.url, 'https://www.gstatic.com/android/keyboard/emojikitchen/20201001/u1f600/u1f600_u1f431.png')
   assert.equal(resolveEmojiComboUrl('😀😀', {}, 'https://example.invalid'), null)
 
-  assert.equal(normalizeScreenshotUrl('#url:example.com'), 'http://example.com/')
-  assert.equal(normalizeScreenshotUrl('#url:'), null)
   assert.match(formatTranslateHelp('英，日'), /英，日/)
 })

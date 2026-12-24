@@ -60,7 +60,10 @@ export default [
     ignores: [
       'dist/**',
       '.test-dist/**',
-      'server/static/**',
+      '.superpowers/**',
+      'docs/superpowers/**',
+      'docs/research/**',
+      'data/**',
       'resources/**',
       '**/*.min.js'
     ]

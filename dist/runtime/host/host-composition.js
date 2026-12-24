@@ -187,7 +187,7 @@ export async function bootstrapGroupMateHost(dependencies) {
         manager: dependencies.loadBrowserManager,
         fetch: dependencies.fetch,
         template: dependencies.readTextFileSync(resolvePluginPath('resources/reply/groupmate.html')),
-        live2dDirectory: resolvePluginPath('server/static/live2d'),
+        live2dDirectory: '',
         logger: runtimeLogger,
         browserPorts
     });

@@ -63,21 +63,18 @@ test('typed picture renderer preserves one-shot low-memory release behavior with
 })
 
 test('local Chromium rendering always closes its page and optionally its browser', async () => {
-  const source = await readFile(new URL('../../utils/common.js', import.meta.url), 'utf8')
-
-  const releaseImport = source.match(
-    /import\s*\{(?<names>[^}]*)\}\s*from '\.\.\/dist\/runtime\/browser-release\.js'/
+  const source = await readFile(
+    new URL('../../src/runtime/presentation/browser-render-ports.ts', import.meta.url),
+    'utf8'
   )
-  assert.ok(releaseImport)
-  assert.match(releaseImport.groups.names, /\breleaseBrowserAfterRender\b/)
-  assert.match(releaseImport.groups.names, /\bcreateBrowserReleaseLog\b/)
+
+  assert.match(source, /\breleaseBrowserAfterRender\b/)
+  assert.match(source, /\bcreateBrowserReleaseLog\b/)
   assert.match(source, /finally\s*\{/)
-  assert.match(source, /await page\?\.close\(\)/)
-  assert.match(source, /if \(Config\.closeBrowserAfterRender && _puppeteer\.browser\)/)
-  assert.match(source, /await releaseBrowserAfterRender\(\{/)
-  assert.match(source, /logger\.info\(createBrowserReleaseLog\(releaseResult\)\)/)
-  assert.doesNotMatch(source, /_puppeteer\.browser\.close\(\)/)
-  assert.doesNotMatch(source, /\$\{url\}图片生成失败/)
+  assert.match(source, /closePageWithinBoundary\(page\)/)
+  assert.match(source, /releaseBrowserAfterRender\(\{/)
+  assert.match(source, /createBrowserReleaseLog\(outcome\)/)
+  assert.doesNotMatch(source, /browser\.close\(\)/)
 })
 
 test('low-memory browser cleanup is present in defaults, example config, and Guoba', async () => {

@@ -14,13 +14,12 @@ const imports = new Map([
   ['../utils/config.js', moduleUrl('export const Config = {}, supportedConfigKeys = []')],
   ['../utils/common.js', moduleUrl(`
     export const { formatDuration, getAzureRoleList, getPublicIP, getUserReplySetting, getVitsRoleList,
-      getVoicevoxRoleList, parseDuration, renderUrl, randomString } = {}
+      getVoicevoxRoleList, parseDuration, randomString } = {}
     export const makeForwardMsg = (_, lines) => lines.join('\\n')
   `)],
   ['../utils/tts.js', moduleUrl('export const { convertSpeaker, speakers } = {}')],
   ['../utils/tts/voicevox.js', unused],
   ['../utils/tts/microsoft-azure.js', unused],
-  ['../server/index.js', moduleUrl('export const { runServer, stopServer } = {}')],
   ['md5', unused], ['node-fetch', unused], ['path', 'node:path'], ['fs', 'node:fs']
 ])
 

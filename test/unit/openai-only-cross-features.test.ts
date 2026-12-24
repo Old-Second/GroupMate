@@ -63,7 +63,7 @@ test('prompt, history, buttons and entertainment expose no removed provider path
   )
 
   const entertainment = sources[3]
-  for (const marker of ["fnc: 'translate'", "fnc: 'ocr'", "fnc: 'screenshotUrl'", "fnc: 'wordcloud_new'"]) {
+  for (const marker of ["fnc: 'translate'", "fnc: 'ocr'", "fnc: 'wordcloud_new'"]) {
     assert.equal(entertainment.includes(marker), true, `${marker} must remain`)
   }
   assert.doesNotMatch(entertainment, /translateSource|\bVQA\b|图片识别|识图/i)

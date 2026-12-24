@@ -54,11 +54,6 @@
       "count": 2
     }
   },
-  "src/runtime/SunoDiagnostics.ts": {
-    "no-empty": {
-      "count": 1
-    }
-  },
   "src/runtime/agent-service-bridge.ts": {
     "no-empty": {
       "count": 6

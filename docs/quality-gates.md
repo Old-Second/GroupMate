@@ -6,10 +6,10 @@
 
 | 闸门 | 命令 | 覆盖范围 |
 | --- | --- | --- |
-| Lint | `pnpm run lint` | `src/`、`test/`、`apps/`、`client/`、`model/`、`utils/`、`server/`（不含 `server/static/`）、`scripts/`、根入口文件 |
-| 离线测试 | `pnpm test` | 先 `tsc` 编译 `src/` 与测试，再以单并发运行 `node:test` 全量离线套件 |
-| `dist/` 漂移 | `node scripts/check-dist-drift.mjs` | 已提交的 `dist/` 是否与当前 `src/` 的编译结果一致 |
-| 入口语法 | `node --check`（`index.js`、`guoba.support.js`、`apps/*.js`、`scripts/*.mjs`） | 不进入默认测试的脚本入口 |
+| Lint | `pnpm run lint` | `src/`、`test/`、`apps/`、`utils/`、`scripts/`、根入口文件（`eslint.config.js` 自动忽略本地工作目录 `.superpowers/`、`docs/superpowers/`、`docs/research/`、`data/`） |
+| 离线测试 | `pnpm test` | 先 `tsc` 编译 `src/` 与测试（`test:ts` 前后自动清理 `.test-dist`），再以单并发运行 `node:test` 全量离线套件 |
+| `dist/` 漂移 | `node scripts/check-dist-drift.mjs` | 已提交的 `dist/` 是否与当前 `src/` 的编译结果一致，并校验 `src/` 与 `dist/` 1:1 映射无孤儿文件 |
+| 入口语法 | `node --check`（`index.js`、`guoba.support.js`、`apps/**/*.js`、`utils/**/*.js`、`scripts/**/*.{js,mjs}`） | 不进入默认测试的脚本入口 |
 | 空白错误 | `git diff --check` | 全历史范围的空白错误 |
 
 ## Lint 规则与空 catch 政策
@@ -40,7 +40,7 @@
 | 入口 | 为什么手动 |
 | --- | --- |
 | `pnpm run verify:phase6` / `verify:phase7` / `verify:phase7b` / `verify:phase7c` / `verify:phase7d` | 阶段验收编排，会重跑整套构建与测试并派生带 RSS 阈值的子进程，耗时数分钟且结果依赖宿主内存 |
-| `pnpm run verify:phase12` | 单独复核可选 Web 服务的构建、类型、路由行为和静态保护检查。CI 已包含这些离线用例。路由用 Fastify 注入请求，宿主、QQ、Redis 和锅巴均用替身，不会启动外部监听 |
+| `pnpm run verify:phase12` | 单独复核永久退役墓碑与活跃 QQ 路径守卫（构建、类型检查、退役哨兵与静态安全审计）。CI 已包含这些离线用例 |
 | `pnpm run test:resources:phase6` / `test:resources:phase7` | 直接断言 RSS 上限（20–50 MiB），共享 CI 机器上不稳定 |
 | `node scripts/measure-memory.mjs` | Phase 5 的 RSS 测量对，同样依赖宿主内存；CI 只做语法检查 |
 | `pnpm run test:redis:phase6` | 需要 `GROUPMATE_REDIS_URL`；没有配置时只会返回 `skipped`，进 CI 不产生信号 |

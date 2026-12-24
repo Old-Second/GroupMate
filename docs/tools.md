@@ -5,16 +5,17 @@
 | 能力 | 工具 | 必要条件 |
 | --- | --- | --- |
 | 网络查询 | search、searchImage、website、github、searchMusic、searchVideo | 相应公网服务可用；配置需要密钥的搜索后端时须提供对应密钥 |
-| 天气、群成员 | weather、queryUserinfo | 天气需要高德 Key；群成员查询限当前群可访问成员 |
-| 图片、头像 | sendPicture、sendAvatar | 当前请求明确要求图片操作；地址可下载且符合公网、类型和大小限制 |
-| 绘图、处理、识别 | draw、processPicture、imageCaption | 绘图适配器或 ap-plugin 入口；处理/识别需要有效的 HTTPS 扩展服务根地址 |
+| 表情包与互动 | searchStickers、sendSticker、reactToMessage、saveNote | 群表情池有就绪项时开放搜索与发图（`asface` 本地单张上限 16 MiB，已拦截表情保留磁盘记录防复审）；`reactToMessage` 仅限群聊；`saveNote` 面向所有用户 |
+| 文档与视频阅读 | readDocument、readBilibiliVideo | `readDocument` 依赖 `enableDeepSeekOcr` 开启（非文本二进制上限 16 MiB）；`readBilibiliVideo` 自动解析 `b23.tv` 重定向 |
+| 绘图、处理、识别 | draw、processPicture、imageCaption | 绘图适配器或 ap-plugin 入口；处理需要有效 HTTPS 扩展服务；`imageCaption` 未配 `extraUrl` 时自动回落至当前 OpenAI-compatible 视觉模型，并支持 `#<id>` 回看本会话懒加载历史图片 |
+| 天气、群成员 | weather、queryUserinfo | `weather` 无 `amapKey` 或海外城市查无地区时自动免 Key 降级至 Open-Meteo；群成员查询限当前群可访问成员 |
 | 游戏面板 | queryGenshin、queryStarRail | 游戏适配器或对应 miao-plugin 入口，以及可查询的游戏资料 |
-| 其他媒体 | sendMusic、sendVideo、sendAudioMessage、sendDice、sendRPS | 明确请求；音乐/视频使用已查到的标识；语音需要配置的合成适配器 |
+| 其他媒体 | sendMusic、sendVideo、sendAudioMessage、sendDice、sendRPS | 明确请求；`sendMusic` 卡片确定失败时降级直链；`sendVideo` 遇 B 站 `-412` 自动刷新 `buvid` 重试；语音需要配置的合成适配器 |
 | 群管理与转发 | editCard、jinyan、kickOut、setTitle、handleMsg、sendMessage | 明确操作和目标、当前身份与机器人实际权限；跨会话发送还受独立配置限制 |
 | 随机选择与分组 | randomChoice | 用户提供 2～50 个不同选项；无需联网或额外配置 |
 | 日期、时区、单位 | dateTime、unitConvert | 纯本地计算；时间使用具体日期和 IANA 时区，单位须同维度 |
 | 群投票与统计 | groupPoll | 当前群现有成员可创建、投自己的票；发起人或当前管理员可结算、取消 |
-| 提醒与倒计时 | scheduledTask | 当前群、Redis 可用；支持一次提醒和有限次数的间隔提醒，可查询和取消 |
+| 提醒与倒计时 | scheduledTask | 当前群、Redis 可用；支持一次提醒、有限次数间隔提醒及基于已结算唯一胜出投票的 `fromPollId` 后续提醒，可查询和取消 |
 
 缺少绘图、游戏、天气、识别或处理依赖时，不向模型提供相应能力。无效的可选图片服务地址不会阻断其他工具。入口存在只表示具备调用条件，不保证第三方服务或账户当前可用。
 

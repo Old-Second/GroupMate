@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
-import { releaseBrowserAfterRender } from '../../src/runtime/browser-release.js'
+import { rememberBrowserConnection, releaseBrowserAfterRender } from '../../src/runtime/browser-release.js'
 import { browserRenderHost } from '../helpers/browser-render-host.js'
 
 // These are explicit API calls, separate from the renderer's normal finally path.
@@ -13,12 +13,19 @@ test('closing the browser manager detaches a borrowed connection without closing
     close: async () => { closed++ },
     disconnect: async () => { disconnected++ }
   })
+  let launched = 0
+  const owned = Object.assign(new EventEmitter(), {
+    process: () => ({ pid: 1 }),
+    close: async () => undefined
+  })
   const { manager } = browserRenderHost({
-    connect: async () => shared,
-    launch: async () => assert.fail('unexpected launch')
+    connect: async () => assert.fail('unexpected unauthenticated connect'),
+    launch: async () => { launched++; return owned }
   })
   assert.ok('getBrowser' in manager && typeof manager.getBrowser === 'function')
-  assert.equal(await manager.getBrowser(), shared)
+  assert.equal(await manager.getBrowser(), owned)
+  assert.equal(launched, 1)
+  ;(manager as { browser: unknown }).browser = rememberBrowserConnection(shared)
   await manager.close()
   await manager.close()
   assert.deepEqual({ closed, disconnected }, { closed: 0, disconnected: 1 })
@@ -46,10 +53,10 @@ test('borrowed legacy handles without process metadata and racing closes disconn
     disconnect: async () => { disconnects++ }
   })
   const { manager } = browserRenderHost({
-    connect: async () => connection,
+    connect: async () => assert.fail('unexpected unauthenticated connect'),
     launch: async () => assert.fail('unexpected launch')
   })
-  await manager.getBrowser()
+  ;(manager as { browser: unknown }).browser = rememberBrowserConnection(connection)
   await Promise.all([manager.close(), manager.close()])
   assert.equal(closes, 0)
   assert.equal(disconnects, 1)

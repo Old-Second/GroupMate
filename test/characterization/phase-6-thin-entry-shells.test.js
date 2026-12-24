@@ -91,7 +91,7 @@ test('chat BYM and approval shells preserve metadata rules and delegate one-for-
   assert.equal(bymClass.name?.text, 'bym')
   assert.deepEqual(methodNames(bymClass), ['bym'])
   assert.match(bym.source, /name:\s*'ChatGPT-Plugin 伪人bym'/)
-  assert.match(bym.source, /event:\s*'message'/)
+  assert.match(bym.source, /event:\s*'message\.group'/)
   assert.match(bym.source, /priority:\s*5000/)
   assert.match(bym.source, /priority:\s*'-1000000'/)
   assert.match(bym.source, /reg:\s*'\^\[\^#\]\[\\\\s\\\\S\]\*'/)

@@ -222,6 +222,7 @@ test('concurrent local and remote captures release the connection only after bot
     let releases = 0
     let closes = 0
     const browser = Object.assign(new EventEmitter(), {
+      process: () => ({ pid: 123 }),
       newPage: async () => {
         const first = pages++ === 0
         return pageFor(async () => {
@@ -230,10 +231,13 @@ test('concurrent local and remote captures release the connection only after bot
           return await pending.promise
         }, async () => { closes++ })
       },
-      disconnect: async () => { releases++ },
-      close: async () => assert.fail('shared process')
+      disconnect: async () => assert.fail('owned process'),
+      close: async () => { releases++ }
     })
-    const host = browserRenderHost({ connect: async () => browser, launch: async () => assert.fail() })
+    const host = browserRenderHost({
+      connect: async () => assert.fail('unexpected connect'),
+      launch: async () => browser
+    })
     host.Config.closeBrowserAfterRender = false
     const controller = new AbortController()
     const local = host.local.render(localRequest, controller.signal)
@@ -254,14 +258,19 @@ test('timeout while releasing never starts a second operation or lets a late rej
   let attempts = 0
   let pages = 0
   const browser = Object.assign(new EventEmitter(), {
+    process: () => ({ pid: 123 }),
     newPage: async () => {
       pages++
       return pageFor(async () => pixels, async () => undefined)
     },
     connected: true,
-    disconnect: async () => { attempts++; return await pending.promise }
+    close: async () => { attempts++; return await pending.promise },
+    disconnect: async () => assert.fail('owned process')
   })
-  const host = browserRenderHost({ connect: async () => browser, launch: async () => assert.fail() })
+  const host = browserRenderHost({
+    connect: async () => assert.fail('unexpected connect'),
+    launch: async () => browser
+  })
   const rendered = host.local.render(localRequest)
   await nextTurn()
   assert.equal(attempts, 1)
@@ -280,6 +289,7 @@ test('persistent captures retry only confirmed open pages and retire an unusable
     let released = 0
     let open = true
     const browser = Object.assign(new EventEmitter(), {
+      process: () => ({ pid: 123 }),
       newPage: async () => ({
         ...pageFor(async () => pixels, async () => {
           attempts++
@@ -289,10 +299,13 @@ test('persistent captures retry only confirmed open pages and retire an unusable
         }),
         ...(failure === 'unknown' ? {} : { isClosed: () => !open })
       }),
-      disconnect: async () => { released++ },
-      close: async () => assert.fail('shared process')
+      disconnect: async () => assert.fail('owned process'),
+      close: async () => { released++ }
     })
-    const host = browserRenderHost({ connect: async () => browser, launch: async () => assert.fail() })
+    const host = browserRenderHost({
+      connect: async () => assert.fail('unexpected connect'),
+      launch: async () => browser
+    })
     assert.equal((await host.local.render({ ...localRequest, closeBrowserAfterRender: false })).kind, 'rendered')
     assert.equal(attempts, failure === 'transient' || failure === 'persistent' ? 2 : 1)
     assert.equal(released, failure === 'persistent' || failure === 'unknown' ? 1 : 0)
@@ -308,13 +321,18 @@ test('a timed-out page close retires the lease without repeating a late rejectio
   let attempts = 0
   let released = 0
   const browser = Object.assign(new EventEmitter(), {
+    process: () => ({ pid: 123 }),
     newPage: async () => ({
       ...pageFor(async () => pixels, async () => { attempts++; return await pending.promise }),
       isClosed: () => false
     }),
-    disconnect: async () => { released++ }
+    close: async () => { released++ },
+    disconnect: async () => assert.fail('owned process')
   })
-  const host = browserRenderHost({ connect: async () => browser, launch: async () => assert.fail() })
+  const host = browserRenderHost({
+    connect: async () => assert.fail('unexpected connect'),
+    launch: async () => browser
+  })
   const rendered = host.local.render({ ...localRequest, closeBrowserAfterRender: false })
   await nextTurn()
   assert.equal(attempts, 1)

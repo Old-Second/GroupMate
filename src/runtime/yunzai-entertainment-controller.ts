@@ -151,15 +151,6 @@ export function resolveEmojiComboUrl (
   return { left, right, url }
 }
 
-export function normalizeScreenshotUrl (msg: string): string | null {
-  let raw = msg.replace(/^#url(：|:)/, '')
-  if (raw.length === 0) return null
-  if (!raw.startsWith('http://') && !raw.startsWith('https://')) {
-    raw = 'http://' + raw
-  }
-  return new URL(raw).href
-}
-
 export function formatTranslateHelp (langLabels: string): string {
   return `支持以下语种的翻译：\n${langLabels}\n在使用本工具时，请采用简写的方式描述目标语言。此外，可以引用消息或图片来进行翻译。\n示例：\n1. #gpt翻英 你好\n2. #gpt翻中 你好\n3. #gpt翻译 hello`
 }

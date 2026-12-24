@@ -57,14 +57,29 @@ export function checkDistDrift (options: DistDriftGateOptions = {}): DistDriftGa
     })
   }
   const lines = status.stdout.split('\n').map(line => line.trim()).filter(line => line !== '')
-  if (lines.length === 0) {
+  const trackedDist = tracked.stdout.split('\n').map(line => line.trim()).filter(line => line.endsWith('.js'))
+  const orphans: string[] = []
+  const srcCheck = runGit(['ls-files', '--', 'src'])
+  if (srcCheck.status === 0 && srcCheck.stdout.trim() !== '') {
+    const srcJsSet = new Set(
+      srcCheck.stdout.split('\n')
+        .map(line => line.trim())
+        .filter(line => line.startsWith('src/') && line.endsWith('.ts') && !line.endsWith('.d.ts'))
+        .map(line => `dist/${line.slice('src/'.length, -3)}.js`)
+    )
+    for (const distPath of trackedDist) {
+      if (!srcJsSet.has(distPath)) orphans.push(`ORPHAN ${distPath}`)
+    }
+  }
+  const combined = [...lines, ...orphans]
+  if (combined.length === 0) {
     return Object.freeze({ passed: true, reason: 'clean', paths: Object.freeze([]), truncated: 0 })
   }
   return Object.freeze({
     passed: false,
     reason: 'drifted',
-    paths: Object.freeze(lines.slice(0, MAX_REPORTED_PATHS)),
-    truncated: Math.max(0, lines.length - MAX_REPORTED_PATHS)
+    paths: Object.freeze(combined.slice(0, MAX_REPORTED_PATHS)),
+    truncated: Math.max(0, combined.length - MAX_REPORTED_PATHS)
   })
 }
 
