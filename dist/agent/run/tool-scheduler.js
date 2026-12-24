@@ -68,8 +68,7 @@ function indeterminateResult() {
     });
 }
 function parallelEligible(capability) {
-    return capability.executionClass === 'read_only' && capability.retrySafe &&
-        capability.resourceKeys.length > 0;
+    return capability.executionClass === 'read_only' && capability.resourceKeys.length > 0;
 }
 function canonicalName(snapshot, call) {
     try {
@@ -180,7 +179,7 @@ export class ToolScheduler {
         for (const call of calls) {
             const pending = pendingDependencies(context.snapshot, call, batchNames);
             if (pending.length > 0) {
-                prepared.push(completedPreparedCall(call.callId, canonicalName(context.snapshot, call) ?? call.toolName, dependencyPendingResult(pending)));
+                prepared.push(completedPreparedCall(call.callId, canonicalName(context.snapshot, call) ?? call.requestedName, dependencyPendingResult(pending)));
                 continue;
             }
             prepared.push(await this.#runtime.prepare(call, context.context, context.snapshot));
@@ -206,10 +205,17 @@ export class ToolScheduler {
             try {
                 releaseRun = await perRun.acquire(context.signal);
                 releaseGlobal = await this.#global.acquire(context.signal);
+            }
+            catch {
+                releaseGlobal?.();
+                releaseRun?.();
+                return scheduled(capability, failedResult(context.signal.aborted ? 'tool_cancelled' : 'tool_execution_failed'), frozenAttemptObservations(observations));
+            }
+            try {
                 let attempt = await this.#attempt(capability, context, 1);
                 if (attempt.observation !== null)
                     observations.push(attempt.observation);
-                if (parallelEligible(capability) && attempt.result.status === 'failed' &&
+                if (parallelEligible(capability) && capability.retrySafe && attempt.result.status === 'failed' &&
                     attempt.result.retryable &&
                     !context.signal.aborted) {
                     attempt = await this.#attempt(capability, context, 2);

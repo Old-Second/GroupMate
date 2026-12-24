@@ -80,13 +80,14 @@ test('only a distinct, current final outcome counts, including on recovery', () 
   tick(6, fail(6))
   tick(7, { delivery: { at: at(7), sent: null } })
   tick(8, { delivery: { at: at(8), sent: true } })
+  // Duplicate delivery at minute 9 is quiet: must neither count as a second recovery nor wipe good=1.
   tick(9, { delivery: { at: at(8), sent: true } })
-  tick(10, { delivery: { at: at(10), sent: true } })
   assert.equal(sink.length, 1)
-  tick(11, { delivery: { at: at(11), sent: true } })
+  // A second distinct delivery at minute 10 completes recovery even after a quiet interval.
+  tick(10, { delivery: { at: at(10), sent: true } })
   assert.deepEqual(sink, [
     { signal: 'delivery', kind: 'alert', at: at(6) },
-    { signal: 'delivery', kind: 'recovered', at: at(11) }
+    { signal: 'delivery', kind: 'recovered', at: at(10) }
   ])
 })
 

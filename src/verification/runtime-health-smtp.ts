@@ -64,8 +64,9 @@ export interface SmtpTransportFactory {
     readonly port: number
     readonly secure: boolean
     readonly allowPlaintextForTest: boolean
+    readonly signal?: AbortSignal
   }>): Promise<SmtpSocketLike>
-  upgradeTls?(socket: SmtpSocketLike, servername: string): Promise<SmtpSocketLike>
+  upgradeTls?(socket: SmtpSocketLike, servername: string, signal?: AbortSignal): Promise<SmtpSocketLike>
 }
 
 interface SmtpResponse {
@@ -181,14 +182,31 @@ export function formatRuntimeAlertEmail (payload: RuntimeAlertPayloadV1): SmtpEm
   return Object.freeze({ subject, text })
 }
 
+const MAX_SMTP_BUFFER_BYTES = 64 * 1024
+
 const defaultTransportFactory: SmtpTransportFactory = Object.freeze<SmtpTransportFactory>({
-  connect ({ host, port, secure }) {
+  connect ({ host, port, secure, signal }) {
     return new Promise<SmtpSocketLike>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new SmtpProtocolError('timeout', 'smtp connect timeout'))
+        return
+      }
       const cleanHost = host.replace(/^\[|\]$/g, '')
+      const isIp = net.isIP(cleanHost) !== 0
       const socket = secure
-        ? tls.connect({ host: cleanHost, port, servername: cleanHost, rejectUnauthorized: true })
+        ? tls.connect({
+            host: cleanHost,
+            port,
+            ...(isIp ? {} : { servername: cleanHost }),
+            rejectUnauthorized: true
+          })
         : net.connect({ host: cleanHost, port })
       const readyEvent = secure ? 'secureConnect' : 'connect'
+      const onAbort = (): void => {
+        cleanup()
+        socket.destroy()
+        reject(new SmtpProtocolError('timeout', 'smtp connect timeout'))
+      }
       const onReady = (): void => {
         cleanup()
         resolve(socket as unknown as SmtpSocketLike)
@@ -201,19 +219,32 @@ const defaultTransportFactory: SmtpTransportFactory = Object.freeze<SmtpTranspor
       const cleanup = (): void => {
         socket.off(readyEvent, onReady)
         socket.off('error', onError)
+        signal?.removeEventListener('abort', onAbort)
       }
       socket.once(readyEvent, onReady)
       socket.once('error', onError)
+      signal?.addEventListener('abort', onAbort, { once: true })
     })
   },
-  upgradeTls (socket, servername) {
+  upgradeTls (socket, servername, signal) {
     return new Promise<SmtpSocketLike>((resolve, reject) => {
+      if (signal?.aborted) {
+        socket.destroy()
+        reject(new SmtpProtocolError('timeout', 'smtp tls timeout'))
+        return
+      }
       const cleanName = servername.replace(/^\[|\]$/g, '')
+      const isIp = net.isIP(cleanName) !== 0
       const tlsSocket = tls.connect({
         socket: socket as unknown as net.Socket,
-        servername: cleanName,
+        ...(isIp ? {} : { servername: cleanName }),
         rejectUnauthorized: true
       })
+      const onAbort = (): void => {
+        cleanup()
+        tlsSocket.destroy()
+        reject(new SmtpProtocolError('timeout', 'smtp tls timeout'))
+      }
       const onReady = (): void => {
         cleanup()
         resolve(tlsSocket as unknown as SmtpSocketLike)
@@ -226,9 +257,11 @@ const defaultTransportFactory: SmtpTransportFactory = Object.freeze<SmtpTranspor
       const cleanup = (): void => {
         tlsSocket.off('secureConnect', onReady)
         tlsSocket.off('error', onError)
+        signal?.removeEventListener('abort', onAbort)
       }
       tlsSocket.once('secureConnect', onReady)
       tlsSocket.once('error', onError)
+      signal?.addEventListener('abort', onAbort, { once: true })
     })
   }
 })
@@ -272,6 +305,13 @@ class SmtpLineReader {
 
   #onData (chunk: Buffer): void {
     this.#buffer += chunk.toString('utf8')
+    if (Buffer.byteLength(this.#buffer, 'utf8') > MAX_SMTP_BUFFER_BYTES ||
+      this.#pendingLines.length > 128 ||
+      this.#completed.length > 64) {
+      this.#fail(new SmtpProtocolError('connect_error', 'smtp response buffer exceeded'))
+      this.#socket.destroy()
+      return
+    }
     let newlineIndex = this.#buffer.indexOf('\n')
     while (newlineIndex >= 0) {
       const line = this.#buffer.slice(0, newlineIndex).replace(/\r$/, '')
@@ -373,7 +413,8 @@ export async function sendSmtpTextEmail (
       host,
       port: config.port,
       secure,
-      allowPlaintextForTest: allowPlaintext
+      allowPlaintextForTest: allowPlaintext,
+      signal: controller.signal
     })
     if (controller.signal.aborted) throw new SmtpProtocolError('timeout', 'smtp timeout')
     reader = new SmtpLineReader(socket)
@@ -389,7 +430,7 @@ export async function sendSmtpTextEmail (
       }
       await sendCommand(socket, reader, 'STARTTLS', [220], 'connect_error', controller.signal)
       reader.detach()
-      socket = await transportFactory.upgradeTls(socket, host)
+      socket = await transportFactory.upgradeTls(socket, host, controller.signal)
       reader = new SmtpLineReader(socket)
       ehlo = await sendCommand(socket, reader, 'EHLO groupmate.local', [250], 'connect_error', controller.signal)
     }

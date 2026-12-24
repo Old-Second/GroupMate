@@ -163,8 +163,7 @@ function indeterminateResult (): ToolResult {
 }
 
 function parallelEligible (capability: SerializablePreparedCapability): boolean {
-  return capability.executionClass === 'read_only' && capability.retrySafe &&
-    capability.resourceKeys.length > 0
+  return capability.executionClass === 'read_only' && capability.resourceKeys.length > 0
 }
 
 function canonicalName (snapshot: ToolSnapshot, call: ToolCall): string | null {
@@ -306,7 +305,7 @@ export class ToolScheduler {
       if (pending.length > 0) {
         prepared.push(completedPreparedCall(
           call.callId,
-          canonicalName(context.snapshot, call) ?? call.toolName,
+          canonicalName(context.snapshot, call) ?? call.requestedName,
           dependencyPendingResult(pending)
         ))
         continue
@@ -339,9 +338,19 @@ export class ToolScheduler {
       try {
         releaseRun = await perRun.acquire(context.signal)
         releaseGlobal = await this.#global.acquire(context.signal)
+      } catch {
+        releaseGlobal?.()
+        releaseRun?.()
+        return scheduled(
+          capability,
+          failedResult(context.signal.aborted ? 'tool_cancelled' : 'tool_execution_failed'),
+          frozenAttemptObservations(observations)
+        )
+      }
+      try {
         let attempt = await this.#attempt(capability, context, 1)
         if (attempt.observation !== null) observations.push(attempt.observation)
-        if (parallelEligible(capability) && attempt.result.status === 'failed' &&
+        if (parallelEligible(capability) && capability.retrySafe && attempt.result.status === 'failed' &&
           attempt.result.retryable &&
           !context.signal.aborted) {
           attempt = await this.#attempt(capability, context, 2)

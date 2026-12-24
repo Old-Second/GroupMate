@@ -511,7 +511,18 @@ async function outboundMessage (
     if (part.buttons !== undefined) atoms.push({ type: 'button', content: part.buttons })
     return atoms.length === 1 ? atoms[0] : atoms
   }
-  if (part.media === 'picture') return segment.image(resourceValue(part.resource))
+  if (part.media === 'picture') {
+    const file = resourceValue(part.resource)
+    const isSticker = part.resource.kind === 'local_path' && part.resource.asface === true
+    if (isSticker) {
+      const seg = typeof segment.image === 'function' ? segment.image(file) : null
+      if (seg !== null && typeof seg === 'object') {
+        return { ...(seg as Record<string, unknown>), asface: true, sub_type: 1, summary: '[动画表情]' }
+      }
+      return { type: 'image', file, asface: true, sub_type: 1, summary: '[动画表情]' }
+    }
+    return segment.image(file)
+  }
   if (part.media === 'voice') return segment.record(part.hostRecord ?? resourceValue(part.resource))
   if (part.media === 'video') return segment.video(resourceValue(part.resource))
   if (part.media === 'music') return materializeYunzaiMusicSegment(segment, part.provider, part.id)
@@ -913,13 +924,18 @@ async function resolveBilibiliVideo (
   const metaLine = statParts.length > 0 ? `UP主：${author}（${statParts.join('｜')}）` : `UP主：${author}`
   const shareText = `${title}\n${metaLine}\n${url}\n${String(data.desc ?? '').slice(0, 1_000)}`.trim()
   if (!download) return Object.freeze({ id, shareText })
-  const play = await policyFetch.request({
-    url: `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(id)}&cid=${encodeURIComponent(String(data.cid ?? ''))}`,
-    policy, timeoutMs: 10_000, signal,
-    headers: { referer: 'https://www.bilibili.com', 'user-agent': browserUa }
-  })
-  const playData = JSON.parse(Buffer.from(play.body).toString('utf8')) as YunzaiRecord
-  const videoUrl = playData.data?.durl?.[0]?.url
+  let videoUrl: unknown
+  try {
+    const play = await policyFetch.request({
+      url: `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(id)}&cid=${encodeURIComponent(String(data.cid ?? ''))}`,
+      policy, timeoutMs: 10_000, signal,
+      headers: { referer: 'https://www.bilibili.com', 'user-agent': browserUa }
+    })
+    const playData = JSON.parse(Buffer.from(play.body).toString('utf8')) as YunzaiRecord
+    videoUrl = playData.data?.durl?.[0]?.url
+  } catch {
+    // Fall back to shareText when playurl is unavailable or denied.
+  }
   return typeof videoUrl === 'string' && videoUrl !== ''
     ? Object.freeze({ id, shareText, videoUrl })
     : Object.freeze({ id, shareText })
@@ -1060,11 +1076,14 @@ function intentForPersistedCapability (
     capability.toolName,
     capability.canonicalArguments
   )
-  if (action === null) throw new TypeError('recovered capability has no intent mapping')
+  const selfAuthorizedTool = capability.toolName === 'sendSticker' ||
+    capability.toolName === 'saveNote' ||
+    capability.toolName === 'reactToMessage'
+  if (action === null && !selfAuthorizedTool) throw new TypeError('recovered capability has no intent mapping')
   const target = capability.target
   return Object.freeze({
     trustedSources: Object.freeze(['current_request'] as const),
-    actions: Object.freeze([action]),
+    actions: Object.freeze(action === null ? [] : [action]),
     mentionUserIds: Object.freeze(
       target.kind === 'member' || target.kind === 'private' ? [target.userId] : []
     ),
@@ -1285,7 +1304,8 @@ export function createYunzaiToolRuntimeBridge (
         if (definition.name === 'searchStickers' || definition.name === 'sendSticker') {
           return options.stickerService !== undefined &&
             initialFacts.channel.kind === 'group' &&
-            options.stickerService.isAvailableForGroup(initialFacts.channel.groupId)
+            options.stickerService.isAvailableForGroup(initialFacts.channel.groupId) &&
+            options.stickerService.getStats(initialFacts.channel.groupId).readyCount > 0
         }
         if (definition.name === 'saveNote') {
           return options.cognitionService !== undefined &&
@@ -1297,7 +1317,9 @@ export function createYunzaiToolRuntimeBridge (
           return captionAvailable
         }
         if (definition.name === 'readDocument') {
-          return options.deepseekClient !== undefined && options.deepseekClient.isConfigured()
+          return options.config.enableDeepSeekOcr !== false &&
+            options.deepseekClient !== undefined &&
+            options.deepseekClient.isConfigured()
         }
         if (definition.name === 'queryGenshin' || definition.name === 'queryStarRail') {
           return options.queryGame !== undefined || gameEntries.every(path => existsSync(new URL(path)))

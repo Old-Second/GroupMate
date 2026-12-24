@@ -13,7 +13,7 @@ export function buildYunzaiChatRules(entryMode, conversationModePrefixes) {
     return Object.freeze([
         freezeRule({ reg: '^#(图片)?chat1[\\s\\S]*', fnc: 'chatgpt1' }),
         freezeRule({
-            reg: entryMode === 'at' ? '^[^#][\\s\\S]*' : '^#(图片)?chat(?!gpt)[\\s\\S]+',
+            reg: entryMode === 'at' ? '^(?!#)[\\s\\S]*' : '^#(图片)?chat(?!gpt)[\\s\\S]+',
             fnc: 'chatgpt',
             log: false
         }),
@@ -32,7 +32,7 @@ export function buildYunzaiChatRules(entryMode, conversationModePrefixes) {
         freezeRule({ reg: '^#chatgpt图片模式$', fnc: 'switch2Picture' }),
         freezeRule({ reg: '^#chatgpt文本模式$', fnc: 'switch2Text' }),
         freezeRule({ reg: '^#chatgpt语音模式$', fnc: 'switch2Audio' }),
-        freezeRule({ reg: '^#chatgpt语音换源', fnc: 'switchTTSSource' }),
+        freezeRule({ reg: '^#chatgpt语音换源', fnc: 'switchTTSSource', permission: 'master' }),
         freezeRule({ reg: '^#chatgpt设置(语音角色|角色语音|角色)', fnc: 'setDefaultRole' }),
         freezeRule({
             reg: '#(OpenAI|openai)(剩余)?(余额|额度)', fnc: 'totalAvailable', permission: 'master'
@@ -107,9 +107,21 @@ function removeBotDisplayName(event, prompt) {
     try {
         const hostBot = event.bot;
         const listing = hostBot?.gml;
-        const member = listing instanceof Map
-            ? listing.get(event.self_id ?? event.bot?.uin)
-            : undefined;
+        const groupKey = event.group_id;
+        const selfKey = event.self_id ?? event.bot?.uin;
+        let member;
+        if (listing instanceof Map) {
+            const groupMembers = listing.get(groupKey) ?? listing.get(Number(groupKey)) ?? listing.get(String(groupKey));
+            if (groupMembers instanceof Map) {
+                member = groupMembers.get(selfKey) ?? groupMembers.get(Number(selfKey)) ?? groupMembers.get(String(selfKey));
+            }
+            else {
+                const direct = listing.get(selfKey) ?? listing.get(Number(selfKey)) ?? listing.get(String(selfKey));
+                if (direct !== null && typeof direct === 'object' && !(direct instanceof Map)) {
+                    member = direct;
+                }
+            }
+        }
         if (member === null || typeof member !== 'object')
             return prompt;
         const record = member;
@@ -208,7 +220,9 @@ function recordDiagnostic(port, entry) {
     try {
         port?.record(entry);
     }
-    catch { }
+    catch {
+        // Diagnostics must never interrupt chat handling.
+    }
 }
 async function safeSuggestions(port, enabled, prompt, envelope) {
     if (!enabled || envelope.kind !== 'completed' || envelope.completion.kind !== 'reply_text') {
@@ -385,6 +399,17 @@ async function runOrdinaryChat(options, event, policy, prompt, forcePicture) {
         const presentation = await presentFinal(options, prepared, presentationSettings, profile, hooks, envelope);
         deliveredSuccess = envelope.kind === 'completed' && envelope.completion.kind === 'reply_text' &&
             presentation.deliveries.some(delivery => delivery.kind === 'sent');
+        if (deliveredSuccess && prepared.route.sessionAddress.scope.kind !== 'private') {
+            const groupId = scalarId(event.group_id);
+            if (groupId !== '') {
+                try {
+                    options.onGroupSpoke?.(groupId);
+                }
+                catch {
+                    // Cooldown tracking must never interrupt ordinary reply delivery.
+                }
+            }
+        }
         if (!deliveredSuccess && envelope.kind === 'completed' && envelope.completion.kind === 'reply_text') {
             noteMemoryActivity(options.memoryActivity, 'personal', 'undelivered');
         }
@@ -482,17 +507,30 @@ export function createYunzaiChatController(options, conversationModePrefixes) {
                 : commandPrompt(event, /#(图片)?chat/);
             if (parsed === null)
                 return false;
+            if (!chatEntryAuthorized(current, event))
+                return false;
+            const entryAddress = resolveConversationCommandAddress(conversationEvent(event), current.groupMerge);
+            if (await options.policy.isMuted(entryAddress))
+                return false;
             const debounceMs = typeof current.messageDebounceMs === 'number' ? current.messageDebounceMs : 0;
             const hasReply = Boolean(event.source || event.reply_id);
-            if (debounceMs > 0 && !hasReply && !parsed.forcePicture && !parsed.prompt.startsWith('#') && !parsed.prompt.startsWith('/')) {
+            const hasNonTextMedia = Array.isArray(event.message) && event.message.some(seg => {
+                if (seg === null || typeof seg !== 'object')
+                    return false;
+                const t = String(seg.type ?? '');
+                return t === 'image' || t === 'record' || t === 'video' || t === 'file' || t === 'json' || t === 'forward';
+            });
+            const debounceKey = `${eventIsGroup(event) ? scalarId(event.group_id) : 'dm'}:${actorId(event)}`;
+            if (debounceMs > 0 && !hasReply && !hasNonTextMedia && !parsed.forcePicture && !parsed.prompt.startsWith('#') && !parsed.prompt.startsWith('/')) {
                 lastDebounceMs = debounceMs;
-                const key = `${eventIsGroup(event) ? scalarId(event.group_id) : 'dm'}:${actorId(event)}`;
-                const debounced = await debouncer.enqueue(key, parsed.prompt);
+                const debounced = await debouncer.enqueue(debounceKey, parsed.prompt);
                 if (debounced.merged)
                     return;
                 await runOrdinaryChat(options, event, current, debounced.prompt, parsed.forcePicture);
                 return;
             }
+            if (debounceMs > 0)
+                debouncer.flushKey(debounceKey);
             await runOrdinaryChat(options, event, current, parsed.prompt, parsed.forcePicture);
         },
         async chatgpt1(event) {

@@ -39,7 +39,7 @@ import { PolicyFetch } from '../tools/policy-fetch.js'
 import { configureTranslationService, translate } from '../translation-service.js'
 import { createHostBilling, type HostBillingDependencies } from './host-billing.js'
 import { createHostBotRegistry } from './host-bot-registry.js'
-import { createHostPictureRenderer, type HostPictureRendererDependencies } from './host-browser-picture.js'
+import { createHostBrowserRenderPorts, createHostPictureRenderer, type HostPictureRendererDependencies } from './host-browser-picture.js'
 import { collectEventImageUrls, createHostChatPolicy } from './host-chat-policy.js'
 import {
   projectBymPolicySnapshot,
@@ -289,13 +289,20 @@ export async function bootstrapGroupMateHost (
 
   const modelPort = createHostModelPort({ config, fetch: dependencies.fetch })
 
+  const browserPorts = createHostBrowserRenderPorts({
+    config,
+    manager: dependencies.loadBrowserManager,
+    logger: runtimeLogger
+  })
+
   const pictureRenderer = createHostPictureRenderer({
     config,
     manager: dependencies.loadBrowserManager,
     fetch: dependencies.fetch,
     template: dependencies.readTextFileSync(resolvePluginPath('resources/reply/groupmate.html')),
     live2dDirectory: resolvePluginPath('server/static/live2d'),
-    logger: runtimeLogger
+    logger: runtimeLogger,
+    browserPorts
   })
 
   const tts = createHostTtsPort({
@@ -328,7 +335,6 @@ export async function bootstrapGroupMateHost (
     model: () => normalizedText(config.model, 256),
     adapter: modelPort,
     timeoutMs: () => finiteInteger(config.defaultTimeoutMs, 120_000, 1, 120_000),
-    temperature: () => config.temperature as number,
     reasoning: () => resolveTierReasoningOptions(config, 'lightweight')
   })
   configureTranslationService({
@@ -520,8 +526,9 @@ export async function bootstrapGroupMateHost (
     }))
   }
 
+  let groupReportService: GroupReportService | undefined
   try {
-    const groupReportService = new GroupReportService({
+    groupReportService = new GroupReportService({
       redis: redisClient,
       config: () => config,
       cognitionStore: personalMemoryRuntime?.cognition?.store,
@@ -604,6 +611,7 @@ export async function bootstrapGroupMateHost (
       },
       renderImage: async html => await renderGroupReportImage(html, {
         manager: dependencies.loadBrowserManager,
+        sharedLocalPort: browserPorts.local,
         timeoutMs: () => config.chromeTimeoutMS,
         closeBrowserAfterRender: () => config.closeBrowserAfterRender !== false,
         onRelease: event => runtimeLogger.info(event)
@@ -637,5 +645,13 @@ export async function bootstrapGroupMateHost (
   runtimeLogger.info('命令清单 docs/commands.md；发送 #chatgpt帮助 查看常用命令')
   runtimeLogger.info('**************************************')
 
-  return Object.freeze({ apps, productionAgent, releaseStatus })
+  const rawShutdown = productionAgent.shutdown.bind(productionAgent)
+  const wrappedAgent = Object.freeze({
+    ...productionAgent,
+    shutdown: async () => {
+      try { groupReportService?.close() } catch { /* best effort cleanup */ }
+      return await rawShutdown()
+    }
+  })
+  return Object.freeze({ apps, productionAgent: wrappedAgent, releaseStatus })
 }

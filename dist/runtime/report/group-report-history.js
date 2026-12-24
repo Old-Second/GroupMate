@@ -72,6 +72,7 @@ export async function fetchFullDayGroupHistory(options) {
             break;
         let addedThisPage = 0;
         let oldestCursor = null;
+        let oldestCursorTs = Number.POSITIVE_INFINITY;
         let oldestNumericSeq = Number.POSITIVE_INFINITY;
         let oldestTs = Number.POSITIVE_INFINITY;
         for (let i = 0; i < rawPage.length; i += 1) {
@@ -98,10 +99,15 @@ export async function fetchFullDayGroupHistory(options) {
                     oldestCursor = seqNum;
                 }
             }
-            else if (oldestCursor === null) {
-                const fallback = normalizeCursor(rec.message_seq ?? rec.seq ?? rec.message_id);
-                if (fallback !== null)
-                    oldestCursor = fallback;
+            else if (oldestNumericSeq === Number.POSITIVE_INFINITY) {
+                const candidateTs = ts ?? Number.POSITIVE_INFINITY;
+                if (oldestCursor === null || candidateTs <= oldestCursorTs) {
+                    const fallback = normalizeCursor(rec.message_seq ?? rec.seq ?? rec.message_id);
+                    if (fallback !== null) {
+                        oldestCursor = fallback;
+                        oldestCursorTs = candidateTs;
+                    }
+                }
             }
         }
         if (oldestTs < startMs)

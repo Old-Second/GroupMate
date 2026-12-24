@@ -882,7 +882,7 @@ test('private-chat personal profile auto-digests, injects across scenes without 
     assert.ok(privateRecall.some(c => c.text.includes('【本人长期个人画像】') && c.text.includes('TypeScript')))
     assert.ok(!privateRecall.some(c => c.text.includes('91001 讨论的群内人设秘密')))
 
-    // Group 91002 recall includes cross-scene private profile but NEVER leaks Group 91001's member profile
+    // Group 91002 recall NEVER leaks private-DM profile OR Group 91001's member profile
     const groupBRecall = service.buildRetrievalCandidates({
       accountId: '10000',
       isGroup: true,
@@ -894,7 +894,7 @@ test('private-chat personal profile auto-digests, injects across scenes without 
       groupEnabled: true,
       personalOptedOut: false
     })
-    assert.ok(groupBRecall.some(c => c.text.includes('【当前发言人个人画像】') && c.text.includes('TypeScript')))
+    assert.ok(!groupBRecall.some(c => c.text.includes('【当前发言人个人画像】')))
     assert.ok(!groupBRecall.some(c => c.text.includes('91001 讨论的群内人设秘密')))
 
     // Opt-out blocks personal profile injection

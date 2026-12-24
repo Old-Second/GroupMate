@@ -58,27 +58,46 @@ function extractQueryTerms(raw) {
     const terms = new Set();
     for (const tok of rawTokens) {
         terms.add(tok);
+        if (terms.size >= 32)
+            break;
         if (/[\u4e00-\u9fff]/u.test(tok) && tok.length >= 2) {
-            for (let i = 0; i <= tok.length - 2; i += 1) {
+            // Sample 2-grams and 3-grams evenly across the token so tail keywords are not dropped.
+            const step2 = tok.length > 14 ? Math.ceil(tok.length / 10) : 1;
+            for (let i = 0; i <= tok.length - 2 && terms.size < 24; i += step2) {
                 terms.add(tok.slice(i, i + 2));
             }
             if (tok.length >= 3) {
-                for (let i = 0; i <= tok.length - 3; i += 1) {
+                const step3 = tok.length > 14 ? Math.ceil(tok.length / 8) : 1;
+                for (let i = 0; i <= tok.length - 3 && terms.size < 32; i += step3) {
                     terms.add(tok.slice(i, i + 3));
                 }
             }
         }
     }
-    return [...terms].slice(0, 16);
+    return [...terms].slice(0, 32);
 }
 function buildFtsQuery(raw) {
     const cleaned = raw.replace(/[^\p{L}\p{N}\s]+/gu, ' ').trim();
     if (cleaned === '')
         return null;
-    const tokens = cleaned.split(/\s+/u).filter(t => t.length >= 3).slice(0, 8);
-    if (tokens.length === 0)
+    const tokens = cleaned.split(/\s+/u).filter(t => t.length > 0);
+    const grams = new Set();
+    for (const tok of tokens) {
+        if (tok.length >= 3 && (!/[\u4e00-\u9fff]/u.test(tok) || tok.length <= 6)) {
+            grams.add(tok);
+        }
+        if (/[\u4e00-\u9fff]/u.test(tok) && tok.length >= 3) {
+            const step = tok.length > 12 ? Math.ceil(tok.length / 6) : 1;
+            for (let i = 0; i <= tok.length - 3 && grams.size < 10; i += step) {
+                grams.add(tok.slice(i, i + 3));
+            }
+        }
+        if (grams.size >= 10)
+            break;
+    }
+    if (grams.size === 0)
         return null;
-    return tokens.map(t => `"${t.replace(/"/g, '')}"`).join(' OR ');
+    return [...grams].slice(0, 10).map(t => `"${t.replace(/"/g, '')}"`).join(' OR ');
 }
 function normalizeNoteKey(value) {
     return value.trim().replace(/\s+/gu, ' ').replace(/[。.!！]+$/u, '').toLowerCase();
@@ -342,40 +361,52 @@ export class CognitionStore {
             limit: input.maxNotes + 10
         });
         const key = normalizeNoteKey(input.content);
-        const match = existing.find(item => normalizeNoteKey(item.content) === key);
-        if (match !== undefined) {
-            this.#db.prepare('UPDATE explicit_notes SET content = ?, updated_at_ms = ? WHERE id = ?')
-                .run(input.content, input.nowMs, match.id);
-            this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(match.id);
-            this.#db.prepare('INSERT INTO explicit_notes_fts(rowid, content) VALUES (?, ?)').run(match.id, input.content);
+        this.#db.exec('BEGIN IMMEDIATE');
+        try {
+            const match = existing.find(item => normalizeNoteKey(item.content) === key);
+            if (match !== undefined) {
+                this.#db.prepare('UPDATE explicit_notes SET content = ?, updated_at_ms = ? WHERE id = ?')
+                    .run(input.content, input.nowMs, match.id);
+                this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(match.id);
+                this.#db.prepare('INSERT INTO explicit_notes_fts(rowid, content) VALUES (?, ?)').run(match.id, input.content);
+                this.#db.exec('COMMIT');
+                return Object.freeze({
+                    record: Object.freeze({ ...match, content: input.content, updatedAtMs: input.nowMs }),
+                    deduplicated: true
+                });
+            }
+            const res = this.#db.prepare('INSERT INTO explicit_notes(scope_kind, group_id, user_id, content, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)').run(input.scopeKind, scopeGroupId, scopeUserId, input.content, input.nowMs, input.nowMs);
+            const id = Number(res.lastInsertRowid);
+            this.#db.prepare('INSERT INTO explicit_notes_fts(rowid, content) VALUES (?, ?)').run(id, input.content);
+            if (existing.length + 1 > input.maxNotes) {
+                const excess = existing.length + 1 - input.maxNotes;
+                const toRemove = this.#db.prepare('SELECT id FROM explicit_notes WHERE scope_kind = ? AND group_id = ? AND user_id = ? ORDER BY updated_at_ms ASC LIMIT ?').all(input.scopeKind, scopeGroupId, scopeUserId, excess);
+                for (const row of toRemove) {
+                    this.#db.prepare('DELETE FROM explicit_notes WHERE id = ?').run(row.id);
+                    this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(row.id);
+                }
+            }
+            this.#db.exec('COMMIT');
             return Object.freeze({
-                record: Object.freeze({ ...match, content: input.content, updatedAtMs: input.nowMs }),
-                deduplicated: true
+                record: Object.freeze({
+                    id,
+                    scopeKind: input.scopeKind,
+                    groupId: scopeGroupId,
+                    userId: scopeUserId,
+                    content: input.content,
+                    createdAtMs: input.nowMs,
+                    updatedAtMs: input.nowMs
+                }),
+                deduplicated: false
             });
         }
-        const res = this.#db.prepare('INSERT INTO explicit_notes(scope_kind, group_id, user_id, content, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)').run(input.scopeKind, scopeGroupId, scopeUserId, input.content, input.nowMs, input.nowMs);
-        const id = Number(res.lastInsertRowid);
-        this.#db.prepare('INSERT INTO explicit_notes_fts(rowid, content) VALUES (?, ?)').run(id, input.content);
-        if (existing.length + 1 > input.maxNotes) {
-            const excess = existing.length + 1 - input.maxNotes;
-            const toRemove = this.#db.prepare('SELECT id FROM explicit_notes WHERE scope_kind = ? AND group_id = ? AND user_id = ? ORDER BY updated_at_ms ASC LIMIT ?').all(input.scopeKind, scopeGroupId, scopeUserId, excess);
-            for (const row of toRemove) {
-                this.#db.prepare('DELETE FROM explicit_notes WHERE id = ?').run(row.id);
-                this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(row.id);
+        catch (error) {
+            try {
+                this.#db.exec('ROLLBACK');
             }
+            catch { /* rollback best effort */ }
+            throw error;
         }
-        return Object.freeze({
-            record: Object.freeze({
-                id,
-                scopeKind: input.scopeKind,
-                groupId: scopeGroupId,
-                userId: scopeUserId,
-                content: input.content,
-                createdAtMs: input.nowMs,
-                updatedAtMs: input.nowMs
-            }),
-            deduplicated: false
-        });
     }
     listExplicitNotes(input) {
         if (this.#closed)
@@ -436,9 +467,9 @@ export class CognitionStore {
                 scopeKind: input.scopeKind,
                 groupId: scopeGroupId,
                 userId: scopeUserId,
-                limit: 40
+                limit: 200
             });
-            const queryTerms = extractQueryTerms(input.query).filter(term => term.length >= 2);
+            const queryTerms = extractQueryTerms(input.query).filter(term => term.length >= 1);
             const scoredMatches = queryTerms.length > 0
                 ? all
                     .filter(item => !seen.has(item.id))
@@ -478,38 +509,72 @@ export class CognitionStore {
             return false;
         const scopeGroupId = scopeKind === 'group' ? groupId : '';
         const scopeUserId = scopeKind === 'personal' ? userId : '';
-        const res = this.#db.prepare('DELETE FROM explicit_notes WHERE id = ? AND scope_kind = ? AND group_id = ? AND user_id = ?').run(id, scopeKind, scopeGroupId, scopeUserId);
-        if (res.changes > 0) {
-            this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(id);
-            return true;
+        this.#db.exec('BEGIN IMMEDIATE');
+        try {
+            const res = this.#db.prepare('DELETE FROM explicit_notes WHERE id = ? AND scope_kind = ? AND group_id = ? AND user_id = ?').run(id, scopeKind, scopeGroupId, scopeUserId);
+            if (res.changes > 0) {
+                this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(id);
+                this.#db.exec('COMMIT');
+                return true;
+            }
+            this.#db.exec('COMMIT');
+            return false;
         }
-        return false;
+        catch (error) {
+            try {
+                this.#db.exec('ROLLBACK');
+            }
+            catch { /* rollback best effort */ }
+            throw error;
+        }
     }
     deleteGroupData(groupId) {
         if (this.#closed)
             return;
-        this.#db.prepare('DELETE FROM cognition_buffer WHERE group_id = ?').run(groupId);
-        this.#db.prepare('DELETE FROM group_profiles WHERE group_id = ?').run(groupId);
-        this.#db.prepare('DELETE FROM member_profiles WHERE group_id = ?').run(groupId);
-        this.#db.prepare('DELETE FROM cognition_digest_state WHERE group_id = ?').run(groupId);
-        const noteIds = this.#db.prepare("SELECT id FROM explicit_notes WHERE scope_kind = 'group' AND group_id = ?").all(groupId);
-        for (const row of noteIds) {
-            this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(row.id);
+        this.#db.exec('BEGIN IMMEDIATE');
+        try {
+            this.#db.prepare('DELETE FROM cognition_buffer WHERE group_id = ?').run(groupId);
+            this.#db.prepare('DELETE FROM group_profiles WHERE group_id = ?').run(groupId);
+            this.#db.prepare('DELETE FROM member_profiles WHERE group_id = ?').run(groupId);
+            this.#db.prepare('DELETE FROM cognition_digest_state WHERE group_id = ?').run(groupId);
+            const noteIds = this.#db.prepare("SELECT id FROM explicit_notes WHERE scope_kind = 'group' AND group_id = ?").all(groupId);
+            for (const row of noteIds) {
+                this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(row.id);
+            }
+            this.#db.prepare("DELETE FROM explicit_notes WHERE scope_kind = 'group' AND group_id = ?").run(groupId);
+            this.#db.exec('COMMIT');
         }
-        this.#db.prepare("DELETE FROM explicit_notes WHERE scope_kind = 'group' AND group_id = ?").run(groupId);
+        catch (error) {
+            try {
+                this.#db.exec('ROLLBACK');
+            }
+            catch { /* rollback best effort */ }
+            throw error;
+        }
     }
     deleteAllUserData(userId) {
         if (this.#closed)
             return;
         const privateKey = `private:${userId}`;
-        this.#db.prepare('DELETE FROM cognition_buffer WHERE user_id = ? OR group_id = ?').run(userId, privateKey);
-        this.#db.prepare('DELETE FROM cognition_digest_state WHERE group_id = ?').run(privateKey);
-        this.#db.prepare('DELETE FROM member_profiles WHERE user_id = ?').run(userId);
-        const noteIds = this.#db.prepare("SELECT id FROM explicit_notes WHERE scope_kind = 'personal' AND user_id = ?").all(userId);
-        for (const row of noteIds) {
-            this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(row.id);
+        this.#db.exec('BEGIN IMMEDIATE');
+        try {
+            this.#db.prepare('DELETE FROM cognition_buffer WHERE user_id = ? OR group_id = ?').run(userId, privateKey);
+            this.#db.prepare('DELETE FROM cognition_digest_state WHERE group_id = ?').run(privateKey);
+            this.#db.prepare('DELETE FROM member_profiles WHERE user_id = ?').run(userId);
+            const noteIds = this.#db.prepare("SELECT id FROM explicit_notes WHERE scope_kind = 'personal' AND user_id = ?").all(userId);
+            for (const row of noteIds) {
+                this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(row.id);
+            }
+            this.#db.prepare("DELETE FROM explicit_notes WHERE scope_kind = 'personal' AND user_id = ?").run(userId);
+            this.#db.exec('COMMIT');
         }
-        this.#db.prepare("DELETE FROM explicit_notes WHERE scope_kind = 'personal' AND user_id = ?").run(userId);
+        catch (error) {
+            try {
+                this.#db.exec('ROLLBACK');
+            }
+            catch { /* rollback best effort */ }
+            throw error;
+        }
     }
     getDigestState(groupId) {
         if (this.#closed)

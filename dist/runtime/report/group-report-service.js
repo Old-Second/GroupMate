@@ -163,6 +163,8 @@ export class GroupReportService {
             return false;
         if (report.stats.totalMessages <= 0)
             return false;
+        if (report.image === null)
+            return false;
         if (this.#analyzer !== undefined && report.stats.totalMessages >= MIN_ANALYZER_MESSAGES &&
             report.analysis === null) {
             return false;
@@ -335,6 +337,8 @@ export class GroupReportService {
         }
         if (this.#cognitionStore !== undefined) {
             for (const id of this.#cognitionStore.listGroupsWithBuffer(MIN_SCHEDULED_MESSAGES)) {
+                if (id.startsWith('private:'))
+                    continue;
                 const normalized = normalizeId(id);
                 if (normalized !== '')
                     set.add(normalized);
@@ -342,8 +346,9 @@ export class GroupReportService {
         }
         return Object.freeze([...set].slice(0, MAX_TRACKED_GROUPS));
     }
+    #schedulingInFlight = false;
     async runScheduledIfDue() {
-        if (this.#closed || this.#loadScheduledTarget === undefined)
+        if (this.#closed || this.#schedulingInFlight || this.#loadScheduledTarget === undefined)
             return 0;
         const nowMs = this.#now();
         const bj = beijingParts(nowMs);
@@ -351,62 +356,71 @@ export class GroupReportService {
         if (bj.hour !== defaults.autoHour || bj.minute < 5)
             return 0;
         const targetDay = beijingDayString(nowMs - DAY_MS);
-        const groups = await this.#listCandidateGroups();
-        let sentCount = 0;
-        for (const groupId of groups) {
-            if (this.#closed)
-                break;
-            if (!(await this.isGroupEnabled(groupId)))
-                continue;
-            const sentKey = `${REPORT_SENT_PREFIX}${groupId}:${targetDay}`;
-            if (await this.#redis.get(sentKey) === '1')
-                continue;
-            const cached = this.#cache?.read(groupId, targetDay) ?? null;
-            const target = await this.#loadScheduledTarget(groupId, targetDay, cached !== null ? { skipHistory: true } : undefined).catch(() => null);
-            if (target === null) {
-                this.#onDiagnostic?.(Object.freeze({
-                    action: 'scheduled_no_target',
+        this.#schedulingInFlight = true;
+        try {
+            const groups = await this.#listCandidateGroups();
+            let sentCount = 0;
+            for (const groupId of groups) {
+                if (this.#closed)
+                    break;
+                if (!(await this.isGroupEnabled(groupId)))
+                    continue;
+                const sentKey = `${REPORT_SENT_PREFIX}${groupId}:${targetDay}`;
+                if (await this.#redis.get(sentKey) === '1')
+                    continue;
+                const cached = this.#cache?.read(groupId, targetDay) ?? null;
+                const target = await this.#loadScheduledTarget(groupId, targetDay, cached !== null ? { skipHistory: true } : undefined).catch(() => null);
+                if (target === null) {
+                    this.#onDiagnostic?.(Object.freeze({
+                        action: 'scheduled_no_target',
+                        targetDay,
+                        fromCache: cached !== null
+                    }));
+                    continue;
+                }
+                const report = cached ?? await this.generateReport({
+                    groupId,
+                    groupName: target.groupName,
                     targetDay,
-                    fromCache: cached !== null
-                }));
-                continue;
-            }
-            const report = cached ?? await this.generateReport({
-                groupId,
-                groupName: target.groupName,
-                targetDay,
-                history: target.history,
-                persistFinalCache: true,
-                minMessages: MIN_SCHEDULED_MESSAGES
-            });
-            if (report === null || report.stats.totalMessages < MIN_SCHEDULED_MESSAGES) {
+                    history: target.history,
+                    persistFinalCache: true,
+                    minMessages: MIN_SCHEDULED_MESSAGES
+                });
+                if (report === null || report.stats.totalMessages < MIN_SCHEDULED_MESSAGES) {
+                    this.#onDiagnostic?.(Object.freeze({
+                        action: 'scheduled_below_min',
+                        targetDay,
+                        fromCache: cached !== null,
+                        totalMessages: report?.stats.totalMessages ?? 0
+                    }));
+                    continue;
+                }
+                let delivered = false;
+                if (report.image !== null) {
+                    delivered = await target.sendImage(report.image).then(() => true).catch(async () => {
+                        return await target.sendText(report.text).then(() => true).catch(() => false);
+                    });
+                }
+                else {
+                    delivered = await target.sendText(report.text).then(() => true).catch(() => false);
+                }
+                if (delivered) {
+                    await this.#redis.set(sentKey, '1', { EX: SENT_TTL_SECONDS });
+                    sentCount += 1;
+                }
                 this.#onDiagnostic?.(Object.freeze({
-                    action: 'scheduled_below_min',
+                    action: delivered ? 'scheduled_sent' : 'scheduled_send_failed',
                     targetDay,
                     fromCache: cached !== null,
-                    totalMessages: report?.stats.totalMessages ?? 0
+                    totalMessages: report.stats.totalMessages,
+                    hasImage: report.image !== null,
+                    hasAnalysis: report.analysis !== null
                 }));
-                continue;
             }
-            await this.#redis.set(sentKey, '1', { EX: SENT_TTL_SECONDS });
-            if (report.image !== null) {
-                await target.sendImage(report.image).catch(async () => {
-                    await target.sendText(report.text).catch(() => undefined);
-                });
-            }
-            else {
-                await target.sendText(report.text).catch(() => undefined);
-            }
-            this.#onDiagnostic?.(Object.freeze({
-                action: 'scheduled_sent',
-                targetDay,
-                fromCache: cached !== null,
-                totalMessages: report.stats.totalMessages,
-                hasImage: report.image !== null,
-                hasAnalysis: report.analysis !== null
-            }));
-            sentCount += 1;
+            return sentCount;
         }
-        return sentCount;
+        finally {
+            this.#schedulingInFlight = false;
+        }
     }
 }

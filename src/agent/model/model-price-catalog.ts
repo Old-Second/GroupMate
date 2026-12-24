@@ -1,8 +1,8 @@
 import { deepSeekBillingPeriod } from './deepseek-billing-calendar.js'
 
-export const DEEPSEEK_CNY_CATALOG_VERSION = 'deepseek-cny-2026-10-10'
+export const DEEPSEEK_CNY_CATALOG_VERSION = 'deepseek-cny-2026-12-25'
 export const DEEPSEEK_PRICE_VERIFIED_AT = Date.parse('2026-10-10T00:00:00.000Z')
-export const DEEPSEEK_PRICE_REVIEW_AT = Date.parse('2026-11-09T00:00:00.000Z')
+export const DEEPSEEK_PRICE_REVIEW_AT = Date.parse('2027-07-01T00:00:00.000Z')
 const LEGACY_CATALOG_VERSION = 'deepseek-cny-2026-07-19'
 const DEEPSEEK_ALIAS_EXPIRY_MS = Date.parse('2026-07-24T16:00:00.000Z')
 

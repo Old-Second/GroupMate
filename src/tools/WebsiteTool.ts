@@ -4,7 +4,7 @@ import { PolicyFetch } from '../runtime/tools/policy-fetch.js'
 import { readResourceKeys } from '../agent/tools/resource-key.js'
 import { httpUrl } from './search-result-support.js'
 import {
-  decodeText, isToolResult, openWebPolicy, readOnlyDefinition, request,
+  clipToolTextByBytes, decodeText, isToolResult, openWebPolicy, readOnlyDefinition, request,
   textResult, upstreamFailure
 } from './query-tool-support.js'
 
@@ -85,7 +85,7 @@ export function createWebsiteTool (options: WebsiteToolOptions): ToolDefinition 
       const targetUrl = String(input.url ?? '').trim()
       const deepseekReady = options.deepseekClient !== undefined && options.deepseekClient.isConfigured()
 
-      const clip = (text: string) => text.length <= 12_000 ? text : `${text.slice(0, 12_000)}…`
+      const clip = (text: string) => clipToolTextByBytes(text, 14_000)
 
       const runDeepSeekFetch = async () => {
         if (!deepseekReady || options.deepseekClient === undefined) return null

@@ -151,7 +151,7 @@
   "groupMemoryAutoApprovalEnabled": true,
   "stickerLearningEnabled": true,
   "stickerPoolScope": "global",
-  "stickerMaxFileSizeMiB": 10,
+  "stickerMaxFileSizeMiB": 16,
   "stickerMaxCount": 5000,
   "stickerMaxDiskMiB": 1536,
   "stickerPendingTtlDays": 14,

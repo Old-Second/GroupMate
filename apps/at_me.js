@@ -8,10 +8,10 @@ export class groupMateAtMe extends plugin {
     super({
       name: 'GroupMate 艾特记录',
       dsc: '查询或清除最近 7 天在群里谁艾特了我',
-      event: 'message',
+      event: 'message.group',
       priority: 492,
       rule: [
-        { reg: '^(?:谁|哪个.*)(?:艾特|@|at)(?:我|他|她|它)(?:\\s*.*)?$', fnc: 'queryAtMe' },
+        { reg: '^#?(?:谁|哪个)(?:艾特|@|at)(?:我|他|她|它)(?:\\s*(?:\\[CQ:at[^\\]]*\\]|@\\S+))?\\s*$', fnc: 'queryAtMe' },
         { reg: '^#?清除(?:艾特|at)数据$', fnc: 'clearSelf' },
         { reg: '^#?清除全部(?:艾特|at)数据$', fnc: 'clearAll' }
       ]

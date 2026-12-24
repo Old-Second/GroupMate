@@ -202,7 +202,9 @@ async function runSingleVisionCall (
 
   const controller = new AbortController()
   const timeoutMs = port.timeoutMs ?? 60_000
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException('sticker tagging timed out', 'TimeoutError'))
+  }, timeoutMs)
   if (typeof timer.unref === 'function') timer.unref()
 
   try {

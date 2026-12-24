@@ -276,7 +276,7 @@ export function buildGuobaSchemas ({
         { label: '仅本群隔离', value: 'group' }
       ]
     }),
-    field('stickerMaxFileSizeMiB', '单张表情体积上限（MiB）', '默认 10 MiB（1～32），超出不采集；流式落盘计算哈希。修改后立即生效。', 'InputNumber', { min: 1, max: 32 }),
+    field('stickerMaxFileSizeMiB', '单张表情体积上限（MiB）', '默认 16 MiB（1～32），超出不采集；流式落盘计算哈希。修改后立即生效。', 'InputNumber', { min: 1, max: 32 }),
     field('stickerMaxCount', '表情池最大张数', '默认 5000 张（10～50000），超出按最久未用且低频优先淘汰（保留已拦截记录防重复打标）。修改后立即生效。', 'InputNumber', { min: 10, max: 50000 }),
     field('stickerMaxDiskMiB', '表情池最大磁盘占用（MiB）', '默认 1536 MiB（16～8192）。修改后立即生效。', 'InputNumber', { min: 16, max: 8192 }),
     field('stickerPendingTtlDays', '低频待达标表情保留天数', '默认 14 天（1～365），长期未达打标阈值的低频表情到期自动清理文件释放磁盘。修改后立即生效。', 'InputNumber', { min: 1, max: 365 }),

@@ -140,6 +140,7 @@ export class help extends plugin {
     const name = e.msg.replace(/^#(chatgpt|ChatGPT)(删除|取消|撤销)共享设定/, '')
     const response = await fetch(buildCloudPromptUrl(name, master || String(getUin(e))), {
       method: 'DELETE',
+      signal: AbortSignal.timeout(15_000),
       headers: { 'FROM-CHATGPT': 'ikechan8370' }
     })
     if (response.status === 200) {
@@ -158,7 +159,7 @@ export class help extends plugin {
     let currentUse = e.msg.replace(/^#(chatgpt|ChatGPT)(上传|分享|共享)设定/, '')
     if (!currentUse) currentUse = await redis.get(`CHATGPT:PROMPT_USE_${use}`)
     await this.reply(`即将向云端上传设定${currentUse}，确定请回复确定，取消请回复取消，或者回复其他本地存在设定的名字`, true)
-    await redis.set('CHATGPT:UPLOAD_PROMPT', JSON.stringify({ currentUse, use }), 300)
+    await redis.set('CHATGPT:UPLOAD_PROMPT', JSON.stringify({ currentUse, use }), { EX: 300 })
     this.setContext('uploadPromptConfirm')
   }
 
@@ -171,10 +172,16 @@ export class help extends plugin {
       this.finish('uploadPromptConfirm')
       return
     }
-    const extraData = JSON.parse(await redis.get('CHATGPT:UPLOAD_PROMPT'))
+    const rawPending = await redis.get('CHATGPT:UPLOAD_PROMPT')
+    if (!rawPending) {
+      await this.reply('上传会话已过期，请重新发起上传。', true)
+      this.finish('uploadPromptConfirm')
+      return
+    }
+    const extraData = JSON.parse(rawPending)
     if (name !== '确定') {
       extraData.currentUse = name
-      await redis.set('CHATGPT:UPLOAD_PROMPT', JSON.stringify(extraData), 300)
+      await redis.set('CHATGPT:UPLOAD_PROMPT', JSON.stringify(extraData), { EX: 300 })
     }
     if (!getPromptByName(extraData.currentUse)) {
       await redis.del('CHATGPT:UPLOAD_PROMPT')
@@ -195,9 +202,15 @@ export class help extends plugin {
       this.finish('uploadPromptDescription')
       return
     }
-    const extraData = JSON.parse(await redis.get('CHATGPT:UPLOAD_PROMPT'))
+    const rawPending = await redis.get('CHATGPT:UPLOAD_PROMPT')
+    if (!rawPending) {
+      await this.reply('上传会话已过期，请重新发起上传。', true)
+      this.finish('uploadPromptDescription')
+      return
+    }
+    const extraData = JSON.parse(rawPending)
     extraData.description = description
-    await redis.set('CHATGPT:UPLOAD_PROMPT', JSON.stringify(extraData), 300)
+    await redis.set('CHATGPT:UPLOAD_PROMPT', JSON.stringify(extraData), { EX: 300 })
     await this.reply('该设定是否是R18设定？请回复是或否', true)
     this.finish('uploadPromptDescription')
     this.setContext('uploadPromptR18')
@@ -205,7 +218,6 @@ export class help extends plugin {
 
   async uploadPromptR18 () {
     const master = (await getMasterQQ())[0]
-    if (Config.debug) logger.mark('主人qq号：' + master)
     if (this.e.msg.trim() === '取消') {
       await redis.del('CHATGPT:UPLOAD_PROMPT')
       await this.reply('已取消上传', true)
@@ -213,9 +225,15 @@ export class help extends plugin {
       return
     }
     if (!this.e.msg || (this.e.msg !== '是' && this.e.msg !== '否')) return
+    const rawPending = await redis.get('CHATGPT:UPLOAD_PROMPT')
+    if (!rawPending) {
+      await this.reply('上传会话已过期，请重新发起上传。', true)
+      this.finish('uploadPromptR18')
+      return
+    }
     const r18 = this.e.msg.trim() === '是'
     await this.reply('资料录入完成，正在上传中……', true)
-    const { currentUse, description } = JSON.parse(await redis.get('CHATGPT:UPLOAD_PROMPT'))
+    const { currentUse, description } = JSON.parse(rawPending)
     const { content } = getPromptByName(currentUse)
     const toUploadBody = {
       title: currentUse,
@@ -226,9 +244,9 @@ export class help extends plugin {
       description,
       examples: buildPromptExamples(Config)
     }
-    logger.info(toUploadBody)
     const response = await fetch('https://prompt.ikechan8370.com/prompt', {
       method: 'POST',
+      signal: AbortSignal.timeout(15_000),
       body: JSON.stringify(toUploadBody),
       headers: {
         'Content-Type': 'application/json',

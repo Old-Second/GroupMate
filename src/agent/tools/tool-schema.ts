@@ -3,25 +3,30 @@ export type ToolSchemaPrimitive = string | number | boolean | null
 export interface ToolStringSchema {
   readonly type: 'string'
   readonly enum?: readonly string[]
+  readonly description?: string
 }
 
 export interface ToolNumberSchema {
   readonly type: 'number' | 'integer'
   readonly enum?: readonly number[]
+  readonly description?: string
 }
 
 export interface ToolBooleanSchema {
   readonly type: 'boolean'
   readonly enum?: readonly boolean[]
+  readonly description?: string
 }
 
 export interface ToolNullSchema {
   readonly type: 'null'
+  readonly description?: string
 }
 
 export interface ToolArraySchema {
   readonly type: 'array'
   readonly items: StrictToolSchema
+  readonly description?: string
 }
 
 export interface ToolObjectSchema {
@@ -29,10 +34,12 @@ export interface ToolObjectSchema {
   readonly properties: Readonly<Record<string, StrictToolSchema>>
   readonly required: readonly string[]
   readonly additionalProperties: false
+  readonly description?: string
 }
 
 export interface ToolAnyOfSchema {
   readonly anyOf: readonly StrictToolSchema[]
+  readonly description?: string
 }
 
 export type StrictToolSchema =

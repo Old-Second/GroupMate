@@ -17,7 +17,12 @@ test('Beijing tariff boundaries, holidays and adjusted weekends match the docume
     ['2026-10-01T01:00:00Z', 'offpeak'], ['2026-10-07T01:00:00Z', 'offpeak'],
     ['2026-02-23T01:00:00Z', 'offpeak'], ['2026-04-06T01:00:00Z', 'offpeak'],
     ['2026-05-05T01:00:00Z', 'offpeak'], ['2026-06-19T01:00:00Z', 'offpeak'],
-    ['2026-09-25T01:00:00Z', 'offpeak'], ['2027-01-04T01:00:00Z', undefined]
+    ['2026-09-25T01:00:00Z', 'offpeak'], ['2027-01-01T01:00:00Z', 'offpeak'],
+    ['2027-01-04T01:00:00Z', 'peak'], ['2027-02-05T01:00:00Z', 'offpeak'],
+    ['2027-02-13T01:00:00Z', 'offpeak'], ['2027-04-05T01:00:00Z', 'offpeak'],
+    ['2027-05-05T01:00:00Z', 'offpeak'], ['2027-06-09T01:00:00Z', 'offpeak'],
+    ['2027-09-15T01:00:00Z', 'offpeak'], ['2027-10-01T01:00:00Z', 'offpeak'],
+    ['2028-01-03T01:00:00Z', undefined]
   ] as const
   for (const [instant, period] of cases) assert.equal(deepSeekBillingPeriod(new Date(instant)), period, instant)
 })
@@ -35,7 +40,7 @@ test('current documented aliases share Flash rates and independent 1Mi/384Ki cap
     assert.equal(capability.source, 'profile')
   }
   assert.equal(resolveModelPriceSnapshot('deepseek-reasoner', now), undefined)
-  const expired = new Date('2026-11-09T00:00:00Z')
+  const expired = new Date('2027-07-01T00:00:00Z')
   assert.equal(resolveModelPriceSnapshot('deepseek-flash', expired), undefined)
   assert.equal(resolveModelCapabilitySnapshot({ profile: deepSeekCompatibilityProfile,
     model: 'deepseek-flash', now: expired }).source, 'profile')
@@ -64,7 +69,7 @@ test('per-request cost accumulation survives JSON reload and sums differing tari
   const first = recordRunUsage(createInitialRunUsageSummary(), usage, offpeak)
   const second = recordRunUsage(parseRunUsageSummary(JSON.parse(JSON.stringify(first))), usage, peak)
   assert.deepEqual(second.cost, { kind: 'exact', currency: 'CNY', picoYuan: '304800000',
-    catalogVersion: 'deepseek-cny-2026-10-10', billingAuthority: false })
+    catalogVersion: 'deepseek-cny-2026-12-25', billingAuthority: false })
   const unknown = recordRunUsage(second, usage, calculateModelCost(undefined, usage))
   assert.equal(unknown.cost?.kind, 'unavailable')
   assert.equal(unknown.totalTokens, 360)

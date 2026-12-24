@@ -5,7 +5,10 @@ import type {
   ModelRequest,
   ModelTurn
 } from '../agent/model/model-adapter.js'
-import { resolveReasoningOutputLimit } from './reasoning-tier.js'
+import {
+  MODEL_TASK_POLICIES,
+  resolveTaskOutputLimit
+} from './reasoning-tier.js'
 
 export type AuxiliaryCompletionPurpose = 'random_greeting' | 'suggestion' | 'poke_reply' | 'bym_gate'
 
@@ -93,8 +96,10 @@ function requestFor (
   const reasoning = typeof options.reasoning === 'function'
     ? options.reasoning()
     : (options.reasoning ?? Object.freeze({ enabled: false }))
-  const limit = resolveReasoningOutputLimit(reasoning, baseLimit, 1_024)
-  const temperature = boundedTemperature(options.temperature)
+  const taskKind = input.purpose === 'random_greeting' ? 'greeting' : input.purpose
+  const policy = MODEL_TASK_POLICIES[taskKind]
+  const limit = resolveTaskOutputLimit(taskKind, reasoning, baseLimit)
+  const temperature = boundedTemperature(options.temperature ?? policy.temperature)
   const messages = Object.freeze(input.messages.map(cloneMessage))
   const inputBytes = messages.reduce(
     (total, message) => total +

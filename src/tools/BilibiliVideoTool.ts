@@ -49,14 +49,14 @@ export function createBilibiliVideoTool (options: BilibiliVideoToolOptions): Too
     try {
       const parsed = new URL(raw)
       if (parsed.protocol !== 'https:' || parsed.hostname !== 'b23.tv') return raw
-      const response = await request(options.policyFetch, {
+      const location = await options.policyFetch.resolveRedirectLocation({
         url: parsed.href,
         policy: shortLink.policy,
         timeoutMs: 5_000,
         signal,
         headers: bilibiliHeaders()
       })
-      if (!isToolResult(response) && response.finalUrl) return response.finalUrl
+      if (location !== null && location !== '') return location
     } catch {
       // Keep raw input if short-link expansion fails.
     }

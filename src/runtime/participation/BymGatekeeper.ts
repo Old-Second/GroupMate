@@ -94,11 +94,14 @@ function failClosed (reason: string): BymGateDecision {
 
 export function createBymGatekeeper (options: BymGatekeeperOptions): BymGatekeeper {
   const now = options.now ?? (() => Date.now())
-  const timeoutMs = Math.max(500, Math.min(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, 10_000))
+  const baseTimeoutMs = Math.max(500, Math.min(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, 10_000))
+  const MAX_TRACKED_GROUPS = 512
   const lastSpokeAtMs = new Map<string, number>()
+  const inFlightGroups = new Set<string>()
 
   return Object.freeze({
     canConsider (groupId: string, cooldownSeconds: number): boolean {
+      if (inFlightGroups.has(groupId)) return false
       const cooldownMs = Math.max(0, Math.min(Math.trunc(cooldownSeconds), 600)) * 1_000
       if (cooldownMs === 0) return true
       const prev = lastSpokeAtMs.get(groupId)
@@ -108,6 +111,11 @@ export function createBymGatekeeper (options: BymGatekeeperOptions): BymGatekeep
 
     recordSpoke (groupId: string): void {
       if (groupId === '') return
+      if (lastSpokeAtMs.size >= MAX_TRACKED_GROUPS && !lastSpokeAtMs.has(groupId)) {
+        const oldest = lastSpokeAtMs.keys().next().value
+        if (oldest !== undefined) lastSpokeAtMs.delete(oldest)
+      }
+      lastSpokeAtMs.delete(groupId)
       lastSpokeAtMs.set(groupId, now())
     },
 
@@ -130,6 +138,7 @@ export function createBymGatekeeper (options: BymGatekeeperOptions): BymGatekeep
 
       const reasoning = options.reasoning?.() ?? Object.freeze({ enabled: false })
       const outputLimit = resolveTaskOutputLimit('bym_gate', reasoning)
+      const effectiveTimeoutMs = reasoning.enabled ? Math.max(baseTimeoutMs, 15_000) : baseTimeoutMs
       const request: ModelRequest = Object.freeze({
         model,
         messages: Object.freeze([
@@ -147,9 +156,9 @@ export function createBymGatekeeper (options: BymGatekeeperOptions): BymGatekeep
       const controller = new AbortController()
       const timer = setTimeout(() => {
         controller.abort(new DOMException('bym gate timed out', 'TimeoutError'))
-      }, timeoutMs)
+      }, effectiveTimeoutMs)
       timer.unref?.()
-
+      if (input.groupId !== '') inFlightGroups.add(input.groupId)
       try {
         const turn = await options.adapter.complete(request, controller.signal)
         if (turn.refusal !== undefined || typeof turn.text !== 'string' || turn.text.trim() === '') {
@@ -178,6 +187,7 @@ export function createBymGatekeeper (options: BymGatekeeperOptions): BymGatekeep
         return failClosed(controller.signal.aborted ? 'timeout' : 'error')
       } finally {
         clearTimeout(timer)
+        if (input.groupId !== '') inFlightGroups.delete(input.groupId)
       }
     }
   })

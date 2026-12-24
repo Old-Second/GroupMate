@@ -218,7 +218,7 @@ const defaultConfig = {
   // 群表情包学习与 AI 自由发图：仅采集动画表情，出现达到门槛后批量异步视觉打标，AI 按需检索发送。
   stickerLearningEnabled: true,
   stickerPoolScope: 'global',
-  stickerMaxFileSizeMiB: 10,
+  stickerMaxFileSizeMiB: 16,
   stickerMaxCount: 5000,
   stickerMaxDiskMiB: 1536,
   stickerPendingTtlDays: 14,

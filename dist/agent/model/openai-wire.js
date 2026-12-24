@@ -30,6 +30,12 @@ export async function* iterateResponseBytes(response, signal) {
             }
         }
         finally {
+            if (signal.aborted) {
+                try {
+                    void reader.cancel?.(signal.reason)?.catch?.(() => undefined);
+                }
+                catch { /* ignore cancel error */ }
+            }
             reader.releaseLock?.();
         }
     }

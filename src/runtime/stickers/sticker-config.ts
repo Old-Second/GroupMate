@@ -19,7 +19,7 @@ export interface StickerRuntimeConfig {
 export const DEFAULT_STICKER_RUNTIME_CONFIG: StickerRuntimeConfig = Object.freeze({
   enabled: true,
   poolScope: 'global',
-  maxFileSizeMiB: 10,
+  maxFileSizeMiB: 16,
   maxCount: 5_000,
   maxDiskMiB: 1_536,
   pendingTtlDays: 14,

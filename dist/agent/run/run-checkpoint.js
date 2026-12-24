@@ -168,7 +168,7 @@ function validateModelConfig(value) {
     exactKeys(reasoning, ['enabled', 'effort'], ['enabled'], 'run reasoning options');
     if (typeof reasoning.enabled !== 'boolean' ||
         (reasoning.effort !== undefined &&
-            !['low', 'medium', 'high', 'max'].includes(String(reasoning.effort)))) {
+            !['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(String(reasoning.effort)))) {
         throw new TypeError('run reasoning options are invalid');
     }
     if (model.temperature !== undefined)

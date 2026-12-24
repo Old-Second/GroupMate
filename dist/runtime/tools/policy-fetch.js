@@ -78,6 +78,73 @@ export class PolicyFetch {
         this.#transport = options.transport ?? createNodeFetchTransport();
         this.#onDiagnostic = options.onDiagnostic;
     }
+    async resolveRedirectLocation(request) {
+        if (!Number.isInteger(request.timeoutMs) || request.timeoutMs < 100 || request.timeoutMs > 30_000) {
+            throw new TypeError('network timeout is invalid');
+        }
+        if (cancelled(request.signal))
+            throw new NetworkPolicyError('network_cancelled');
+        let currentUrl;
+        try {
+            currentUrl = new URL(request.url);
+        }
+        catch {
+            throw new NetworkPolicyError('invalid_url');
+        }
+        const headers = normalizedHeaders(request.headers);
+        const controller = new AbortController();
+        let timedOut = false;
+        const onCallerAbort = () => controller.abort();
+        request.signal?.addEventListener('abort', onCallerAbort, { once: true });
+        if (cancelled(request.signal))
+            controller.abort();
+        const timer = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+        }, request.timeoutMs);
+        timer.unref?.();
+        try {
+            const authorized = await this.#networkPolicy.authorize(currentUrl, request.policy, controller.signal);
+            const transportResponse = await withNetworkAbort(this.#transport.request({
+                url: authorized.url,
+                method: (request.method ?? 'GET').toUpperCase(),
+                headers,
+                signal: controller.signal,
+                pinnedAddress: authorized.pinnedAddress,
+                family: authorized.family
+            }), controller.signal);
+            const location = header(transportResponse.headers, 'location');
+            transportResponse.cancel?.();
+            if (!redirectStatuses.has(transportResponse.status) || location === undefined) {
+                return publicFinalUrl(currentUrl);
+            }
+            let nextUrl;
+            try {
+                nextUrl = new URL(location, currentUrl);
+            }
+            catch {
+                return null;
+            }
+            if (nextUrl.protocol !== 'https:' && nextUrl.protocol !== 'http:')
+                return null;
+            if (nextUrl.username !== '' || nextUrl.password !== '')
+                return null;
+            return nextUrl.href;
+        }
+        catch (error) {
+            if (cancelled(request.signal))
+                throw new NetworkPolicyError('network_cancelled');
+            if (timedOut)
+                throw new NetworkPolicyError('network_timeout');
+            if (error instanceof NetworkPolicyError)
+                throw error;
+            throw new NetworkPolicyError('network_failed');
+        }
+        finally {
+            clearTimeout(timer);
+            request.signal?.removeEventListener('abort', onCallerAbort);
+        }
+    }
     async request(request) {
         if (!Number.isInteger(request.timeoutMs) || request.timeoutMs < 100 || request.timeoutMs > 30_000) {
             throw new TypeError('network timeout is invalid');

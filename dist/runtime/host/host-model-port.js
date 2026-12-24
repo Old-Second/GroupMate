@@ -42,6 +42,7 @@ export function createHostModelPort(dependencies) {
         });
     };
     return Object.freeze({
+        requestIdentity: request => getAdapter().requestIdentity(request),
         complete: async (request, signal) => await getAdapter().complete(request, signal),
         async generate({ prompt, response }, signal) {
             const controller = new AbortController();
@@ -50,13 +51,14 @@ export function createHostModelPort(dependencies) {
                 forwardAbort();
             else
                 signal?.addEventListener('abort', forwardAbort, { once: true });
-            const timeoutMs = Math.min(finiteInteger(config.defaultTimeoutMs, 120_000, 1, 120_000), SUGGESTION_TIMEOUT_MS);
+            const lightweightReasoning = resolveTierReasoningOptions(config, 'lightweight');
+            const baseTimeoutMs = lightweightReasoning.enabled ? 15_000 : SUGGESTION_TIMEOUT_MS;
+            const timeoutMs = Math.min(finiteInteger(config.defaultTimeoutMs, 120_000, 1, 120_000), baseTimeoutMs);
             const timer = setTimeout(() => {
                 controller.abort(new DOMException('suggestion generation timed out', 'TimeoutError'));
             }, timeoutMs);
             timer.unref?.();
             try {
-                const lightweightReasoning = resolveTierReasoningOptions(config, 'lightweight');
                 const outputLimit = resolveTaskOutputLimit('suggestion', lightweightReasoning);
                 const turn = await getAdapter().complete(Object.freeze({
                     model: normalizedText(config.model, 256),

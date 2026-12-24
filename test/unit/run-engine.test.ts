@@ -2738,7 +2738,7 @@ test('RunEngine accounts a tariff-crossing response as an upper bound and persis
   assert.equal(result.presentationTrace.usage?.cacheUsageComplete, true)
   assert.deepEqual(result.presentationTrace.usage?.cost, {
     kind: 'upper_bound', currency: 'CNY', picoYuan: '203200000',
-    catalogVersion: 'deepseek-cny-2026-10-10', billingAuthority: false
+    catalogVersion: 'deepseek-cny-2026-12-25', billingAuthority: false
   })
   const decoded = parseRunCheckpoint(JSON.parse(JSON.stringify(store.terminalCheckpoint)))
   assert.deepEqual(decoded.terminalProviderState, providerState)
@@ -2763,7 +2763,7 @@ test('RunEngine sums two response tariffs rather than applying the run-start tar
   assert.equal(result.presentationTrace.usage?.totalTokens, 240)
   assert.deepEqual(result.presentationTrace.usage?.cost, {
     kind: 'exact', currency: 'CNY', picoYuan: '304800000',
-    catalogVersion: 'deepseek-cny-2026-10-10', billingAuthority: false
+    catalogVersion: 'deepseek-cny-2026-12-25', billingAuthority: false
   })
 })
 

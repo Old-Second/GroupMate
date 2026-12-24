@@ -164,7 +164,7 @@ test('a known model price yields a priced cost for the same usage', async t => {
   // No cache breakdown was reported. All 40 input tokens are counted as misses.
   assert.deepEqual(seen[0], {
     kind: 'upper_bound', currency: 'CNY', picoYuan: 88_000_000n,
-    catalogVersion: 'deepseek-cny-2026-10-10-offpeak', billingAuthority: false
+    catalogVersion: 'deepseek-cny-2026-12-25-offpeak', billingAuthority: false
   })
 })
 

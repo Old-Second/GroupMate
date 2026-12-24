@@ -52,6 +52,7 @@ interface GroupMemoryOptions {
    */
   readonly onDerivedIndexFailure?: (operation: string) => void
   readonly completeNamespaceDeletion: (namespace: MemoryNamespaceV1) => Promise<boolean>
+  readonly onGroupDeleted?: (groupId: string) => void
   readonly recallLimits: () => { readonly maxCandidates: number; readonly maxTokens: number; readonly maxBytes: number }
   readonly recallTimeoutMs: () => number
   /** Drops observed-but-unprocessed group messages after a close or a delete-all. */
@@ -507,6 +508,9 @@ export function createGroupMemoryV1 (options: GroupMemoryOptions) {
           await mutate(auth, 'namespace.delete', null)
           discard(auth)
           const complete = await options.completeNamespaceDeletion(auth.namespace)
+          if (auth.namespace.scope.kind === 'group') {
+            try { options.onGroupDeleted?.(auth.namespace.scope.groupId) } catch { /* keep deletion receipt intact */ }
+          }
           await request.replyText(complete ? '当前群记忆已全部删除，正文与检索索引已清理。' : '当前群记忆已停止召回，正文清理尚未完成。')
         } else if (body === '删除全部') {
           await request.replyText('群主确认删除时请发送“#群记忆 删除全部 确认”。')

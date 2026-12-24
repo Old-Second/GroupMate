@@ -21,6 +21,10 @@ export function selectedTtsConfigured(config) {
 export function toolAvailableInScene(definition, facts, disabledTools) {
     if (Array.isArray(disabledTools) && disabledTools.includes(definition.name))
         return false;
+    if (definition.name === 'reactToMessage')
+        return facts.channel.kind === 'group';
+    if (definition.name === 'saveNote')
+        return true;
     if (definition.effect !== 'side_effect')
         return true;
     if (definition.name === 'groupPoll' || definition.name === 'scheduledTask') {

@@ -100,9 +100,16 @@ export class ChatgptManagement extends plugin {
 
   async getTTSRoleList (e) {
     const userReplySetting = await getUserReplySetting(this.e)
+    const wantsVits = /^#(chatgpt)?vits语音角色列表/.test(e.msg) ||
+      (/^#(chatgpt)?语音角色列表/.test(e.msg) && userReplySetting.useTTS &&
+        (!Config.ttsMode || Config.ttsMode === 'vits-uma-genshin-honkai'))
+    if (wantsVits) {
+      await this.reply(await getVitsRoleList(this.e))
+      return true
+    }
     const result = resolveTtsRoleListQuery(e.msg, userReplySetting, Config.ttsMode, {
       getAzureRoleList,
-      getVitsRoleList: () => getVitsRoleList(this.e),
+      getVitsRoleList: () => '',
       getVoicevoxRoleList
     })
     if (result.kind === 'forward') {
@@ -192,7 +199,7 @@ export class ChatgptManagement extends plugin {
     const result = await handleShutUpCommand(e.msg, {
       isGroup: Boolean(e.isGroup),
       groupId: e.group?.group_id,
-      hasGroup: groupId => Boolean(e.bot?.getGroupList?.().get(groupId)),
+      hasGroup: async groupId => Boolean((await e.bot?.getGroupList?.())?.get?.(groupId)),
       redis,
       parseDuration,
       formatDuration
@@ -205,7 +212,7 @@ export class ChatgptManagement extends plugin {
     const result = await handleOpenMouthCommand(e.msg, {
       isGroup: Boolean(e.isGroup),
       groupId: e.group?.group_id,
-      hasGroup: groupId => Boolean(e.bot?.getGroupList?.().get(groupId)),
+      hasGroup: async groupId => Boolean((await e.bot?.getGroupList?.())?.get?.(groupId)),
       redis
     })
     await this.reply(result.text)
@@ -315,8 +322,19 @@ export class ChatgptManagement extends plugin {
       const fileUrl = await this.e.friend.getFileUrl(file.fid)
       if (fileUrl) {
         try {
-          const response = await fetch(fileUrl)
-          const data = await response.json()
+          const response = await fetch(fileUrl, { signal: AbortSignal.timeout(15_000) })
+          if (!response.ok) {
+            await this.reply('配置文件下载失败')
+            this.finish('doImportConfig')
+            return
+          }
+          const rawText = await response.text()
+          if (Buffer.byteLength(rawText, 'utf8') > 512 * 1024) {
+            await this.reply('配置文件过大')
+            this.finish('doImportConfig')
+            return
+          }
+          const data = JSON.parse(rawText)
           const changeConfig = await applyImportedConfigData(data, {
             config: Config,
             supportedConfigKeys,
@@ -327,8 +345,7 @@ export class ChatgptManagement extends plugin {
             this.e,
             changeConfig.map(msg => `修改项:${msg.item}\n旧数据\n\n${msg.old}\n\n新数据\n ${msg.value}`)
           ))
-        } catch (error) {
-          console.error(error)
+        } catch {
           await this.reply('配置文件错误')
         }
       }
@@ -345,7 +362,7 @@ export class ChatgptManagement extends plugin {
       '可用模型由所配置的 OpenAI-compatible 服务决定，本插件不维护模型清单。',
       '请查阅服务方文档后用 #chatgpt设置API模型 设置。'
     ]
-    await this.reply(makeForwardMsg(e, contents, '模型列表'))
+    await this.reply(await makeForwardMsg(e, contents, '模型列表'))
   }
 
   async setAPIModel () {

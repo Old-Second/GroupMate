@@ -87,7 +87,7 @@ function makeToolContext (facts: ToolRuntimeFacts): AuthorizedToolContext {
 test('sticker config resolves user-requested defaults and clamps bounds', () => {
   const defaults = resolveStickerRuntimeConfig({})
   assert.deepEqual(defaults, DEFAULT_STICKER_RUNTIME_CONFIG)
-  assert.equal(defaults.maxFileSizeMiB, 10)
+  assert.equal(defaults.maxFileSizeMiB, 16)
   assert.equal(defaults.maxCount, 5_000)
   assert.equal(defaults.maxDiskMiB, 1_536)
   assert.equal(defaults.tagMinSightings, 3)

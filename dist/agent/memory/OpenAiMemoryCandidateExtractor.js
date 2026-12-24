@@ -1,4 +1,5 @@
 import { calculateModelCost } from '../model/model-cost.js';
+import { MODEL_TASK_POLICIES, resolveTaskOutputLimit } from '../../runtime/reasoning-tier.js';
 import { inspectMemoryArray, inspectMemoryRecord } from './memory-namespace.js';
 import { MEMORY_BELIEF_PATTERN_V1, MEMORY_IDENTIFIER_PATTERN_V1 } from './memory-sensitive-category.js';
 import { parseMemoryExtractorResultV1 } from './memory-candidate-pipeline.js';
@@ -74,13 +75,7 @@ export function createOpenAiMemoryCandidateExtractorV1(options) {
                 return noOp('no_durable_fact');
             const startedAt = new Date();
             const reasoning = options.reasoning?.() ?? { enabled: false };
-            const outputLimit = !reasoning.enabled
-                ? 1_024
-                : reasoning.effort === 'low'
-                    ? 2_048
-                    : (reasoning.effort === 'max' || reasoning.effort === 'ultra')
-                        ? 8_192
-                        : 4_096;
+            const outputLimit = resolveTaskOutputLimit('personal_memory', reasoning);
             const turn = await options.adapter.complete({
                 model,
                 messages: [
@@ -90,7 +85,7 @@ export function createOpenAiMemoryCandidateExtractorV1(options) {
                 tools: [], toolMode: 'disabled', streaming: false,
                 maxOutputTokens: outputLimit,
                 reasoning,
-                temperature: 0.2
+                temperature: MODEL_TASK_POLICIES.personal_memory.temperature
             }, signal ?? new AbortController().signal);
             // Usage must be reported even when the price catalog cannot answer; otherwise an accounting
             // failure silently hides the extraction's token cost.

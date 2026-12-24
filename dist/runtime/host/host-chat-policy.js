@@ -3,7 +3,6 @@ import { configuredReasoningEffort, configuredThinkingMode, finiteInteger, norma
 import { resolveTtsMode } from './host-config-projection.js';
 import { resolvePluginPath } from '../plugin-context.js';
 import { transcribeEventRecords } from '../audio-transcription.js';
-import { MAX_DEEPSEEK_DOCUMENT_BYTES } from '../tools/deepseek-tool-client.js';
 const ACTOR_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const CAST_CHARACTERS = 8_192;
 const OCR_TEXT_CHARACTERS = 2_000;
@@ -64,6 +63,8 @@ export function createHostChatPolicy(dependencies) {
         }
     };
     const ocrViaDeepSeek = async (imageUrl) => {
+        if (dependencies.config.enableDeepSeekOcr === false)
+            return '';
         const client = dependencies.deepseekClient;
         const pf = dependencies.policyFetch;
         if (client === undefined || pf === undefined || !client.isConfigured())
@@ -75,7 +76,7 @@ export function createHostChatPolicy(dependencies) {
                 url: imageUrl,
                 policy: {
                     kind: 'open_http',
-                    maxBytes: MAX_DEEPSEEK_DOCUMENT_BYTES,
+                    maxBytes: 8 * 1024 * 1024,
                     allowedContentTypes: ['image/*']
                 },
                 timeoutMs: 15_000
@@ -111,11 +112,6 @@ export function createHostChatPolicy(dependencies) {
                 }
             }
             if (typeof imageOcr !== 'function') {
-                if (!preferDeepSeek) {
-                    const fallback = await ocrViaDeepSeek(image);
-                    if (fallback !== '')
-                        result.push(fallback);
-                }
                 continue;
             }
             try {

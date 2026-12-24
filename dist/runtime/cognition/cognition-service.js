@@ -195,6 +195,7 @@ export class CognitionService {
     #quietTimers = new Map();
     #inFlightGroups = new Set();
     #activeTasks = new Set();
+    #lastAccountId = '';
     #closed = false;
     constructor(options) {
         this.#store = options.store;
@@ -290,6 +291,8 @@ export class CognitionService {
         const groupId = normalizeId(ev.group_id);
         const userId = normalizeId(ev.user_id);
         const accountId = normalizeId(ev.self_id ?? ev.bot?.uin);
+        if (accountId !== '')
+            this.#lastAccountId = accountId;
         if (groupId === '' || userId === '')
             return;
         if (accountId !== '' && userId === accountId)
@@ -338,6 +341,8 @@ export class CognitionService {
             return;
         const userId = normalizeId(input.userId);
         const accountId = normalizeId(input.accountId);
+        if (accountId !== '')
+            this.#lastAccountId = accountId;
         if (userId === '')
             return;
         if (accountId !== '' && userId === accountId)
@@ -389,10 +394,19 @@ export class CognitionService {
         this.#inFlightGroups.add(scopeKey);
         try {
             const overlap = Math.min(this.#overlapMessages, PRIVATE_OVERLAP);
+            const chunkLimit = Math.min(cfg.maxMessages, PRIVATE_MAX_BUFFER) + PRIVATE_HARD_EXTRA;
             const lastDigestedId = this.#store.getDigestState(scopeKey)?.lastDigestedMessageId ?? 0;
-            const allBuffered = this.#store.takeBufferedMessages(scopeKey, Math.min(cfg.maxMessages, PRIVATE_MAX_BUFFER) + PRIVATE_HARD_EXTRA + overlap);
-            const contextMessages = allBuffered.filter(m => m.id <= lastDigestedId).slice(-overlap);
-            const messages = allBuffered.filter(m => m.id > lastDigestedId);
+            const window = typeof this.#store.takeDigestWindow === 'function'
+                ? this.#store.takeDigestWindow(scopeKey, lastDigestedId, overlap, chunkLimit)
+                : (() => {
+                    const allBuffered = this.#store.takeBufferedMessages(scopeKey, chunkLimit + overlap);
+                    return {
+                        contextMessages: allBuffered.filter(m => m.id <= lastDigestedId).slice(-overlap),
+                        pendingMessages: allBuffered.filter(m => m.id > lastDigestedId)
+                    };
+                })();
+            const contextMessages = window.contextMessages;
+            const messages = window.pendingMessages;
             if (messages.length === 0)
                 return false;
             const existing = this.#store.getMemberProfile(PRIVATE_PROFILE_GROUP_KEY, userId);
@@ -472,6 +486,11 @@ export class CognitionService {
     async runNightlyDigestIfDue(accountId = '') {
         if (this.#closed || this.#digestModel === undefined)
             return 0;
+        const resolvedAccountId = normalizeId(accountId) || this.#lastAccountId;
+        if (resolvedAccountId !== '')
+            this.#lastAccountId = resolvedAccountId;
+        if (resolvedAccountId === '')
+            return 0;
         const cfg = this.currentConfig();
         if (!cfg.enabled)
             return 0;
@@ -497,9 +516,9 @@ export class CognitionService {
                     continue;
                 if (this.#store.countNewBuffered(scopeKey) < privateThreshold)
                     continue;
-                if (this.#isUserOptedOut !== undefined && this.#isUserOptedOut(accountId, userId))
+                if (this.#isUserOptedOut !== undefined && this.#isUserOptedOut(resolvedAccountId, userId))
                     continue;
-                const ok = await this.digestPrivateUser(userId, accountId);
+                const ok = await this.digestPrivateUser(userId, resolvedAccountId);
                 if (ok)
                     digested += 1;
                 continue;
@@ -508,10 +527,10 @@ export class CognitionService {
                 continue;
             if (!this.isGroupAllowedByWhitelist(scopeKey))
                 continue;
-            if (this.#isGroupMemoryEnabled !== undefined && accountId !== '' &&
-                !this.#isGroupMemoryEnabled(accountId, scopeKey))
+            if (this.#isGroupMemoryEnabled !== undefined &&
+                !this.#isGroupMemoryEnabled(resolvedAccountId, scopeKey))
                 continue;
-            const ok = await this.digestGroup(scopeKey, accountId, { markNightlyDay: true });
+            const ok = await this.digestGroup(scopeKey, resolvedAccountId, { markNightlyDay: true });
             if (ok)
                 digested += 1;
         }
@@ -867,6 +886,9 @@ export class CognitionService {
                 : Math.ceil((nowMs + 1) / CANDIDATE_TTL_MS) * CANDIDATE_TTL_MS;
             const validUntilIso = new Date(stableValidUntilMs).toISOString();
             const revisionHash = sha256Hex(`${spec.idSeed}\0${cleaned}\0${tsMs}`);
+            const candidateActor = spec.sensitivity === 'group' && validGroupId !== ''
+                ? Object.freeze({ userId: validGroupId, displayName: null })
+                : Object.freeze({ userId: actorUserId, displayName: input.displayName });
             candidates.push(Object.freeze({
                 schemaVersion: 2,
                 memoryId: `memory:${sha256Hex(spec.idSeed)}`,
@@ -889,7 +911,7 @@ export class CognitionService {
                         sourceId: `cognition:${revisionHash.slice(0, 24)}`,
                         sourceKind: spec.sourceKind,
                         messageId: null,
-                        actor: Object.freeze({ userId: actorUserId, displayName: input.displayName }),
+                        actor: candidateActor,
                         scene,
                         observedAt: tsIso
                     })]),
@@ -930,8 +952,8 @@ export class CognitionService {
                 }
             }
         }
-        // 2a. Personal cross-scene profile auto-summarized from private chats
-        if (!input.personalOptedOut && actorUserId !== '') {
+        // 2a. Personal profile auto-summarized from private chats (kept private-only to avoid DM leaks into groups)
+        if (!input.isGroup && !input.personalOptedOut && actorUserId !== '') {
             const pp = this.#store.getMemberProfile(PRIVATE_PROFILE_GROUP_KEY, actorUserId);
             if (pp !== null && pp.summary !== '') {
                 pushCandidate({
@@ -940,7 +962,7 @@ export class CognitionService {
                     kind: 'profile_fact',
                     sensitivity: 'personal',
                     consent: 'owner_policy',
-                    text: input.isGroup ? `【当前发言人个人画像】${pp.summary}` : `【本人长期个人画像】${pp.summary}`,
+                    text: `【本人长期个人画像】${pp.summary}`,
                     updatedAtMs: pp.updatedAtMs,
                     sourceKind: 'manual_user_input'
                 });

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { MAX_DEEPSEEK_DOCUMENT_BYTES } from '../runtime/tools/deepseek-tool-client.js';
-import { configurationFailure, invalidArguments, isToolResult, readOnlyDefinition, request, textResult, upstreamFailure } from './query-tool-support.js';
+import { clipToolTextByBytes, configurationFailure, invalidArguments, isToolResult, readOnlyDefinition, request, textResult, upstreamFailure } from './query-tool-support.js';
 const inputSchema = {
     type: 'object',
     properties: {
@@ -102,7 +102,7 @@ export function createReadDocumentTool(options) {
                 return upstreamFailure(ocr.message, ocr.code === 'timeout' || ocr.code === 'http_error');
             }
             const text = ocr.data.text;
-            const clipped = text.length <= MAX_OUTPUT_CHARS ? text : `${text.slice(0, MAX_OUTPUT_CHARS)}…`;
+            const clipped = clipToolTextByBytes(text, 14_000);
             return textResult(clipped);
         }
     });

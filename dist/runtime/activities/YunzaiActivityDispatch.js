@@ -1,4 +1,4 @@
-import { currentGroupMember } from '../CurrentGroupMember.js';
+import { currentGroupMemberResult } from '../CurrentGroupMember.js';
 import { chatEntryAuthorized } from '../yunzai-chat-controller.js';
 export function createActivityDispatch(options) {
     return async (record, signal) => {
@@ -23,15 +23,32 @@ export function createActivityDispatch(options) {
                     return 'revoked';
                 if (await options.chatPolicy.isMuted(address))
                     return 'unavailable';
-                const owner = await currentGroupMember(bot, record.groupId, record.ownerId, freshSignal);
-                const member = await currentGroupMember(bot, record.groupId, record.botId, freshSignal);
-                if (owner === null || member === null || owner.joinedAt === 0 || member.joinedAt === 0)
+                const ownerLookup = await currentGroupMemberResult(bot, record.groupId, record.ownerId, freshSignal);
+                if (ownerLookup.kind === 'not_found')
+                    return 'revoked';
+                if (ownerLookup.kind !== 'found')
+                    return 'unavailable';
+                const owner = ownerLookup.member;
+                const botLookup = await currentGroupMemberResult(bot, record.groupId, record.botId, freshSignal);
+                if (botLookup.kind === 'not_found')
+                    return 'revoked';
+                if (botLookup.kind !== 'found')
+                    return 'unavailable';
+                const member = botLookup.member;
+                if (owner.joinedAt === 0 || member.joinedAt === 0)
                     return 'unavailable';
                 if (owner.joinedAt * 1000 > record.createdAt || member.joinedAt * 1000 > record.createdAt)
                     return 'revoked';
                 for (const userId of record.notifyUserIds ?? []) {
-                    const recipient = userId === record.ownerId ? owner : await currentGroupMember(bot, record.groupId, userId, freshSignal);
-                    if (recipient === null || recipient.joinedAt === 0)
+                    const recipient = userId === record.ownerId
+                        ? owner
+                        : await (async () => {
+                            const lookup = await currentGroupMemberResult(bot, record.groupId, userId, freshSignal);
+                            return lookup.kind === 'found' ? lookup.member : lookup.kind;
+                        })();
+                    if (recipient === 'not_found')
+                        return 'revoked';
+                    if (recipient === 'unavailable' || recipient.joinedAt === 0)
                         return 'unavailable';
                     if (recipient.joinedAt * 1000 > record.createdAt)
                         return 'revoked';

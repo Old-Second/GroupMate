@@ -105,10 +105,22 @@ async function runBym(options, event, recentLinesByGroup) {
     const policy = options.policy.snapshot();
     if (!policy.enabled)
         return;
-    const groupId = eventGroupId(event);
-    if (groupId !== null && policy.disabledGroupIds.includes(groupId))
+    if (event.isGroup !== true)
         return;
-    const recentContext = groupId !== null ? pushRecentLine(recentLinesByGroup, groupId, event) : '';
+    const groupId = eventGroupId(event);
+    if (groupId === null)
+        return;
+    const selfId = String(event.self_id ?? event.bot?.uin ?? '').trim();
+    const senderId = eventActorId(event);
+    if (selfId !== '' && senderId === selfId)
+        return;
+    if (policy.disabledGroupIds.includes(groupId))
+        return;
+    if (options.isGroupAllowed !== undefined && !await options.isGroupAllowed(event))
+        return;
+    if (options.isMuted !== undefined && await options.isMuted(event))
+        return;
+    const recentContext = pushRecentLine(recentLinesByGroup, groupId, event);
     const trigger = decideBymTrigger({
         message: event.msg,
         assistantLabel: policy.assistantLabel,
@@ -279,7 +291,12 @@ export function createYunzaiBymController(options) {
             try {
                 await runBym(options, event, recentLinesByGroup);
             }
-            catch { }
+            catch (error) {
+                recordDiagnostic(options.diagnostics, Object.freeze({
+                    event: 'groupmate.bym.error',
+                    errorName: error instanceof Error ? error.name : 'UnknownError'
+                }));
+            }
             return false;
         }
     });

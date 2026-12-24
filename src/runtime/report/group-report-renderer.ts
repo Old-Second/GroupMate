@@ -228,6 +228,7 @@ export function formatGroupReportText (input: GroupReportRenderInput): string {
 
 export interface ReportImageRendererOptions {
   readonly manager: () => Promise<PictureBrowserManager>
+  readonly sharedLocalPort?: ReturnType<typeof createBrowserRenderPorts>['local']
   readonly timeoutMs?: () => unknown
   readonly closeBrowserAfterRender?: () => boolean
   readonly dpr?: () => number
@@ -239,14 +240,14 @@ export async function renderGroupReportImage (
   options: ReportImageRendererOptions
 ): Promise<Buffer | null> {
   const closeAfter = options.closeBrowserAfterRender ?? (() => true)
-  const ports = createBrowserRenderPorts({
+  const localPort = options.sharedLocalPort ?? createBrowserRenderPorts({
     manager: options.manager,
     timeout: options.timeoutMs ?? (() => 20_000),
     closeRemoteBrowser: closeAfter,
     onRelease: event => options.onRelease?.(event)
-  })
+  }).local
   try {
-    const result = await ports.local.render({
+    const result = await localPort.render({
       html,
       viewport: { width: 860, deviceScaleFactor: options.dpr?.() ?? 1.5 },
       live2d: null,

@@ -6,7 +6,7 @@ import { detectImageMagic } from '../runtime/stickers/sticker-ingestor.js'
 import { prepareBoundedImageDataUrl } from '../runtime/image-dimensions.js'
 import { MODEL_TASK_POLICIES, resolveTaskOutputLimit } from '../runtime/reasoning-tier.js'
 import {
-  decodeText, fixedOriginPolicy, isToolResult, openImagePolicy, readOnlyDefinition,
+  clipToolTextByBytes, decodeText, fixedOriginPolicy, isToolResult, openImagePolicy, readOnlyDefinition,
   request, textResult, upstreamFailure
 } from './query-tool-support.js'
 
@@ -136,7 +136,7 @@ export function createImageCaptionTool (options: ImageCaptionToolOptions): ToolD
         try {
           const turn = await options.visionModel!.adapter.complete(visionRequest, context.signal)
           const text = typeof turn.text === 'string' ? turn.text.trim() : ''
-          return text === '' ? upstreamFailure('图片识别服务未返回结果。', false) : textResult(text.slice(0, 12_000))
+          return text === '' ? upstreamFailure('图片识别服务未返回结果。', false) : textResult(clipToolTextByBytes(text, 14_000))
         } catch {
           return upstreamFailure('图片识别服务暂时不可用。')
         }
@@ -153,7 +153,7 @@ export function createImageCaptionTool (options: ImageCaptionToolOptions): ToolD
       if (isToolResult(caption)) return caption
       if (caption.status < 200 || caption.status >= 300) return upstreamFailure('图片识别服务暂时不可用。')
       const text = decodeText(caption).trim()
-      return text === '' ? upstreamFailure('图片识别服务未返回结果。', false) : textResult(text.slice(0, 12_000))
+      return text === '' ? upstreamFailure('图片识别服务未返回结果。', false) : textResult(clipToolTextByBytes(text, 14_000))
     }
   })
 }

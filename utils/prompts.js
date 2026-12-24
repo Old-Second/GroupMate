@@ -21,7 +21,7 @@ export function readPrompts () {
     const files = fs.readdirSync(promptsDirectory)
     const txtFiles = files.filter(file => file.endsWith('.txt'))
     txtFiles.forEach(txtFile => {
-      let name = _.trimEnd(txtFile, '.txt')
+      let name = txtFile.endsWith('.txt') ? txtFile.slice(0, -4) : txtFile
       const content = fs.readFileSync(path.join(promptsDirectory, txtFile), 'utf8')
       let example = []
       try {

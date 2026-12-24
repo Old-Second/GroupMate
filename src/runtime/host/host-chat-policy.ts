@@ -11,10 +11,7 @@ import { resolveTtsMode } from './host-config-projection.js'
 import type { HostAzureVoice } from './host-voice-tables.js'
 import { resolvePluginPath } from '../plugin-context.js'
 import { transcribeEventRecords } from '../audio-transcription.js'
-import {
-  MAX_DEEPSEEK_DOCUMENT_BYTES,
-  type DeepSeekToolClient
-} from '../tools/deepseek-tool-client.js'
+import type { DeepSeekToolClient } from '../tools/deepseek-tool-client.js'
 import type { PolicyFetch } from '../tools/policy-fetch.js'
 import type {
   ChatEntryPolicyPort,
@@ -110,6 +107,7 @@ export function createHostChatPolicy (
   }
 
   const ocrViaDeepSeek = async (imageUrl: string): Promise<string> => {
+    if (dependencies.config.enableDeepSeekOcr === false) return ''
     const client = dependencies.deepseekClient
     const pf = dependencies.policyFetch
     if (client === undefined || pf === undefined || !client.isConfigured()) return ''
@@ -119,7 +117,7 @@ export function createHostChatPolicy (
         url: imageUrl,
         policy: {
           kind: 'open_http',
-          maxBytes: MAX_DEEPSEEK_DOCUMENT_BYTES,
+          maxBytes: 8 * 1024 * 1024,
           allowedContentTypes: ['image/*']
         },
         timeoutMs: 15_000
@@ -153,10 +151,6 @@ export function createHostChatPolicy (
         }
       }
       if (typeof imageOcr !== 'function') {
-        if (!preferDeepSeek) {
-          const fallback = await ocrViaDeepSeek(image)
-          if (fallback !== '') result.push(fallback)
-        }
         continue
       }
       try {

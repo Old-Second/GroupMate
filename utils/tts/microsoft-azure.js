@@ -121,11 +121,17 @@ async function generateSsml (pendingText, option = {}) {
     emotion = option.emotion
     emotionDegree = option.emotionDegree
   }
-  const expressAs = emotion !== undefined ? `<mstts:express-as style="${emotion}" styledegree="${emotionDegree || 1}">` : ''
+  const escapeXml = value => String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;')
+  const expressAs = emotion !== undefined ? `<mstts:express-as style="${escapeXml(emotion)}" styledegree="${escapeXml(emotionDegree || 1)}">` : ''
   return `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis"
     xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="zh-CN">
-    <voice name="${speaker}">
-        ${expressAs}${pendingText}${expressAs ? '</mstts:express-as>' : ''}
+    <voice name="${escapeXml(speaker)}">
+        ${expressAs}${escapeXml(pendingText)}${expressAs ? '</mstts:express-as>' : ''}
     </voice>
   </speak>`
 }

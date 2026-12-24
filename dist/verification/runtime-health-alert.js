@@ -207,6 +207,12 @@ export async function dispatchRuntimeHealthAlerts(report, config, fetchFn = glob
                 redirect: 'error',
                 signal: controller.signal
             });
+            try {
+                await response.body?.cancel?.();
+            }
+            catch {
+                // Ignore stream cancellation error after reading status.
+            }
             results.push(Object.freeze({
                 ok: response.ok,
                 signal: event.signal,

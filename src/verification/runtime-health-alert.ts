@@ -292,6 +292,11 @@ export async function dispatchRuntimeHealthAlerts (
         redirect: 'error',
         signal: controller.signal
       })
+      try {
+        await (response as { body?: { cancel?: () => Promise<unknown> } }).body?.cancel?.()
+      } catch {
+        // Ignore stream cancellation error after reading status.
+      }
       results.push(Object.freeze({
         ok: response.ok,
         signal: event.signal,

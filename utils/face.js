@@ -6,57 +6,54 @@ export const faceMapReverse = QQ_FACE_NAME_TO_ID
 export async function convertFaces (msg, handleAt = false, e) {
   handleAt = e?.isGroup && handleAt
   let groupMembers
-  let groupCardQQMap = {}
+  const groupCardQQMap = new Map()
+  let sortedNames = []
   if (handleAt) {
     try {
       groupMembers = e.bot.gml.get(e.group_id)
-    } catch (err) {
-      console.error(`Failed to get group members: ${err}`)
+    } catch {
+      // Missing group member map falls back to literal text.
     }
     if (groupMembers) {
-      for (let key of groupMembers.keys()) {
-        let userInfo = groupMembers.get(key)
+      for (const key of groupMembers.keys()) {
+        const userInfo = groupMembers.get(key)
+        if (!userInfo) continue
         if (userInfo.card) {
-          groupCardQQMap[userInfo.card] = userInfo.user_id
+          groupCardQQMap.set(String(userInfo.card), userInfo.user_id)
         }
         if (userInfo.nickname) {
-          groupCardQQMap[userInfo.nickname] = userInfo.user_id
+          groupCardQQMap.set(String(userInfo.nickname), userInfo.user_id)
         }
       }
+      sortedNames = [...groupCardQQMap.keys()].filter(Boolean).sort((a, b) => b.length - a.length)
     }
   }
   let tmpMsg = ''
   let tmpFace = ''
-  let tmpAt = ''
   let foundFace = false
-  let foundAt = false
-  let msgs = []
+  const msgs = []
   for (let i = 0; i < msg.length; i++) {
-    // console.log(msg[i])
-    if (msg[i] === '[') {
+    if (msg[i] === '[' && !foundFace) {
       foundFace = true
+      tmpFace = ''
       continue
     }
     if (!foundFace) {
-      if (handleAt && msg[i] === '@') {
-        foundAt = true
-        if (tmpMsg) {
-          msgs.push(tmpMsg)
-          tmpMsg = ''
-        }
-        continue
-      }
-      if (handleAt && foundAt) {
-        tmpAt += msg[i]
-        if (groupCardQQMap[tmpAt]) {
-          foundAt = false
-          msgs.push(segment.at(groupCardQQMap[tmpAt], groupMembers.get(groupCardQQMap[tmpAt]).card, false))
-          tmpAt = ''
+      if (handleAt && msg[i] === '@' && sortedNames.length > 0) {
+        const matchedName = sortedNames.find(name => msg.startsWith(name, i + 1))
+        if (matchedName !== undefined) {
+          const qq = groupCardQQMap.get(matchedName)
+          const card = groupMembers?.get(qq)?.card ?? matchedName
+          if (tmpMsg) {
+            msgs.push(tmpMsg)
+            tmpMsg = ''
+          }
+          msgs.push(segment.at(qq, card, false))
+          i += matchedName.length
           continue
         }
-      } else {
-        tmpMsg += msg[i]
       }
+      tmpMsg += msg[i]
     } else {
       if (msg[i] !== ']') {
         tmpFace += msg[i]
@@ -78,11 +75,8 @@ export async function convertFaces (msg, handleAt = false, e) {
   if (tmpMsg) {
     msgs.push(tmpMsg)
   }
-  if (tmpFace) {
+  if (foundFace) {
     msgs.push(`[${tmpFace}`)
-  }
-  if (handleAt && tmpAt) {
-    msgs.push(`@${tmpAt}`)
   }
   return msgs
 }

@@ -1,4 +1,4 @@
-import { resolveReasoningOutputLimit } from './reasoning-tier.js';
+import { MODEL_TASK_POLICIES, resolveTaskOutputLimit } from './reasoning-tier.js';
 const DEFAULT_OUTPUT_TOKENS = Object.freeze({ random_greeting: 128, suggestion: 512, poke_reply: 64, bym_gate: 256 });
 /**
  * Input side of the per-call budget. This path has no RunBudget, so without a
@@ -54,8 +54,10 @@ function requestFor(input, options, model) {
     const reasoning = typeof options.reasoning === 'function'
         ? options.reasoning()
         : (options.reasoning ?? Object.freeze({ enabled: false }));
-    const limit = resolveReasoningOutputLimit(reasoning, baseLimit, 1_024);
-    const temperature = boundedTemperature(options.temperature);
+    const taskKind = input.purpose === 'random_greeting' ? 'greeting' : input.purpose;
+    const policy = MODEL_TASK_POLICIES[taskKind];
+    const limit = resolveTaskOutputLimit(taskKind, reasoning, baseLimit);
+    const temperature = boundedTemperature(options.temperature ?? policy.temperature);
     const messages = Object.freeze(input.messages.map(cloneMessage));
     const inputBytes = messages.reduce((total, message) => total +
         Buffer.byteLength(typeof message.content === 'string' ? message.content : '', 'utf8'), 0);

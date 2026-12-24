@@ -22,18 +22,26 @@ export interface HostPictureRendererDependencies {
   readonly template: string
   readonly live2dDirectory: string
   readonly logger: Readonly<{ info(event: unknown): void }>
+  readonly browserPorts?: ReturnType<typeof createBrowserRenderPorts>
+}
+
+export function createHostBrowserRenderPorts (
+  dependencies: Pick<HostPictureRendererDependencies, 'config' | 'manager' | 'logger'>
+): ReturnType<typeof createBrowserRenderPorts> {
+  const config = dependencies.config
+  return createBrowserRenderPorts({
+    manager: dependencies.manager,
+    timeout: () => config.chromeTimeoutMS,
+    closeRemoteBrowser: () => config.closeBrowserAfterRender !== false,
+    onRelease: event => dependencies.logger.info(event)
+  })
 }
 
 export function createHostPictureRenderer (
   dependencies: HostPictureRendererDependencies
 ): GroupMatePictureRenderer {
   const config = dependencies.config
-  const browserPorts = createBrowserRenderPorts({
-    manager: dependencies.manager,
-    timeout: () => config.chromeTimeoutMS,
-    closeRemoteBrowser: () => config.closeBrowserAfterRender !== false,
-    onRelease: event => dependencies.logger.info(event)
-  })
+  const browserPorts = dependencies.browserPorts ?? createHostBrowserRenderPorts(dependencies)
   const remotePictureRenderer: RemoteGroupMatePictureRenderer = Object.freeze<RemoteGroupMatePictureRenderer>({
     async render (input, signal) {
       const page = createRemotePicturePagePort({

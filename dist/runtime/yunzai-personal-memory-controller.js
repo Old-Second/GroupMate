@@ -739,9 +739,15 @@ export function createYunzaiPersonalMemoryControllerV1(options) {
         try {
             complete = await options.completeNamespaceDeletion(auth.namespace);
         }
-        catch { }
+        catch { /* report incomplete cleanup below */ }
         if (!complete)
             await projectAfterMutation();
+        if (auth.namespace.scope.kind === 'personal') {
+            try {
+                options.onUserDeleted?.(auth.namespace.scope.subjectUserId);
+            }
+            catch { /* keep deletion receipt intact */ }
+        }
         await request.replyText(`${complete ? '个人长期记忆已全部删除并清理检索索引。' : '已停止召回和新写入，正文清理尚未完成，请稍后联系机器人主人处理。'}${result.notices.join('')}`);
     };
     return Object.freeze({

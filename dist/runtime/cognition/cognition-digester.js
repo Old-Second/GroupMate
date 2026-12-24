@@ -57,7 +57,9 @@ export async function runPrivateCognitionDigest(input) {
     else
         input.signal?.addEventListener('abort', forwardAbort, { once: true });
     const timeoutMs = input.port.timeoutMs ?? 120_000;
-    const timer = setTimeout(() => controller.abort('private_cognition_digest_timeout'), timeoutMs);
+    const timer = setTimeout(() => {
+        controller.abort(new DOMException('private cognition digest timed out', 'TimeoutError'));
+    }, timeoutMs);
     if (typeof timer.unref === 'function')
         timer.unref();
     try {
@@ -234,7 +236,9 @@ export async function runCognitionDigest(input) {
     else
         input.signal?.addEventListener('abort', forwardAbort, { once: true });
     const timeoutMs = input.port.timeoutMs ?? 300_000;
-    const timer = setTimeout(() => controller.abort('cognition_digest_timeout'), timeoutMs);
+    const timer = setTimeout(() => {
+        controller.abort(new DOMException('cognition digest timed out', 'TimeoutError'));
+    }, timeoutMs);
     if (typeof timer.unref === 'function')
         timer.unref();
     try {
@@ -257,12 +261,16 @@ export async function runCognitionDigest(input) {
             const rawCulture = typeof gp.culture === 'string' ? gp.culture : '';
             const rawTopics = typeof gp.topics === 'string' ? gp.topics : '';
             const rawStyleNotes = typeof gp.styleNotes === 'string' ? gp.styleNotes : '';
-            const partCap = Math.max(100, Math.floor(input.groupProfileMaxChars * 0.42));
-            const topicsCap = Math.max(80, Math.floor(input.groupProfileMaxChars * 0.32));
-            const summary = rawSummary !== '' && !isSensitiveCognitionText(rawSummary) ? clampChars(rawSummary, partCap) : '';
-            const culture = rawCulture !== '' && !isSensitiveCognitionText(rawCulture) ? clampChars(rawCulture, partCap) : '';
-            const topics = rawTopics !== '' && !isSensitiveCognitionText(rawTopics) ? clampChars(rawTopics, topicsCap) : '';
-            const styleNotes = rawStyleNotes !== '' && !isSensitiveCognitionText(rawStyleNotes) ? clampChars(rawStyleNotes, 180) : '';
+            let remaining = Math.max(80, input.groupProfileMaxChars);
+            const partCap = Math.max(60, Math.floor(input.groupProfileMaxChars * 0.42));
+            const topicsCap = Math.max(40, Math.floor(input.groupProfileMaxChars * 0.26));
+            const summary = rawSummary !== '' && !isSensitiveCognitionText(rawSummary) ? clampChars(rawSummary, Math.min(partCap, remaining)) : '';
+            remaining = Math.max(0, remaining - summary.length);
+            const culture = remaining > 0 && rawCulture !== '' && !isSensitiveCognitionText(rawCulture) ? clampChars(rawCulture, Math.min(partCap, remaining)) : '';
+            remaining = Math.max(0, remaining - culture.length);
+            const topics = remaining > 0 && rawTopics !== '' && !isSensitiveCognitionText(rawTopics) ? clampChars(rawTopics, Math.min(topicsCap, remaining)) : '';
+            remaining = Math.max(0, remaining - topics.length);
+            const styleNotes = remaining > 0 && rawStyleNotes !== '' && !isSensitiveCognitionText(rawStyleNotes) ? clampChars(rawStyleNotes, Math.min(180, remaining)) : '';
             if (summary !== '' || culture !== '' || topics !== '' || styleNotes !== '') {
                 groupProfile = Object.freeze({ summary, culture, topics, styleNotes });
             }

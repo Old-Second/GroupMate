@@ -101,6 +101,9 @@ export function planModelTurnTransition(checkpoint, attempted, turn, correction,
     if (finishReason === 'stop' && normalizedText.length > 0 && !hasInternalReplyBlock(normalizedText)) {
         return Object.freeze({ kind: 'reply', text: normalizedText, providerState: rawProviderState, completedEvent });
     }
+    if (finishReason === 'content_filter') {
+        return reject('provider_content_filtered');
+    }
     if (correction)
         return reject('invalid_correction_response');
     if (checkpoint.contextRuntimeMode === 'generation_planner') {

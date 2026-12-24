@@ -113,6 +113,8 @@ export interface YunzaiBymControllerOptions {
   }
   readonly diagnostics?: BymDiagnosticsPort
   readonly gatekeeper?: BymGatekeeper
+  readonly isGroupAllowed?: (event: YunzaiMessageEvent) => boolean | Promise<boolean>
+  readonly isMuted?: (event: YunzaiMessageEvent) => Promise<boolean>
   readonly reactToMessage?: (event: YunzaiMessageEvent, emojiId: string) => Promise<boolean>
 }
 
@@ -251,9 +253,16 @@ async function runBym (
 ): Promise<void> {
   const policy = options.policy.snapshot()
   if (!policy.enabled) return
+  if (event.isGroup !== true) return
   const groupId = eventGroupId(event)
-  if (groupId !== null && policy.disabledGroupIds.includes(groupId)) return
-  const recentContext = groupId !== null ? pushRecentLine(recentLinesByGroup, groupId, event) : ''
+  if (groupId === null) return
+  const selfId = String(event.self_id ?? event.bot?.uin ?? '').trim()
+  const senderId = eventActorId(event)
+  if (selfId !== '' && senderId === selfId) return
+  if (policy.disabledGroupIds.includes(groupId)) return
+  if (options.isGroupAllowed !== undefined && !await options.isGroupAllowed(event)) return
+  if (options.isMuted !== undefined && await options.isMuted(event)) return
+  const recentContext = pushRecentLine(recentLinesByGroup, groupId, event)
 
   const trigger = decideBymTrigger({
     message: event.msg,
@@ -408,7 +417,12 @@ export function createYunzaiBymController (
     async bym (event: YunzaiMessageEvent): Promise<false> {
       try {
         await runBym(options, event, recentLinesByGroup)
-      } catch {}
+      } catch (error) {
+        recordDiagnostic(options.diagnostics, Object.freeze({
+          event: 'groupmate.bym.error',
+          errorName: error instanceof Error ? error.name : 'UnknownError'
+        }))
+      }
       return false
     }
   })

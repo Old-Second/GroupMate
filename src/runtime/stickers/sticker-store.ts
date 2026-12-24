@@ -217,23 +217,44 @@ function rowToRecord (row: Record<string, unknown>): StickerRecord {
   })
 }
 
-function extractSearchTerms (query: string, emotion: string): readonly string[] {
-  const combined = `${query} ${emotion}`.trim().toLowerCase()
-  if (!combined) return []
-  const rawTokens = combined.split(/[\s,，、/|;；]+/u).map(s => s.trim()).filter(Boolean)
-  const terms = new Set<string>()
-  for (const tok of rawTokens) {
+function escapeLikePattern (term: string): string {
+  return term.replace(/[\\%_]/gu, ch => `\\${ch}`)
+}
+
+function pushTermsFromText (target: Set<string>, text: string, cap: number): void {
+  const normalized = text.trim().toLowerCase()
+  if (!normalized) return
+  const rawTerms = normalized.split(/[\s,，、/|;；]+/u).map(s => s.trim()).filter(Boolean)
+  for (const tok of rawTerms) {
     const clean = tok.replace(/["'()*:^~]/gu, '')
     if (!clean) continue
-    terms.add(clean)
+    target.add(clean)
+    if (target.size >= cap) return
     // Add CJK 2-grams so Chinese phrases match reliably even without spaces
     if (/[\u4e00-\u9fff]/u.test(clean) && clean.length >= 2) {
       for (let i = 0; i <= clean.length - 2; i++) {
-        terms.add(clean.slice(i, i + 2))
+        target.add(clean.slice(i, i + 2))
+        if (target.size >= cap) return
       }
     }
   }
-  return [...terms].slice(0, 12)
+}
+
+function extractSearchTerms (query: string, emotion: string): readonly string[] {
+  const emotionTerms = new Set<string>()
+  const queryTerms = new Set<string>()
+  // Always extract emotion tokens first so a long query cannot crowd out emotion matching.
+  pushTermsFromText(emotionTerms, emotion, 6)
+  pushTermsFromText(queryTerms, query, 10)
+  const merged: string[] = []
+  for (const term of emotionTerms) {
+    if (!merged.includes(term)) merged.push(term)
+  }
+  for (const term of queryTerms) {
+    if (!merged.includes(term)) merged.push(term)
+    if (merged.length >= 16) break
+  }
+  return merged
 }
 
 function buildFtsQuery (terms: readonly string[]): string {
@@ -597,14 +618,15 @@ export class StickerStore {
       }
     }
 
-    // Substring fallback (essential for Chinese characters / short phrases without spaces)
+    // Substring fallback (essential for Chinese characters / short 1-2 char emotions without spaces)
     if (terms.length > 0 && byId.size < limit) {
-      const likeClauses = terms.slice(0, 6).map(() =>
-        '(s.summary LIKE ? OR s.text_in_image LIKE ? OR s.emotions_json LIKE ? OR s.usage_hint LIKE ?)'
+      const likeTerms = terms.slice(0, 10)
+      const likeClauses = likeTerms.map(() =>
+        "(s.summary LIKE ? ESCAPE '\\' OR s.text_in_image LIKE ? ESCAPE '\\' OR s.emotions_json LIKE ? ESCAPE '\\' OR s.usage_hint LIKE ? ESCAPE '\\')"
       ).join(' OR ')
       const likeParams: (string | number)[] = [input.groupId, input.groupId]
-      for (const term of terms.slice(0, 6)) {
-        const pattern = `%${term}%`
+      for (const term of likeTerms) {
+        const pattern = `%${escapeLikePattern(term)}%`
         likeParams.push(pattern, pattern, pattern, pattern)
       }
       likeParams.push(candidateLimit)

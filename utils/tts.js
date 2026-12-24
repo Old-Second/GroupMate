@@ -73,7 +73,7 @@ export async function generateVitsAudio (text, speaker = '随机', language = '�
   if (signal?.aborted === true) throw signal.reason
   if (!speaker || speaker === '随机') {
     logger.info('groupmate.tts.vits.voice_selected')
-    speaker = speakers[randomNum(0, speakers.length)]
+    speaker = speakers[randomNum(0, Math.max(0, speakers.length - 1))]
   }
   text = wrapTextByLanguage(text)
   logger.info('groupmate.tts.vits.synthesis_started')

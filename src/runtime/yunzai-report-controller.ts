@@ -93,6 +93,12 @@ export function createYunzaiReportController (service: GroupReportService) {
         return true
       }
 
+      const groupEnabled = await service.isGroupEnabled(groupId)
+      if (!groupEnabled && ev.isMaster !== true) {
+        await input.replyText('本群未开启群聊日报（管理员可发送 #群聊日报 开启）。')
+        return true
+      }
+
       const group = ev.group !== null && typeof ev.group === 'object'
         ? ev.group as Record<string, unknown>
         : {}

@@ -1,5 +1,6 @@
 import plugin from '../../../lib/plugins/plugin.js'
 import { Config } from '../utils/config.js'
+let cachedEmojiData = null
 import { generateHello } from '../utils/randomMessage.js'
 import { generateVitsAudio } from '../utils/tts.js'
 import fs from 'fs'
@@ -158,6 +159,10 @@ export class Entertainment extends plugin {
     }
     const regExp = /^#(寄批踢|gpt|GPT)?翻(.)([\s\S]*)/
     const match = e.msg.trim().match(regExp)
+    if (!match) {
+      await this.reply(`输入格式有误，当前支持${translateLangLabels}`, e.isGroup)
+      return false
+    }
     let languageCode = match[2] === '译' ? 'auto' : match[2]
     let pendingText = match[3]
     const isImg = !!(await getImg(e))?.length
@@ -262,9 +267,10 @@ export class Entertainment extends plugin {
         await this.reply(img, true)
       } catch (err) {
         logger.error(err)
-        await this.reply(err)
+        await this.reply('词云生成失败，请稍后重试。', true)
+      } finally {
+        await redis.del(`CHATGPT:WORDCLOUD:${groupId}`)
       }
-      await redis.del(`CHATGPT:WORDCLOUD:${groupId}`)
     } else {
       await this.reply('请在群里发送此命令')
     }
@@ -295,19 +301,33 @@ export class Entertainment extends plugin {
         await this.reply(img, true)
       } catch (err) {
         logger.error(err)
-        await this.reply(err)
+        await this.reply('词云生成失败，请稍后重试。', true)
+      } finally {
+        await redis.del(`CHATGPT:WORDCLOUD_NEW:${groupId}_${userId || 'all'}`)
       }
-      await redis.del(`CHATGPT:WORDCLOUD_NEW:${groupId}_${userId || 'all'}`)
     } else {
       await this.reply('请在群里发送此命令')
     }
   }
 
   async combineEmoj (e) {
+    if (e.isGroup) {
+      const nowMs = Date.now()
+      const last = this._emojiComboCooldown?.get(e.group_id) ?? 0
+      if (nowMs - last < 3_000) return false
+      this._emojiComboCooldown = this._emojiComboCooldown ?? new Map()
+      if (this._emojiComboCooldown.size >= 256) {
+        const oldest = this._emojiComboCooldown.keys().next().value
+        if (oldest !== undefined) this._emojiComboCooldown.delete(oldest)
+      }
+      this._emojiComboCooldown.set(e.group_id, nowMs)
+    }
     mkdirs('data/chatgpt/emoji')
-    const fullPath = fs.realpathSync(resolvePluginPath('resources', 'emojiData.json'))
-    const emojDataJson = JSON.parse(fs.readFileSync(fullPath, 'utf8'))
-    const combo = resolveEmojiComboUrl(e.msg, emojDataJson, Config.emojiBaseURL)
+    if (!cachedEmojiData) {
+      const fullPath = fs.realpathSync(resolvePluginPath('resources', 'emojiData.json'))
+      cachedEmojiData = JSON.parse(fs.readFileSync(fullPath, 'utf8'))
+    }
+    const combo = resolveEmojiComboUrl(e.msg, cachedEmojiData, Config.emojiBaseURL)
     if (!combo) return false
     const { left, right, url } = combo
     logger.info('combine ' + e.msg)

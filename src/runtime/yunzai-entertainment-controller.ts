@@ -121,7 +121,7 @@ export function resolveNamedWordcloudDurationHours (msg: string, now: Date = new
   }
   if (msg.includes('本月')) {
     const startOfMonth = new Date(now.getTime())
-    startOfMonth.setDate(0)
+    startOfMonth.setDate(1)
     startOfMonth.setHours(0, 0, 0, 0)
     return (now.getTime() - startOfMonth.getTime()) / 3_600_000
   }

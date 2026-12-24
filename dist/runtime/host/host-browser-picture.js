@@ -2,14 +2,18 @@ import { createBrowserRenderPorts } from '../presentation/browser-render-ports.j
 import { createGroupMatePictureRenderer, createLive2dAssetResolver } from '../presentation/groupmate-picture-renderer.js';
 import { createCloudScreenshotPort, createRemoteGroupMatePictureRenderer, createRemotePicturePagePort } from '../presentation/remote-picture-renderer.js';
 import { normalizedText } from './host-config-values.js';
-export function createHostPictureRenderer(dependencies) {
+export function createHostBrowserRenderPorts(dependencies) {
     const config = dependencies.config;
-    const browserPorts = createBrowserRenderPorts({
+    return createBrowserRenderPorts({
         manager: dependencies.manager,
         timeout: () => config.chromeTimeoutMS,
         closeRemoteBrowser: () => config.closeBrowserAfterRender !== false,
         onRelease: event => dependencies.logger.info(event)
     });
+}
+export function createHostPictureRenderer(dependencies) {
+    const config = dependencies.config;
+    const browserPorts = dependencies.browserPorts ?? createHostBrowserRenderPorts(dependencies);
     const remotePictureRenderer = Object.freeze({
         async render(input, signal) {
             const page = createRemotePicturePagePort({

@@ -41,12 +41,10 @@ class Puppeteer {
     let args = [
       '--exclude-switches',
       '--no-sandbox',
-      '--remote-debugging-port=51777',
       '--disable-setuid-sandbox',
       '--disable-infobars',
       '--disable-dev-shm-usage',
       '--disable-blink-features=AutomationControlled',
-      '--ignore-certificate-errors',
       '--no-first-run',
       '--no-service-autorun',
       '--password-store=basic',
@@ -54,8 +52,7 @@ class Puppeteer {
       '--mute-audio',
       '--disable-default-apps',
       '--no-zygote',
-      '--disable-accelerated-2d-canvas',
-      '--disable-web-security'
+      '--disable-accelerated-2d-canvas'
       // '--shm-size=1gb'
     ]
     if (Config.proxy) {
@@ -94,28 +91,15 @@ class Puppeteer {
     this.lock = true
 
     logger.mark('GroupMate Chromium 启动中...')
-    const browserURL = 'http://127.0.0.1:51777'
     try {
-      try {
-        this.browser = rememberBrowserConnection(await withinBrowserStartTimeout(
-          puppeteer.connect({
-            browserURL,
-            protocolTimeout: boundedBrowserTimeout()
-          }),
-          boundedBrowserTimeout(),
-          async browser => await browser?.disconnect?.()
-        ))
-      } catch {
-        /** 初始化puppeteer */
-        this.browser = await withinBrowserStartTimeout(
-          puppeteer.launch({ ...this.config, timeout: boundedBrowserTimeout() }),
-          boundedBrowserTimeout(),
-          async browser => await browser?.close?.()
-        ).catch(() => {
-          logger.error('groupmate.browser.start_failed')
-          return false
-        })
-      }
+      this.browser = await withinBrowserStartTimeout(
+        puppeteer.launch({ ...this.config, timeout: boundedBrowserTimeout() }),
+        boundedBrowserTimeout(),
+        async browser => await browser?.close?.()
+      ).catch(() => {
+        logger.error('groupmate.browser.start_failed')
+        return false
+      })
     } finally {
       this.lock = false
     }

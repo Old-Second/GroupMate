@@ -79,6 +79,9 @@ export async function * iterateResponseBytes (
         if (next.value !== undefined) yield toBytes(next.value)
       }
     } finally {
+      if (signal.aborted) {
+        try { void reader.cancel?.(signal.reason)?.catch?.(() => undefined) } catch { /* ignore cancel error */ }
+      }
       reader.releaseLock?.()
     }
   }

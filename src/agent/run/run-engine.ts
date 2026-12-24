@@ -2174,7 +2174,7 @@ export class RunEngine {
       toolMode: correction ? 'disabled' : 'auto',
       streaming: checkpoint.model.streaming,
       maxOutputTokens: reserved.maxOutputTokens,
-      reasoning: checkpoint.model.reasoning,
+      reasoning: correction ? Object.freeze({ enabled: false }) : checkpoint.model.reasoning,
       ...(runtime.providerRequestMetadata === undefined
         ? {}
         : { metadata: runtime.providerRequestMetadata }),
@@ -2812,8 +2812,23 @@ export class RunEngine {
         }
       )
       common = Object.freeze({ ...common, reasoningSegments })
+      const snapshot = this.#runtime(checkpoint.runId).snapshot
+      const canonicalTurn = turn.toolCalls.length === 0
+        ? turn
+        : Object.freeze({
+            ...turn,
+            toolCalls: Object.freeze(turn.toolCalls.map(call => {
+              try {
+                const resolved = snapshot.resolve(call.name)
+                if (resolved.canonicalName === call.name) return call
+                return Object.freeze({ ...call, name: resolved.canonicalName })
+              } catch {
+                return call
+              }
+            }))
+          })
       const decision = planModelTurnTransition(
-        checkpoint, attempted, turn, correction, common, attemptedEvent
+        checkpoint, attempted, canonicalTurn, correction, common, attemptedEvent
       )
       if (decision.kind === 'fail' || decision.kind === 'commit') return decision
       const { completedEvent } = decision

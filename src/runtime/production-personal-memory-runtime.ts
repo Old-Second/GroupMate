@@ -709,7 +709,8 @@ export async function createProductionPersonalMemoryRuntimeV1 (
         if (namespace !== undefined) await shadow?.clearNamespace(namespace)
         return await deletionCleanup.resume(namespace)
       },
-      ...(shadow === undefined ? {} : { clearCandidateJobs: shadow.clearNamespace })
+      ...(shadow === undefined ? {} : { clearCandidateJobs: shadow.clearNamespace }),
+      onUserDeleted: deletedUserId => { cognition?.clearUser(deletedUserId) }
     })
     const groupMemory = createGroupMemoryV1({
       activity: memoryActivity.record,
@@ -721,6 +722,7 @@ export async function createProductionPersonalMemoryRuntimeV1 (
         canonical: createSqliteMemoryCanonicalRehydratorV1({ database: canonical.database, now: nowIso }), now: nowIso }),
       rebuildLexical: async () => await projector.rebuild(),
       completeNamespaceDeletion: deletionCleanup.resume,
+      onGroupDeleted: deletedGroupId => { cognition?.clearGroup(deletedGroupId) },
       ...(options.derivedIndexFailure === undefined ? {} : { onDerivedIndexFailure: options.derivedIndexFailure }),
       recallLimits: () => ({
         maxCandidates: boundedInteger(options.recallMaxItems, DEFAULT_RECALL_ITEMS, MAX_RECALL_ITEMS),
@@ -748,14 +750,13 @@ export async function createProductionPersonalMemoryRuntimeV1 (
       })
 
     const isGroupMemoryEnabled = (accountId: string, groupId: string): boolean => {
-      if (groupId === '') return false
-      if (accountId === '') return true
+      if (groupId === '' || accountId === '') return false
       try {
         return groupPolicy!.read({ botInstanceId: options.botInstanceId, accountId, groupId }).group_memory.enabled === true
       } catch { return false }
     }
     const isUserOptedOut = (accountId: string, userId: string): boolean => {
-      if (accountId === '' || userId === '') return false
+      if (accountId === '' || userId === '') return true
       try {
         const ns = parseMemoryNamespaceV1({
           schemaVersion: 1,
@@ -769,7 +770,7 @@ export async function createProductionPersonalMemoryRuntimeV1 (
           'SELECT state FROM personal_memory_policies WHERE namespace_ref = ? ORDER BY namespace_generation DESC LIMIT 1'
         ).get(nsRef) as { state?: string } | undefined
         return row?.state === 'opted_out'
-      } catch { return false }
+      } catch { return true }
     }
 
     const cognitionStore = new CognitionStore(path.join(options.storageDirectory, 'cognition.sqlite'))
@@ -804,9 +805,21 @@ export async function createProductionPersonalMemoryRuntimeV1 (
             const groupRefs: MemoryDependency[] = []
             const cognitionRefs: MemoryDependency[] = []
             const targets = new Set<string>()
+            const cognitionAccountId = String(typed.event?.self_id ?? typed.event?.bot?.uin ?? '')
+            const cognitionGroupId = typed.event?.isGroup === true ? String(typed.event?.group_id ?? '') : ''
+            const cognitionUserId = String(typed.event?.user_id ?? '')
             for (const ref of refs) {
               const row = boundaryDatabase.prepare('SELECT namespace_wire FROM namespaces WHERE namespace_ref = ?').get(ref.namespaceRef)
               if (typeof row?.namespace_wire !== 'string') {
+                // Only treat refs explicitly matching live cognition namespaces as cognition refs;
+                // missing/deleted canonical namespaces must fail closed (return null).
+                const knownGroupNs = cognitionGroupId !== '' && (
+                  ref.namespaceRef === createHash('sha256').update(`cognition:group:${cognitionGroupId}`).digest('hex') ||
+                  ref.namespaceRef === createHash('sha256').update(`cognition:member:${cognitionGroupId}:${cognitionUserId}`).digest('hex')
+                )
+                const knownPersonalNs = cognitionUserId !== '' &&
+                  ref.namespaceRef === createHash('sha256').update(`cognition:personal:${cognitionUserId}`).digest('hex')
+                if (!knownGroupNs && !knownPersonalNs) return null
                 cognitionRefs.push(ref)
                 continue
               }
@@ -818,8 +831,27 @@ export async function createProductionPersonalMemoryRuntimeV1 (
               else return null
             }
             if (targets.size > 4) return null
-            if (cognitionRefs.length > 0 && (cognition === undefined || !cognition.currentConfig().enabled)) {
-              return null
+            if (cognitionRefs.length > 0) {
+              if (cognition === undefined || !cognition.currentConfig().enabled) return null
+              const livePersonalOptedOut = isUserOptedOut(cognitionAccountId, cognitionUserId)
+              const liveGroupEnabled = typed.event?.isGroup === true
+                ? isGroupMemoryEnabled(cognitionAccountId, cognitionGroupId)
+                : false
+              const liveCandidates = cognition.buildRetrievalCandidates({
+                accountId: cognitionAccountId,
+                isGroup: typed.event?.isGroup === true,
+                groupId: cognitionGroupId,
+                groupName: null,
+                userId: cognitionUserId,
+                displayName: null,
+                queryText: '',
+                groupEnabled: liveGroupEnabled,
+                personalOptedOut: livePersonalOptedOut
+              })
+              const liveById = new Map(liveCandidates.map(c => [`${c.namespaceRef}:${c.memoryId}`, c.revisionHash]))
+              for (const ref of cognitionRefs) {
+                if (liveById.get(`${ref.namespaceRef}:${ref.memoryId}`) !== ref.revisionHash) return null
+              }
             }
             const fresh = { ...typed, freshAuthority: true, strictTargetUserIds: [...targets] }
             if (personalRefs.length > 0) {
@@ -912,16 +944,28 @@ export async function createProductionPersonalMemoryRuntimeV1 (
           let bytes = 0
           const maxItems = boundedInteger(options.recallMaxItems, DEFAULT_RECALL_ITEMS, MAX_RECALL_ITEMS)
           const maxTokens = boundedInteger(options.recallMaxTokens, DEFAULT_RECALL_TOKENS, MAX_RECALL_TOKENS)
-          for (const candidate of [...cognitionCandidates, ...groupCandidates, ...personalCandidates]) {
+          const tryAdd = (candidate: MemoryRetrievalCandidateV2, tokenCap: number): boolean => {
             const normalizedText = candidate.text.replace(/\s+/gu, ' ').trim()
-            if (normalizedText === '' || seenTexts.has(normalizedText)) continue
+            if (normalizedText === '' || seenTexts.has(normalizedText)) return false
             const size = Buffer.byteLength(JSON.stringify(candidate))
-            if (candidates.length >= maxItems || tokens + candidate.estimatedTokens > maxTokens || bytes + size > 32768) continue
+            if (candidates.length >= maxItems || tokens + candidate.estimatedTokens > tokenCap || bytes + size > 32768) {
+              return false
+            }
             seenTexts.add(normalizedText)
             candidates.push(candidate)
             tokens += candidate.estimatedTokens
             bytes += size
+            return true
           }
+          // Reserve budget when canonical memory or explicit notes exist so group cognition profiles cannot starve them.
+          const hasCanonicalOrNotes = groupCandidates.length > 0 || personalCandidates.length > 0
+          const cognitionBudgetCap = hasCanonicalOrNotes ? Math.floor(maxTokens * 0.6) : maxTokens
+          const cognitionProfiles = cognitionCandidates.filter(c => !c.text.startsWith('【用户明确交代】') && !c.text.startsWith('【本群明确记事】'))
+          const explicitNotes = cognitionCandidates.filter(c => c.text.startsWith('【用户明确交代】') || c.text.startsWith('【本群明确记事】'))
+          for (const candidate of explicitNotes) tryAdd(candidate, maxTokens)
+          for (const candidate of groupCandidates) tryAdd(candidate, maxTokens)
+          for (const candidate of personalCandidates) tryAdd(candidate, maxTokens)
+          for (const candidate of cognitionProfiles) tryAdd(candidate, hasCanonicalOrNotes ? Math.max(tokens, cognitionBudgetCap) : maxTokens)
           if (sink) {
             if (personalCandidates.length && !candidates.some(item => personalCandidates.includes(item))) {
               noteMemoryActivity(sink, 'personal', 'omitted')
@@ -1087,18 +1131,9 @@ export async function createProductionPersonalMemoryRuntimeV1 (
             return true
           }
 
-          const handled = /^#群(?:记忆|文化)(?:\s|$)/u.test(raw)
+          return /^#群(?:记忆|文化)(?:\s|$)/u.test(raw)
             ? await groupMemory.commands.handle(request)
             : await commands.handle(request)
-
-          if (cognition !== undefined && handled) {
-            if (/^#群(?:记忆|文化)\s+删除全部\s+确认$/u.test(raw) && groupId !== '') {
-              cognition.clearGroup(groupId)
-            } else if (/^#长期记忆\s+删除全部\s+确认$/u.test(raw) && userId !== '') {
-              cognition.clearUser(userId)
-            }
-          }
-          return handled
         }
       }),
       ...(shadow === undefined && cognition === undefined ? {} : {

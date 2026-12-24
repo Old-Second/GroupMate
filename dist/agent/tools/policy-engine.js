@@ -240,6 +240,14 @@ export class ToolPolicyEngine {
                 return approval(input.definition.name);
             return allowed();
         }
+        if (input.definition.name === 'reactToMessage') {
+            if (input.facts.channel.kind !== 'group' || !currentTarget(input.target, input.facts) ||
+                input.facts.botGroupRole === 'none')
+                return deny('target_invalid');
+            if (input.profile === 'strict')
+                return approval(input.definition.name);
+            return allowed();
+        }
         if (input.definition.name === 'saveNote') {
             if (!currentTarget(input.target, input.facts) || !input.facts.targetExists)
                 return deny('target_invalid');

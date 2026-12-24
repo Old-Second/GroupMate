@@ -4,9 +4,9 @@ import { currentChannelTarget, sessionAddressForTarget, visibleDefinition, visib
 const searchInputSchema = {
     type: 'object',
     properties: {
-        query: { type: 'string' },
-        emotion: { type: 'string' },
-        limit: { type: 'integer' }
+        query: { type: 'string', description: '画面或文字关键词，可传空串 ""' },
+        emotion: { type: 'string', description: '情绪标签如 无语、开心、笑哭，可传空串 ""' },
+        limit: { type: 'integer', description: '返回条数，传 0 使用默认值' }
     },
     required: ['query', 'emotion', 'limit'],
     additionalProperties: false
@@ -14,7 +14,7 @@ const searchInputSchema = {
 const sendInputSchema = {
     type: 'object',
     properties: {
-        stickerId: { type: 'integer' }
+        stickerId: { type: 'integer', description: 'searchStickers 返回的可用表情编号' }
     },
     required: ['stickerId'],
     additionalProperties: false

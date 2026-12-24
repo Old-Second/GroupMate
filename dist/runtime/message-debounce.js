@@ -39,6 +39,7 @@ export class MessageDebouncer {
                     return;
                 }
                 existing.timer = setTimeout(() => this.#flush(key), delay);
+                existing.timer.unref?.();
             });
         }
         return new Promise(resolve => {
@@ -49,6 +50,7 @@ export class MessageDebouncer {
                 resolvers: [resolve]
             };
             bucket.timer = setTimeout(() => this.#flush(key), windowMs);
+            bucket.timer.unref?.();
             this.#buckets.set(key, bucket);
         });
     }
@@ -68,6 +70,9 @@ export class MessageDebouncer {
                 messageCount: bucket.prompts.length
             }));
         }
+    }
+    flushKey(key) {
+        this.#flush(key);
     }
     close() {
         this.#closed = true;

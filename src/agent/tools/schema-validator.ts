@@ -58,11 +58,19 @@ function ownKeys (value: Record<string, unknown>, allowed: readonly string[], pa
   }
 }
 
+function validateDescription (schema: Record<string, unknown>, path: string): void {
+  if (!('description' in schema) || schema.description === undefined) return
+  if (typeof schema.description !== 'string' || Buffer.byteLength(schema.description, 'utf8') > 256) {
+    throw new ToolInputError('invalid_schema', path)
+  }
+}
+
 function validateSchema (schema: unknown, depth = 1, path = '$schema'): asserts schema is StrictToolSchema {
   if (depth > maxDepth) throw new ToolInputError('max_depth_exceeded', path)
   if (!isRecord(schema)) throw new ToolInputError('invalid_schema', path)
   if ('anyOf' in schema) {
-    ownKeys(schema, ['anyOf'], path)
+    ownKeys(schema, ['anyOf', 'description'], path)
+    validateDescription(schema, path)
     if (!Array.isArray(schema.anyOf) || schema.anyOf.length < 2 || schema.anyOf.length > 4) {
       throw new ToolInputError('invalid_schema', path)
     }
@@ -71,7 +79,8 @@ function validateSchema (schema: unknown, depth = 1, path = '$schema'): asserts 
   }
   if (typeof schema.type !== 'string') throw new ToolInputError('invalid_schema', path)
   if (schema.type === 'object') {
-    ownKeys(schema, ['type', 'properties', 'required', 'additionalProperties'], path)
+    ownKeys(schema, ['type', 'properties', 'required', 'additionalProperties', 'description'], path)
+    validateDescription(schema, path)
     if (schema.additionalProperties !== false) throw new ToolInputError('open_object_schema', path)
     if (!isRecord(schema.properties) || Object.keys(schema.properties).length > maxProperties) {
       throw new ToolInputError('max_properties_exceeded', path)
@@ -89,12 +98,14 @@ function validateSchema (schema: unknown, depth = 1, path = '$schema'): asserts 
     return
   }
   if (schema.type === 'array') {
-    ownKeys(schema, ['type', 'items'], path)
+    ownKeys(schema, ['type', 'items', 'description'], path)
+    validateDescription(schema, path)
     validateSchema(schema.items, depth + 1, `${path}.items`)
     return
   }
   if (schema.type === 'string' || schema.type === 'number' || schema.type === 'integer' || schema.type === 'boolean') {
-    ownKeys(schema, ['type', 'enum'], path)
+    ownKeys(schema, ['type', 'enum', 'description'], path)
+    validateDescription(schema, path)
     if (schema.enum !== undefined) {
       if (!Array.isArray(schema.enum) || schema.enum.length === 0 || schema.enum.length > 64) {
         throw new ToolInputError('invalid_schema', path)
@@ -104,7 +115,8 @@ function validateSchema (schema: unknown, depth = 1, path = '$schema'): asserts 
     return
   }
   if (schema.type === 'null') {
-    ownKeys(schema, ['type'], path)
+    ownKeys(schema, ['type', 'description'], path)
+    validateDescription(schema, path)
     return
   }
   throw new ToolInputError('invalid_schema', path)

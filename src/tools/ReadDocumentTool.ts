@@ -7,7 +7,7 @@ import {
 } from '../runtime/tools/deepseek-tool-client.js'
 import { PolicyFetch } from '../runtime/tools/policy-fetch.js'
 import {
-  configurationFailure, invalidArguments, isToolResult,
+  clipToolTextByBytes, configurationFailure, invalidArguments, isToolResult,
   readOnlyDefinition, request, textResult, upstreamFailure
 } from './query-tool-support.js'
 
@@ -118,7 +118,7 @@ export function createReadDocumentTool (options: ReadDocumentToolOptions): ToolD
         return upstreamFailure(ocr.message, ocr.code === 'timeout' || ocr.code === 'http_error')
       }
       const text = ocr.data.text
-      const clipped = text.length <= MAX_OUTPUT_CHARS ? text : `${text.slice(0, MAX_OUTPUT_CHARS)}…`
+      const clipped = clipToolTextByBytes(text, 14_000)
       return textResult(clipped)
     }
   })

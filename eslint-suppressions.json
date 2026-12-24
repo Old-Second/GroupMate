@@ -59,11 +59,6 @@
       "count": 1
     }
   },
-  "src/runtime/activities/ActivityWorker.ts": {
-    "no-empty": {
-      "count": 1
-    }
-  },
   "src/runtime/agent-service-bridge.ts": {
     "no-empty": {
       "count": 6
@@ -181,17 +176,7 @@
   },
   "src/runtime/yunzai-bym-controller.ts": {
     "no-empty": {
-      "count": 4
-    }
-  },
-  "src/runtime/yunzai-chat-controller.ts": {
-    "no-empty": {
-      "count": 1
-    }
-  },
-  "src/runtime/yunzai-personal-memory-controller.ts": {
-    "no-empty": {
-      "count": 1
+      "count": 3
     }
   },
   "src/tools/GithubTool.ts": {

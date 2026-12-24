@@ -6,7 +6,7 @@ export class bym extends plugin {
     super({
       name: 'ChatGPT-Plugin 伪人bym',
       dsc: 'bym',
-      event: 'message',
+      event: 'message.group',
       priority: 5000,
       rule: [
         {

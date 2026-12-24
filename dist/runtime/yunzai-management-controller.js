@@ -42,7 +42,7 @@ export function formatUserReplySetting(userId, userSetting, ttsMode) {
     return lines.join('\n');
 }
 export function resolveTtsRoleListQuery(msg, userSetting, ttsMode, deps) {
-    const match = msg.match(/^#(chatgpt)?(vits|azure|vox)?语音(服务|角色列表)/);
+    const match = msg.match(/^#(chatgpt)?(vits|azure|vox|deepseek)?语音(服务|角色列表)/);
     if (!match) {
         return { kind: 'reply', text: '设置错误,请使用"#chatgpt语音服务"查看支持的语音配置', handled: false };
     }
@@ -67,6 +67,9 @@ export function resolveTtsRoleListQuery(msg, userSetting, ttsMode, deps) {
     else if (explicitKind === 'azure') {
         roleList = deps.getAzureRoleList();
     }
+    else if (explicitKind === 'deepseek') {
+        roleList = 'stella、tide';
+    }
     else if (explicitKind === undefined) {
         if (ttsMode === 'vits-uma-genshin-honkai')
             roleList = deps.getVitsRoleList();
@@ -74,6 +77,8 @@ export function resolveTtsRoleListQuery(msg, userSetting, ttsMode, deps) {
             roleList = deps.getVoicevoxRoleList();
         else if (ttsMode === 'azure')
             roleList = deps.getAzureRoleList();
+        else if (ttsMode === 'deepseek')
+            roleList = 'stella、tide';
     }
     else {
         return { kind: 'reply', text: '设置错误,请使用"#chatgpt语音服务"查看支持的语音配置', handled: false };
@@ -248,40 +253,39 @@ export function applyDefaultReplySetting(msg, config, deps) {
 }
 export async function handleShutUpCommand(msg, context) {
     const duration = msg.replace(/^#chatgpt(本群)?(群\d+)?(闭嘴|关机|休眠|下班)/, '');
-    let time = 3_600_000;
+    let time = 3_600;
     if (duration === '永久') {
         time = 0;
     }
     else if (duration) {
         time = context.parseDuration(duration);
     }
+    const setMute = async (key) => {
+        if (await context.redis.get(key))
+            await context.redis.del(key);
+        if (time > 0)
+            await context.redis.set(key, '1', { EX: time });
+        else
+            await context.redis.set(key, '1');
+    };
     const match = msg.match(/^#chatgpt群(\d+)?(闭嘴|关机|休眠|下班)(.*)/);
     if (msg.includes('本群')) {
         if (!context.isGroup || context.groupId === undefined) {
             return { text: '主人，这里好像不是群哦', handled: false };
         }
-        const key = `CHATGPT:SHUT_UP:${context.groupId}`;
-        if (await context.redis.get(key))
-            await context.redis.del(key);
-        await context.redis.set(key, '1', { EX: time });
-        return { text: `好的，已切换休眠状态：倒计时${context.formatDuration(time)}`, handled: true };
+        await setMute(`CHATGPT:SHUT_UP:${context.groupId}`);
+        return { text: `好的，已切换休眠状态：倒计时${time > 0 ? context.formatDuration(time) : '永久'}`, handled: true };
     }
     if (match) {
         const groupId = Number.parseInt(match[1] ?? '', 10);
-        if (!Number.isFinite(groupId) || !context.hasGroup(groupId)) {
+        if (!Number.isFinite(groupId) || !await context.hasGroup(groupId)) {
             return { text: '主人还没告诉我群号呢', handled: false };
         }
-        const key = `CHATGPT:SHUT_UP:${groupId}`;
-        if (await context.redis.get(key))
-            await context.redis.del(key);
-        await context.redis.set(key, '1', { EX: time });
-        return { text: `好的，即将在群${groupId}中休眠${context.formatDuration(time)}`, handled: true };
+        await setMute(`CHATGPT:SHUT_UP:${groupId}`);
+        return { text: `好的，即将在群${groupId}中休眠${time > 0 ? context.formatDuration(time) : '永久'}`, handled: true };
     }
-    if (await context.redis.get('CHATGPT:SHUT_UP:ALL')) {
-        await context.redis.del('CHATGPT:SHUT_UP:ALL');
-    }
-    await context.redis.set('CHATGPT:SHUT_UP:ALL', '1', { EX: time });
-    return { text: `好的，我会延长休眠时间${context.formatDuration(time)}`, handled: true };
+    await setMute('CHATGPT:SHUT_UP:ALL');
+    return { text: `好的，我会延长休眠时间${time > 0 ? context.formatDuration(time) : '永久'}`, handled: true };
 }
 export async function handleOpenMouthCommand(msg, context) {
     const match = msg.match(/^#chatgpt群(\d+)/);
@@ -304,7 +308,7 @@ export async function handleOpenMouthCommand(msg, context) {
             return { text: '当前为休眠模式，没办法做出回应呢', handled: false };
         }
         const groupId = Number.parseInt(match[1] ?? '', 10);
-        if (!Number.isFinite(groupId) || !context.hasGroup(groupId)) {
+        if (!Number.isFinite(groupId) || !await context.hasGroup(groupId)) {
             return { text: '主人还没告诉我群号呢', handled: false };
         }
         const key = `CHATGPT:SHUT_UP:${groupId}`;
@@ -354,15 +358,26 @@ export function validateOpenAiBaseUrlInput(url) {
 export async function applyImportedConfigData(data, deps) {
     const changeConfig = [];
     const chatdata = selectImportableConfig(migrateLegacyCrossChannelPolicies(data.chatConfig || {}), deps.supportedConfigKeys);
+    const SENSITIVE_IMPORT_KEY = /(?:key|token|secret|password|pass|cookie|auth|credential)/i;
     for (let [keyPath, value] of Object.entries(chatdata)) {
-        if (keyPath === 'blockWords' || keyPath === 'promptBlockWords' || keyPath === 'initiativeChatGroups') {
-            value = String(value).split(/[,，;；|]/);
+        if (keyPath === 'blockWords' || keyPath === 'promptBlockWords') {
+            value = Array.isArray(value)
+                ? value
+                : String(value ?? '').split(/[,，;；|]/).map(s => s.trim()).filter(Boolean);
         }
-        if (deps.config[keyPath] != value) {
+        else if (keyPath === 'initiativeChatGroups') {
+            if (!Array.isArray(value)) {
+                value = String(value ?? '').split(/[,，;；|]/).map(s => s.trim()).filter(Boolean);
+            }
+        }
+        const prevSerialized = typeof deps.config[keyPath] === 'object' ? JSON.stringify(deps.config[keyPath]) : deps.config[keyPath];
+        const nextSerialized = typeof value === 'object' ? JSON.stringify(value) : value;
+        if (prevSerialized !== nextSerialized) {
+            const redact = SENSITIVE_IMPORT_KEY.test(keyPath);
             changeConfig.push({
                 item: keyPath,
-                value: typeof value === 'object' ? JSON.stringify(value) : value,
-                old: typeof deps.config[keyPath] === 'object' ? JSON.stringify(deps.config[keyPath]) : deps.config[keyPath],
+                value: redact ? '***' : nextSerialized,
+                old: redact ? '***' : prevSerialized,
                 type: 'config'
             });
             deps.config[keyPath] = value;

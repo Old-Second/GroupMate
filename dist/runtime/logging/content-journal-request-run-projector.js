@@ -10,7 +10,7 @@ import { RUN_REF_PATTERN } from '../../agent/run/run-reference.js';
 import { isTerminalRunStatus } from '../../agent/run/run-state.js';
 import { parseTerminalCommitReceipt } from '../../agent/run/run-store.js';
 import { canonicalSessionKey } from '../../agent/session/conversation-scope.js';
-import { boundedRecord, exactKeys, finiteNumber, jsonArray, jsonObject, ownDataRecord, projectAgentMessageResources, projectSessionAddress, projectToolResultResources, safeInteger, text, timestamp } from './content-journal-projection.js';
+import { boundedRecord, exactKeys, finiteNumber, jsonArray, jsonObject, ownDataRecord, projectAgentMessageResources, projectSessionAddress, projectToolResultResources, safeHttpUrl, safeInteger, text, timestamp } from './content-journal-projection.js';
 function parseActor(value) {
     const input = jsonObject(value, 'actor');
     exactKeys(input, ['userId', 'displayName', 'role'], ['userId', 'role'], 'actor');
@@ -42,7 +42,7 @@ function parseReasoning(value, label) {
     exactKeys(reasoning, ['enabled', 'effort'], ['enabled'], label);
     if (typeof reasoning.enabled !== 'boolean' ||
         (reasoning.effort !== undefined &&
-            !['low', 'medium', 'high', 'max'].includes(String(reasoning.effort)))) {
+            !['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(String(reasoning.effort)))) {
         throw new TypeError(`${label} is invalid`);
     }
 }
@@ -147,17 +147,23 @@ function parseModelMessage(value) {
         exactKeys(input, input.role === 'user' ? ['role', 'content', 'imageUrls'] : ['role', 'content'], ['role', 'content'], 'model message');
         text(input.content, 'model message content', true);
         if (input.role === 'user' && input.imageUrls !== undefined) {
+            const sanitizedUrls = [];
             for (const imageUrl of jsonArray(input.imageUrls, 8, 'model image URLs')) {
-                text(imageUrl, 'model image URL');
+                const raw = text(imageUrl, 'model image URL');
+                const sanitized = safeHttpUrl(raw);
+                if (sanitized === undefined)
+                    throw new TypeError('model image URL is invalid');
+                sanitizedUrls.push(sanitized);
             }
+            return Object.freeze({ ...input, imageUrls: Object.freeze(sanitizedUrls) });
         }
-        return;
+        return input;
     }
     if (input.role === 'tool') {
         exactKeys(input, ['role', 'content', 'toolCallId'], ['role', 'content', 'toolCallId'], 'model message');
         text(input.content, 'model message content', true);
         text(input.toolCallId, 'model tool call ID');
-        return;
+        return input;
     }
     if (input.role !== 'assistant')
         throw new TypeError('model message role is invalid');
@@ -179,6 +185,7 @@ function parseModelMessage(value) {
     }
     if (input.providerState !== undefined)
         parseProviderTurnState(input.providerState);
+    return input;
 }
 function parseModelRequest(value) {
     const input = boundedRecord(value, RUN_RESOURCE_LIMITS.requestBytes, 'model request');
@@ -189,9 +196,7 @@ function parseModelRequest(value) {
     text(input.model, 'model request name');
     // Long-context sessions can replay thousands of messages; the byte bound
     // above stays the effective limit.
-    for (const message of jsonArray(input.messages, 32_768, 'model messages')) {
-        parseModelMessage(message);
-    }
+    const projectedMessages = jsonArray(input.messages, 32_768, 'model messages').map(parseModelMessage);
     for (const definition of jsonArray(input.tools, 256, 'model tools')) {
         const tool = jsonObject(definition, 'model tool');
         exactKeys(tool, ['name', 'description', 'parameters'], ['name', 'description', 'parameters'], 'model tool');
@@ -210,7 +215,10 @@ function parseModelRequest(value) {
         finiteNumber(input.temperature, 'model temperature');
     if (input.topP !== undefined)
         finiteNumber(input.topP, 'model top P');
-    return input;
+    return Object.freeze({
+        ...input,
+        messages: Object.freeze(projectedMessages)
+    });
 }
 function parseModelTurn(value) {
     const input = boundedRecord(value, RUN_RESOURCE_LIMITS.providerResponseBytes, 'model turn');

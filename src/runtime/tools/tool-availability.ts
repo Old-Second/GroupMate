@@ -26,6 +26,8 @@ export function toolAvailableInScene (
   disabledTools: unknown
 ): boolean {
   if (Array.isArray(disabledTools) && disabledTools.includes(definition.name)) return false
+  if (definition.name === 'reactToMessage') return facts.channel.kind === 'group'
+  if (definition.name === 'saveNote') return true
   if (definition.effect !== 'side_effect') return true
   if (definition.name === 'groupPoll' || definition.name === 'scheduledTask') {
     return facts.channel.kind === 'group' && facts.actorGroupRole !== 'none' && facts.botGroupRole !== 'none'

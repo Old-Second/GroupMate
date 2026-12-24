@@ -111,7 +111,7 @@ function cleanHostname(hostname) {
     return unwrapped.replace(/\.$/, '').toLowerCase();
 }
 function validatePolicy(policy) {
-    if (!Number.isSafeInteger(policy.maxBytes) || policy.maxBytes <= 0 || policy.maxBytes > 8 * 1024 * 1024 ||
+    if (!Number.isSafeInteger(policy.maxBytes) || policy.maxBytes <= 0 || policy.maxBytes > 16 * 1024 * 1024 ||
         !Array.isArray(policy.allowedContentTypes) || policy.allowedContentTypes.length === 0 || policy.allowedContentTypes.length > 32 ||
         policy.allowedContentTypes.some(type => typeof type !== 'string' || !/^[a-z0-9.+-]+\/(?:[a-z0-9.+*-]+)$/.test(type))) {
         throw new TypeError('network request policy is invalid');

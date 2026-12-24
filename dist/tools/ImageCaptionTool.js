@@ -2,7 +2,7 @@ import { readResourceKeys } from '../agent/tools/resource-key.js';
 import { detectImageMagic } from '../runtime/stickers/sticker-ingestor.js';
 import { prepareBoundedImageDataUrl } from '../runtime/image-dimensions.js';
 import { MODEL_TASK_POLICIES, resolveTaskOutputLimit } from '../runtime/reasoning-tier.js';
-import { decodeText, fixedOriginPolicy, isToolResult, openImagePolicy, readOnlyDefinition, request, textResult, upstreamFailure } from './query-tool-support.js';
+import { clipToolTextByBytes, decodeText, fixedOriginPolicy, isToolResult, openImagePolicy, readOnlyDefinition, request, textResult, upstreamFailure } from './query-tool-support.js';
 const MAX_VISION_INLINE_BYTES = 6 * 1_024 * 1_024;
 const SUPPORTED_VISION_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const inputSchema = {
@@ -108,7 +108,7 @@ export function createImageCaptionTool(options) {
                 try {
                     const turn = await options.visionModel.adapter.complete(visionRequest, context.signal);
                     const text = typeof turn.text === 'string' ? turn.text.trim() : '';
-                    return text === '' ? upstreamFailure('图片识别服务未返回结果。', false) : textResult(text.slice(0, 12_000));
+                    return text === '' ? upstreamFailure('图片识别服务未返回结果。', false) : textResult(clipToolTextByBytes(text, 14_000));
                 }
                 catch {
                     return upstreamFailure('图片识别服务暂时不可用。');
@@ -127,7 +127,7 @@ export function createImageCaptionTool(options) {
             if (caption.status < 200 || caption.status >= 300)
                 return upstreamFailure('图片识别服务暂时不可用。');
             const text = decodeText(caption).trim();
-            return text === '' ? upstreamFailure('图片识别服务未返回结果。', false) : textResult(text.slice(0, 12_000));
+            return text === '' ? upstreamFailure('图片识别服务未返回结果。', false) : textResult(clipToolTextByBytes(text, 14_000));
         }
     });
 }

@@ -167,13 +167,25 @@ function safeCallId (value: unknown): string {
 
 const SAME_RUN_READ_CACHE_TOOLS = new Set(['search', 'website'])
 const MAX_SAME_RUN_READ_CACHE_ENTRIES = 64
+const MAX_SAME_RUN_READ_CACHE_BYTES = 512 * 1024
 
 export class ToolExecutor implements ToolRuntime {
   readonly #options: ToolExecutorOptions
-  readonly #sameRunReadCache = new Map<string, ToolResult>()
+  readonly #sameRunReadCache = new Map<string, { readonly result: ToolResult; readonly bytes: number }>()
+  #sameRunReadCacheBytes = 0
 
   constructor (options: ToolExecutorOptions) {
     this.#options = options
+  }
+
+  clearRunCache (runId: string): void {
+    const prefix = `${runId}:`
+    for (const [key, entry] of this.#sameRunReadCache) {
+      if (key.startsWith(prefix)) {
+        this.#sameRunReadCache.delete(key)
+        this.#sameRunReadCacheBytes -= entry.bytes
+      }
+    }
   }
 
   #sameRunCacheKey (
@@ -188,11 +200,26 @@ export class ToolExecutor implements ToolRuntime {
   }
 
   #rememberSameRunRead (cacheKey: string, result: ToolResult): void {
-    if (this.#sameRunReadCache.size >= MAX_SAME_RUN_READ_CACHE_ENTRIES && !this.#sameRunReadCache.has(cacheKey)) {
-      const oldest = this.#sameRunReadCache.keys().next().value
-      if (oldest !== undefined) this.#sameRunReadCache.delete(oldest)
+    const bytes = Buffer.byteLength(JSON.stringify(result), 'utf8')
+    if (bytes > MAX_SAME_RUN_READ_CACHE_BYTES) return
+    const existing = this.#sameRunReadCache.get(cacheKey)
+    if (existing !== undefined) {
+      this.#sameRunReadCache.delete(cacheKey)
+      this.#sameRunReadCacheBytes -= existing.bytes
     }
-    this.#sameRunReadCache.set(cacheKey, result)
+    while (
+      (this.#sameRunReadCache.size >= MAX_SAME_RUN_READ_CACHE_ENTRIES ||
+        this.#sameRunReadCacheBytes + bytes > MAX_SAME_RUN_READ_CACHE_BYTES) &&
+      this.#sameRunReadCache.size > 0
+    ) {
+      const oldest = this.#sameRunReadCache.keys().next().value
+      if (oldest === undefined) break
+      const dropped = this.#sameRunReadCache.get(oldest)
+      this.#sameRunReadCache.delete(oldest)
+      if (dropped !== undefined) this.#sameRunReadCacheBytes -= dropped.bytes
+    }
+    this.#sameRunReadCache.set(cacheKey, { result, bytes })
+    this.#sameRunReadCacheBytes += bytes
   }
 
   async #audit (
@@ -590,10 +617,10 @@ export class ToolExecutor implements ToolRuntime {
       const cached = this.#sameRunReadCache.get(sameRunKey)
       if (cached !== undefined) {
         await this.#tryAudit('completed', definition, auditRequest, {
-          outputBytes: Buffer.byteLength(JSON.stringify(cached), 'utf8'),
+          outputBytes: Buffer.byteLength(JSON.stringify(cached.result), 'utf8'),
           startedAt
         })
-        return cached
+        return cached.result
       }
     }
 

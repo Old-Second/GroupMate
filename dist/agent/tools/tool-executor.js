@@ -87,11 +87,22 @@ function safeCallId(value) {
 }
 const SAME_RUN_READ_CACHE_TOOLS = new Set(['search', 'website']);
 const MAX_SAME_RUN_READ_CACHE_ENTRIES = 64;
+const MAX_SAME_RUN_READ_CACHE_BYTES = 512 * 1024;
 export class ToolExecutor {
     #options;
     #sameRunReadCache = new Map();
+    #sameRunReadCacheBytes = 0;
     constructor(options) {
         this.#options = options;
+    }
+    clearRunCache(runId) {
+        const prefix = `${runId}:`;
+        for (const [key, entry] of this.#sameRunReadCache) {
+            if (key.startsWith(prefix)) {
+                this.#sameRunReadCache.delete(key);
+                this.#sameRunReadCacheBytes -= entry.bytes;
+            }
+        }
     }
     #sameRunCacheKey(definition, call, prepared) {
         if (definition.effect !== 'read_only' || !SAME_RUN_READ_CACHE_TOOLS.has(definition.name)) {
@@ -100,12 +111,27 @@ export class ToolExecutor {
         return `${call.runId}:${call.snapshotId}:${definition.name}:${prepared.argumentHash}`;
     }
     #rememberSameRunRead(cacheKey, result) {
-        if (this.#sameRunReadCache.size >= MAX_SAME_RUN_READ_CACHE_ENTRIES && !this.#sameRunReadCache.has(cacheKey)) {
-            const oldest = this.#sameRunReadCache.keys().next().value;
-            if (oldest !== undefined)
-                this.#sameRunReadCache.delete(oldest);
+        const bytes = Buffer.byteLength(JSON.stringify(result), 'utf8');
+        if (bytes > MAX_SAME_RUN_READ_CACHE_BYTES)
+            return;
+        const existing = this.#sameRunReadCache.get(cacheKey);
+        if (existing !== undefined) {
+            this.#sameRunReadCache.delete(cacheKey);
+            this.#sameRunReadCacheBytes -= existing.bytes;
         }
-        this.#sameRunReadCache.set(cacheKey, result);
+        while ((this.#sameRunReadCache.size >= MAX_SAME_RUN_READ_CACHE_ENTRIES ||
+            this.#sameRunReadCacheBytes + bytes > MAX_SAME_RUN_READ_CACHE_BYTES) &&
+            this.#sameRunReadCache.size > 0) {
+            const oldest = this.#sameRunReadCache.keys().next().value;
+            if (oldest === undefined)
+                break;
+            const dropped = this.#sameRunReadCache.get(oldest);
+            this.#sameRunReadCache.delete(oldest);
+            if (dropped !== undefined)
+                this.#sameRunReadCacheBytes -= dropped.bytes;
+        }
+        this.#sameRunReadCache.set(cacheKey, { result, bytes });
+        this.#sameRunReadCacheBytes += bytes;
     }
     async #audit(eventType, definition, request, fields = {}) {
         const now = this.#options.now();
@@ -443,10 +469,10 @@ export class ToolExecutor {
             const cached = this.#sameRunReadCache.get(sameRunKey);
             if (cached !== undefined) {
                 await this.#tryAudit('completed', definition, auditRequest, {
-                    outputBytes: Buffer.byteLength(JSON.stringify(cached), 'utf8'),
+                    outputBytes: Buffer.byteLength(JSON.stringify(cached.result), 'utf8'),
                     startedAt
                 });
-                return cached;
+                return cached.result;
             }
         }
         const recordUnknownOutcome = async () => {

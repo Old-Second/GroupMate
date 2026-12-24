@@ -85,6 +85,7 @@ interface Incident {
   bad: number
   good: number
   lastAlert: number | null
+  severity?: string
 }
 
 /** Instantiate in a separate observer. No timers, network, QQ calls, command execution or sinks. */
@@ -135,17 +136,24 @@ export function createRuntimeMonitor () {
       memory: status(pressure)
     }
     for (const signal of Object.keys(readings) as Signal[]) {
-      const incident = incidents.get(signal) ?? { bad: 0, good: 0, lastAlert: null }
+      const incident = incidents.get(signal) ?? { bad: 0, good: 0, lastAlert: null, severity: undefined as string | undefined }
       const value = readings[signal]
       incident.bad = value === 'unhealthy' ? (continuous ? incident.bad + 1 : 1) : 0
-      incident.good = value === 'healthy' ? (continuous ? incident.good + 1 : 1) : 0
+      if (signal === 'delivery' && value === 'quiet') {
+        incident.good = continuous ? incident.good : 0
+      } else {
+        incident.good = value === 'healthy' ? (continuous ? incident.good + 1 : 1) : 0
+      }
+      const escalated = signal === 'disk' && disk.state === 'stop' && incident.severity === 'warn'
       const trigger = signal === 'memory' ? oom || incident.bad >= 3 : incident.bad >= 2
-      if (trigger && (incident.lastAlert === null || at - incident.lastAlert >= 30 * MINUTE)) {
+      if ((trigger && (incident.lastAlert === null || at - incident.lastAlert >= 30 * MINUTE)) || escalated) {
         events.push({ at, signal, kind: 'alert' })
         incident.lastAlert = at
+        if (signal === 'disk') incident.severity = disk.state
       } else if (incident.lastAlert !== null && incident.good >= 2) {
         events.push({ at, signal, kind: 'recovered' })
         incident.lastAlert = null
+        if (signal === 'disk') incident.severity = undefined
       }
       incidents.set(signal, incident)
     }

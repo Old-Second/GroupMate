@@ -27,6 +27,7 @@ import {
   projectAgentMessageResources,
   projectSessionAddress,
   projectToolResultResources,
+  safeHttpUrl,
   safeInteger,
   text,
   timestamp,
@@ -66,7 +67,7 @@ function parseReasoning (value: unknown, label: string): void {
   exactKeys(reasoning, ['enabled', 'effort'], ['enabled'], label)
   if (typeof reasoning.enabled !== 'boolean' ||
     (reasoning.effort !== undefined &&
-      !['low', 'medium', 'high', 'max'].includes(String(reasoning.effort)))) {
+      !['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(String(reasoning.effort)))) {
     throw new TypeError(`${label} is invalid`)
   }
 }
@@ -187,7 +188,7 @@ function projectRequest (
   return Object.freeze({ ...input, message })
 }
 
-function parseModelMessage (value: JsonValue): void {
+function parseModelMessage (value: JsonValue): UnknownRecord {
   const input = jsonObject(value, 'model message') as UnknownRecord
   if (input.role === 'system' || input.role === 'developer' || input.role === 'user') {
     exactKeys(
@@ -198,17 +199,22 @@ function parseModelMessage (value: JsonValue): void {
     )
     text(input.content, 'model message content', true)
     if (input.role === 'user' && input.imageUrls !== undefined) {
+      const sanitizedUrls: string[] = []
       for (const imageUrl of jsonArray(input.imageUrls, 8, 'model image URLs')) {
-        text(imageUrl, 'model image URL')
+        const raw = text(imageUrl, 'model image URL')
+        const sanitized = safeHttpUrl(raw)
+        if (sanitized === undefined) throw new TypeError('model image URL is invalid')
+        sanitizedUrls.push(sanitized)
       }
+      return Object.freeze({ ...input, imageUrls: Object.freeze(sanitizedUrls) })
     }
-    return
+    return input
   }
   if (input.role === 'tool') {
     exactKeys(input, ['role', 'content', 'toolCallId'], ['role', 'content', 'toolCallId'], 'model message')
     text(input.content, 'model message content', true)
     text(input.toolCallId, 'model tool call ID')
-    return
+    return input
   }
   if (input.role !== 'assistant') throw new TypeError('model message role is invalid')
   exactKeys(
@@ -237,6 +243,7 @@ function parseModelMessage (value: JsonValue): void {
     }
   }
   if (input.providerState !== undefined) parseProviderTurnState(input.providerState)
+  return input
 }
 
 function parseModelRequest (value: unknown): ModelRequest {
@@ -253,9 +260,7 @@ function parseModelRequest (value: unknown): ModelRequest {
   text(input.model, 'model request name')
   // Long-context sessions can replay thousands of messages; the byte bound
   // above stays the effective limit.
-  for (const message of jsonArray(input.messages, 32_768, 'model messages')) {
-    parseModelMessage(message)
-  }
+  const projectedMessages = jsonArray(input.messages, 32_768, 'model messages').map(parseModelMessage)
   for (const definition of jsonArray(input.tools, 256, 'model tools')) {
     const tool = jsonObject(definition, 'model tool') as UnknownRecord
     exactKeys(tool, ['name', 'description', 'parameters'], ['name', 'description', 'parameters'], 'model tool')
@@ -271,7 +276,10 @@ function parseModelRequest (value: unknown): ModelRequest {
   parseReasoning(input.reasoning, 'model reasoning')
   if (input.temperature !== undefined) finiteNumber(input.temperature, 'model temperature')
   if (input.topP !== undefined) finiteNumber(input.topP, 'model top P')
-  return input as unknown as ModelRequest
+  return Object.freeze({
+    ...input,
+    messages: Object.freeze(projectedMessages)
+  }) as unknown as ModelRequest
 }
 
 function parseModelTurn (value: unknown): ModelTurn {

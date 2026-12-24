@@ -32,7 +32,8 @@ import { RunProgressPresenter } from './run-progress-presenter.js';
 import { PLAIN_TEXT_PRESENTATION_HOOKS } from './runtime-presentation-hooks.js';
 import { createApprovalControlPresenter, createApprovalOutcomeHandler, createYunzaiApprovalController } from './yunzai-approval-controller.js';
 import { createYunzaiBymController } from './yunzai-bym-controller.js';
-import { createYunzaiChatController } from './yunzai-chat-controller.js';
+import { resolveConversationCommandAddress } from './conversation-manager.js';
+import { chatEntryAuthorized, createYunzaiChatController } from './yunzai-chat-controller.js';
 import { prepareYunzaiPresentationRequest } from './yunzai-request-adapter.js';
 import { MetricsRegistry } from './observability/metrics-registry.js';
 import { UsageAggregator, usageAggregationEnabled } from './usage/usage-aggregator.js';
@@ -686,6 +687,15 @@ export function createProductionYunzaiAgent(options) {
         const policy = options.bymPolicy.snapshot();
         return policy.enabled && !policy.disabledGroupIds.includes(groupId);
     });
+    const bymGatekeeper = createBymGatekeeper({
+        adapter: model,
+        defaultModel: () => {
+            const raw = options.bridge.config.model;
+            return typeof raw === 'string' ? raw.trim().slice(0, 256) : '';
+        },
+        reasoning: () => resolveTierReasoningOptions(options.bridge.config, 'lightweight'),
+        now: () => now().getTime()
+    });
     const chatController = createYunzaiChatController({
         activeParticipation: event => activeParticipation.selectOrdinary(event),
         policy: options.chatPolicy,
@@ -703,6 +713,7 @@ export function createProductionYunzaiAgent(options) {
         presenter,
         completionCoordinator,
         diagnostics,
+        onGroupSpoke: groupId => bymGatekeeper.recordSpoke(groupId),
         memoryActivity: observability.metrics.memory.record,
         ...(options.personalMemoryRuntime?.postReplyCandidate === undefined ? {} : {
             postReplyCandidate: options.personalMemoryRuntime.postReplyCandidate
@@ -746,15 +757,6 @@ export function createProductionYunzaiAgent(options) {
     const participation = new ParticipationShadow(() => now().getTime(), entry => {
         contentJournal?.recordParticipation?.(entry);
     });
-    const bymGatekeeper = createBymGatekeeper({
-        adapter: model,
-        defaultModel: () => {
-            const raw = options.bridge.config.model;
-            return typeof raw === 'string' ? raw.trim().slice(0, 256) : '';
-        },
-        reasoning: () => resolveTierReasoningOptions(options.bridge.config, 'lightweight'),
-        now: () => now().getTime()
-    });
     const bymController = createYunzaiBymController({
         activeParticipation: (event, direct, sampled) => activeParticipation.select(event, direct, sampled),
         coordinate: (event, direct) => {
@@ -784,8 +786,25 @@ export function createProductionYunzaiAgent(options) {
         completionCoordinator,
         diagnostics,
         gatekeeper: bymGatekeeper,
+        isGroupAllowed: async (event) => {
+            const snapshot = await options.chatPolicy.snapshot(event);
+            return chatEntryAuthorized({ ...snapshot, enablePrivateChat: true }, event);
+        },
+        isMuted: async (event) => {
+            const snapshot = await options.chatPolicy.snapshot(event);
+            const target = resolveConversationCommandAddress({
+                isGroup: true,
+                ...(typeof event.group_id === 'string' || typeof event.group_id === 'number' ? { group_id: event.group_id } : {}),
+                ...(typeof event.user_id === 'string' || typeof event.user_id === 'number' ? { user_id: event.user_id } : {}),
+                ...(typeof event.self_id === 'string' || typeof event.self_id === 'number' ? { self_id: event.self_id } : {}),
+                ...(typeof event.bot?.uin === 'string' || typeof event.bot?.uin === 'number'
+                    ? { bot: { uin: event.bot.uin } }
+                    : {})
+            }, snapshot.groupMerge);
+            return await options.chatPolicy.isMuted(target);
+        },
         reactToMessage: async (event, emojiId) => {
-            const bot = options.botPicker.pick(eventScalar(options.bridge.getBotId(event)));
+            const bot = await options.botPicker.pick(eventScalar(options.bridge.getBotId(event)));
             const sendApi = typeof bot?.sendApi === 'function' ? bot.sendApi : undefined;
             const messageId = eventScalar(event.message_id);
             if (sendApi === undefined || messageId === '')

@@ -133,6 +133,16 @@ export function createAtMeTracker(options) {
         const next = [userId, ...users.filter(id => id !== userId)].slice(0, MAX_TRACKED_USERS_PER_GROUP);
         await options.redis.set(key, JSON.stringify(next), { EX: TTL_SECONDS });
     };
+    const groupQueues = new Map();
+    const enqueueGroupUpdate = (groupId, fn) => {
+        const prev = groupQueues.get(groupId) ?? Promise.resolve();
+        const next = prev.catch(() => undefined).then(fn).finally(() => {
+            if (groupQueues.get(groupId) === next)
+                groupQueues.delete(groupId);
+        });
+        groupQueues.set(groupId, next);
+        return next;
+    };
     return Object.freeze({
         async observeGroupEvent(event) {
             if (!options.enabled() || event === null || typeof event !== 'object')
@@ -159,13 +169,15 @@ export function createAtMeTracker(options) {
                 preview,
                 timestampMs
             });
-            for (const targetId of targets.slice(0, 10)) {
-                const key = recordKey(groupId, targetId);
-                const existing = parseJsonArray(await options.redis.get(key));
-                const updated = [entry, ...existing].slice(0, MAX_RECORDS_PER_USER);
-                await options.redis.set(key, JSON.stringify(updated), { EX: TTL_SECONDS });
-                await trackGroupUser(groupId, targetId);
-            }
+            await enqueueGroupUpdate(groupId, async () => {
+                for (const targetId of targets.slice(0, 10)) {
+                    const key = recordKey(groupId, targetId);
+                    const existing = parseJsonArray(await options.redis.get(key));
+                    const updated = [entry, ...existing].slice(0, MAX_RECORDS_PER_USER);
+                    await options.redis.set(key, JSON.stringify(updated), { EX: TTL_SECONDS });
+                    await trackGroupUser(groupId, targetId);
+                }
+            });
         },
         async list(groupId, userId) {
             const g = normalizeNumericId(groupId);
@@ -262,7 +274,8 @@ export function createYunzaiAtMePort(tracker) {
                 return true;
             }
             const asksOther = /(?:他|她|它)/.test(input.text);
-            const mentioned = extractAtTargetIds(ev);
+            const botSelfId = normalizeNumericId(ev.self_id ?? ev.bot?.uin);
+            const mentioned = extractAtTargetIds(ev).filter(id => id !== botSelfId);
             const targetId = asksOther && mentioned.length > 0 ? mentioned[0] : selfId;
             const label = targetId === selfId ? '你' : 'Ta';
             const records = await tracker.list(groupId, targetId);

@@ -89,6 +89,19 @@ export async function request(policyFetch, options) {
                     userMessage: '工具请求超时。', retryable: true
                 });
             }
+            if (error.code === 'invalid_url' ||
+                error.code === 'private_address' ||
+                error.code === 'scheme_denied' ||
+                error.code === 'host_denied' ||
+                error.code === 'content_type_denied' ||
+                error.code === 'response_too_large' ||
+                error.code === 'redirect_invalid' ||
+                error.code === 'redirect_limit') {
+                return Object.freeze({
+                    status: 'failed', effect: 'none', errorCode: 'tool_execution_failed',
+                    userMessage: error.userMessage, retryable: false
+                });
+            }
         }
         return upstreamFailure('上游服务暂时不可用。');
     }
@@ -113,7 +126,27 @@ export function boundedText(value, maxCharacters) {
     const text = typeof value === 'string' ? value : '';
     return text.length <= maxCharacters ? text : `${text.slice(0, maxCharacters)}…`;
 }
-export function boundedJson(value, maxCharacters = 12_000) {
+export function clipToolTextByBytes(value, maxBytes = 14_000) {
+    if (Buffer.byteLength(value, 'utf8') <= maxBytes)
+        return value;
+    let lo = 0;
+    let hi = value.length;
+    while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (Buffer.byteLength(value.slice(0, mid), 'utf8') <= maxBytes)
+            lo = mid;
+        else
+            hi = mid - 1;
+    }
+    let end = lo;
+    if (end > 0) {
+        const code = value.charCodeAt(end - 1);
+        if (code >= 0xd800 && code <= 0xdbff)
+            end -= 1;
+    }
+    return `${value.slice(0, end)}…`;
+}
+export function boundedJson(value, maxBytes = 14_000) {
     let serialized;
     try {
         serialized = JSON.stringify(value);
@@ -121,7 +154,7 @@ export function boundedJson(value, maxCharacters = 12_000) {
     catch {
         serialized = 'null';
     }
-    return serialized.length <= maxCharacters ? serialized : `${serialized.slice(0, maxCharacters)}…`;
+    return clipToolTextByBytes(serialized, maxBytes);
 }
 export function readOnlyDefinition(input) {
     return Object.freeze({

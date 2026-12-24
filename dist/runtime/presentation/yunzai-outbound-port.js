@@ -80,13 +80,32 @@ function validResource(value) {
     if (value === null || typeof value !== 'object')
         return false;
     const kind = ownData(value, 'kind')?.value;
-    const common = ['kind', kind === 'buffer' ? 'data' : kind === 'remote_url' ? 'url' : 'path', 'mimeType', 'byteLength'];
-    if (!exactDataRecord(value, common))
+    const primaryKey = kind === 'buffer' ? 'data' : kind === 'remote_url' ? 'url' : 'path';
+    const required = ['kind', primaryKey, 'mimeType', 'byteLength'];
+    if (kind === 'local_path') {
+        const allowed = [...required, 'asface'];
+        try {
+            const ownKeys = Reflect.ownKeys(value);
+            if (ownKeys.some(key => typeof key !== 'string' || !allowed.includes(key)))
+                return false;
+            if (!required.every(key => ownData(value, key) !== null))
+                return false;
+        }
+        catch {
+            return false;
+        }
+    }
+    else if (!exactDataRecord(value, required)) {
+        return false;
+    }
+    const asface = kind === 'local_path' ? ownData(value, 'asface')?.value : undefined;
+    if (asface !== undefined && typeof asface !== 'boolean')
         return false;
     const mimeType = ownData(value, 'mimeType')?.value;
     const byteLength = ownData(value, 'byteLength')?.value;
+    const maxBytes = kind === 'local_path' && asface === true ? 16 * 1024 * 1024 : 8 * 1024 * 1024;
     if (typeof mimeType !== 'string' || mimeType.length > 256 ||
-        typeof byteLength !== 'number' || !Number.isSafeInteger(byteLength) || byteLength < 0 || byteLength > 8 * 1024 * 1024)
+        typeof byteLength !== 'number' || !Number.isSafeInteger(byteLength) || byteLength < 0 || byteLength > maxBytes)
         return false;
     if (kind === 'buffer') {
         const data = ownData(value, 'data')?.value;

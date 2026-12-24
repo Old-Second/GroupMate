@@ -91,6 +91,11 @@ export function createYunzaiReportController(service) {
                 await input.replyText('今日群聊尚未结束，当天日报仅限机器人主人提前查看；可发送 #群聊日报 昨天 查看昨天的完整日报。');
                 return true;
             }
+            const groupEnabled = await service.isGroupEnabled(groupId);
+            if (!groupEnabled && ev.isMaster !== true) {
+                await input.replyText('本群未开启群聊日报（管理员可发送 #群聊日报 开启）。');
+                return true;
+            }
             const group = ev.group !== null && typeof ev.group === 'object'
                 ? ev.group
                 : {};

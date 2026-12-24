@@ -1823,3 +1823,29 @@ test('journal wrapping captures delegate target once for delivery and recall', a
   assert.strictEqual(await recall.port.recall(receipt), recallResult)
   assert.equal(recall.targetReads(), 1)
 })
+
+test('strips query secrets from provider.request user imageUrls without mutating source', () => {
+  const { journal, events } = inMemoryContentJournal()
+  const rawUrl = 'https://multimedia.example.test/download?rkey=secret&fileid=abc#frag'
+  const base = modelRequestFixture()
+  const request: ModelRequest = Object.freeze({
+    ...base,
+    messages: Object.freeze([
+      base.messages[0]!,
+      Object.freeze({
+        role: 'user' as const,
+        content: '看看图',
+        imageUrls: Object.freeze([rawUrl])
+      })
+    ])
+  })
+  journal.recordRunEvent(providerRequestEvent(request))
+  assert.equal(events.length, 1)
+  const projected = (events[0]!.payload as { request: ModelRequest }).request
+  assert.deepEqual(projected.messages[1], {
+    role: 'user',
+    content: '看看图',
+    imageUrls: ['https://multimedia.example.test/download']
+  })
+  assert.equal((request.messages[1] as { imageUrls?: readonly string[] }).imageUrls?.[0], rawUrl)
+})

@@ -102,14 +102,30 @@ export function formatRuntimeAlertEmail(payload) {
     ].join('\n');
     return Object.freeze({ subject, text });
 }
+const MAX_SMTP_BUFFER_BYTES = 64 * 1024;
 const defaultTransportFactory = Object.freeze({
-    connect({ host, port, secure }) {
+    connect({ host, port, secure, signal }) {
         return new Promise((resolve, reject) => {
+            if (signal?.aborted) {
+                reject(new SmtpProtocolError('timeout', 'smtp connect timeout'));
+                return;
+            }
             const cleanHost = host.replace(/^\[|\]$/g, '');
+            const isIp = net.isIP(cleanHost) !== 0;
             const socket = secure
-                ? tls.connect({ host: cleanHost, port, servername: cleanHost, rejectUnauthorized: true })
+                ? tls.connect({
+                    host: cleanHost,
+                    port,
+                    ...(isIp ? {} : { servername: cleanHost }),
+                    rejectUnauthorized: true
+                })
                 : net.connect({ host: cleanHost, port });
             const readyEvent = secure ? 'secureConnect' : 'connect';
+            const onAbort = () => {
+                cleanup();
+                socket.destroy();
+                reject(new SmtpProtocolError('timeout', 'smtp connect timeout'));
+            };
             const onReady = () => {
                 cleanup();
                 resolve(socket);
@@ -122,19 +138,32 @@ const defaultTransportFactory = Object.freeze({
             const cleanup = () => {
                 socket.off(readyEvent, onReady);
                 socket.off('error', onError);
+                signal?.removeEventListener('abort', onAbort);
             };
             socket.once(readyEvent, onReady);
             socket.once('error', onError);
+            signal?.addEventListener('abort', onAbort, { once: true });
         });
     },
-    upgradeTls(socket, servername) {
+    upgradeTls(socket, servername, signal) {
         return new Promise((resolve, reject) => {
+            if (signal?.aborted) {
+                socket.destroy();
+                reject(new SmtpProtocolError('timeout', 'smtp tls timeout'));
+                return;
+            }
             const cleanName = servername.replace(/^\[|\]$/g, '');
+            const isIp = net.isIP(cleanName) !== 0;
             const tlsSocket = tls.connect({
                 socket: socket,
-                servername: cleanName,
+                ...(isIp ? {} : { servername: cleanName }),
                 rejectUnauthorized: true
             });
+            const onAbort = () => {
+                cleanup();
+                tlsSocket.destroy();
+                reject(new SmtpProtocolError('timeout', 'smtp tls timeout'));
+            };
             const onReady = () => {
                 cleanup();
                 resolve(tlsSocket);
@@ -147,9 +176,11 @@ const defaultTransportFactory = Object.freeze({
             const cleanup = () => {
                 tlsSocket.off('secureConnect', onReady);
                 tlsSocket.off('error', onError);
+                signal?.removeEventListener('abort', onAbort);
             };
             tlsSocket.once('secureConnect', onReady);
             tlsSocket.once('error', onError);
+            signal?.addEventListener('abort', onAbort, { once: true });
         });
     }
 });
@@ -187,6 +218,13 @@ class SmtpLineReader {
     }
     #onData(chunk) {
         this.#buffer += chunk.toString('utf8');
+        if (Buffer.byteLength(this.#buffer, 'utf8') > MAX_SMTP_BUFFER_BYTES ||
+            this.#pendingLines.length > 128 ||
+            this.#completed.length > 64) {
+            this.#fail(new SmtpProtocolError('connect_error', 'smtp response buffer exceeded'));
+            this.#socket.destroy();
+            return;
+        }
         let newlineIndex = this.#buffer.indexOf('\n');
         while (newlineIndex >= 0) {
             const line = this.#buffer.slice(0, newlineIndex).replace(/\r$/, '');
@@ -274,7 +312,8 @@ export async function sendSmtpTextEmail(config, message, transportFactory = defa
             host,
             port: config.port,
             secure,
-            allowPlaintextForTest: allowPlaintext
+            allowPlaintextForTest: allowPlaintext,
+            signal: controller.signal
         });
         if (controller.signal.aborted)
             throw new SmtpProtocolError('timeout', 'smtp timeout');
@@ -289,7 +328,7 @@ export async function sendSmtpTextEmail(config, message, transportFactory = defa
             }
             await sendCommand(socket, reader, 'STARTTLS', [220], 'connect_error', controller.signal);
             reader.detach();
-            socket = await transportFactory.upgradeTls(socket, host);
+            socket = await transportFactory.upgradeTls(socket, host, controller.signal);
             reader = new SmtpLineReader(socket);
             ehlo = await sendCommand(socket, reader, 'EHLO groupmate.local', [250], 'connect_error', controller.signal);
         }

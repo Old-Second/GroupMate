@@ -15,6 +15,7 @@ import {
   normalizeModelReasoningTrace,
   parseProviderRequestMetadata,
   publicModelImageUrl,
+  sanitizeProviderText,
   type ModelAdapter,
   type ModelFinishReason,
   type ModelInputCacheUsage,
@@ -445,7 +446,26 @@ function parseResponsesUsage (value: unknown): ModelUsage | undefined {
   })
 }
 
-function classifyResponsesPayloadError (errorValue: unknown): ModelProviderError {
+function buildBoundedPayloadErrorBody (errorValue: unknown): string | undefined {
+  let raw: string | undefined
+  if (typeof errorValue === 'string') {
+    raw = errorValue
+  } else if (errorValue !== null && errorValue !== undefined) {
+    try {
+      raw = JSON.stringify(errorValue)
+    } catch {
+      raw = undefined
+    }
+  }
+  if (raw === undefined || raw.trim() === '') return undefined
+  const sanitized = sanitizeProviderText(raw, RUN_RESOURCE_LIMITS.sanitizedErrorBodyBytes)
+  return sanitized === '' ? undefined : sanitized
+}
+
+function classifyResponsesPayloadError (
+  errorValue: unknown,
+  requestImageInputs?: boolean
+): ModelProviderError {
   let rawCode: string | undefined
   if (errorValue !== null && typeof errorValue === 'object' && !Array.isArray(errorValue)) {
     const rec = errorValue as Record<string, unknown>
@@ -455,13 +475,19 @@ function classifyResponsesPayloadError (errorValue: unknown): ModelProviderError
       rawCode = rec.type
     }
   }
+  const providerBody = buildBoundedPayloadErrorBody(errorValue)
+  const extra = {
+    ...(rawCode === undefined ? {} : { providerCode: rawCode }),
+    ...(providerBody === undefined ? {} : { providerBody }),
+    ...(requestImageInputs === undefined ? {} : { requestImageInputs })
+  }
   if (rawCode === 'server_error' || rawCode === 'overloaded') {
     return new ModelProviderError({
       code: 'provider_unavailable',
       stage: 'model.response',
       retryable: true,
       userMessage: 'AI 服务繁忙，请稍后重试。',
-      ...(rawCode === undefined ? {} : { providerCode: rawCode })
+      ...extra
     })
   }
   if (rawCode === 'rate_limit_exceeded') {
@@ -470,7 +496,7 @@ function classifyResponsesPayloadError (errorValue: unknown): ModelProviderError
       stage: 'model.response',
       retryable: true,
       userMessage: 'AI 服务请求过多，请稍后重试。',
-      providerCode: rawCode
+      ...extra
     })
   }
   return new ModelProviderError({
@@ -478,7 +504,7 @@ function classifyResponsesPayloadError (errorValue: unknown): ModelProviderError
     stage: 'model.response',
     retryable: false,
     userMessage: '请求格式不正确，请联系机器人主人。',
-    ...(rawCode === undefined ? {} : { providerCode: rawCode })
+    ...extra
   })
 }
 
@@ -519,8 +545,8 @@ function parseFunctionCallItem (item: Record<string, unknown>, index: number): N
 }
 
 function extractReasoningItemText (item: Record<string, unknown>): string {
+  const parts: string[] = []
   if (Array.isArray(item.content)) {
-    const parts: string[] = []
     for (const rawPart of item.content) {
       if (rawPart === null || typeof rawPart !== 'object' || Array.isArray(rawPart)) continue
       const part = rawPart as Record<string, unknown>
@@ -528,8 +554,17 @@ function extractReasoningItemText (item: Record<string, unknown>): string {
         parts.push(part.text)
       }
     }
-    if (parts.length > 0) return parts.join('')
   }
+  if (parts.length === 0 && Array.isArray(item.summary)) {
+    for (const rawPart of item.summary) {
+      if (rawPart === null || typeof rawPart !== 'object' || Array.isArray(rawPart)) continue
+      const part = rawPart as Record<string, unknown>
+      if (part.type === 'summary_text' && typeof part.text === 'string') {
+        parts.push(part.text)
+      }
+    }
+  }
+  if (parts.length > 0) return parts.join('')
   return typeof item.text === 'string' ? item.text : ''
 }
 
@@ -560,15 +595,38 @@ function extractMessageItemParts (
   return Object.freeze({ text, refusal })
 }
 
+function truncateUtf8Bytes (value: string, maxBytes: number): string {
+  if (Buffer.byteLength(value, 'utf8') <= maxBytes) return value
+  let lo = 0
+  let hi = value.length
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (Buffer.byteLength(value.slice(0, mid), 'utf8') <= maxBytes) lo = mid
+    else hi = mid - 1
+  }
+  let end = lo
+  if (end > 0) {
+    const code = value.charCodeAt(end - 1)
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1
+  }
+  return value.slice(0, end)
+}
+
 function captureDeepSeekState (
   reasoningText: string,
   toolCalls: readonly NormalizedToolCall[]
 ): ProviderTurnState | undefined {
-  if (toolCalls.length === 0 && reasoningText.length === 0) return undefined
+  // Only tool-calling turns need reasoning replayed on the next turn of the same tool loop.
+  // Never fail a completed final answer when a long reasoning trace exceeds providerStateBytes.
+  if (toolCalls.length === 0) return undefined
+  const bounded = truncateUtf8Bytes(
+    reasoningText,
+    Math.max(0, RUN_RESOURCE_LIMITS.providerStateBytes - 512)
+  )
   return parseProviderTurnState({
     profileId: PROFILE_ID,
     profileVersion: PROFILE_VERSION,
-    payload: { reasoningContent: reasoningText }
+    payload: { reasoningContent: bounded }
   })
 }
 
@@ -591,17 +649,31 @@ interface StreamFallbackAccumulator {
 
 export function decodeResponsesPayload (
   root: Record<string, unknown>,
-  fallback?: StreamFallbackAccumulator
+  fallback?: StreamFallbackAccumulator,
+  requestImageInputs?: boolean
 ): ModelTurn {
   if (root.error !== undefined && root.error !== null) {
-    throw classifyResponsesPayloadError(root.error)
+    throw classifyResponsesPayloadError(root.error, requestImageInputs)
   }
   if (root.detail !== undefined && root.detail !== null) {
-    throw classifyResponsesPayloadError(root.detail)
+    throw classifyResponsesPayloadError(root.detail, requestImageInputs)
   }
   if (root.status === 'failed') {
-    throw classifyResponsesPayloadError(root.error)
+    throw classifyResponsesPayloadError(root.error, requestImageInputs)
   }
+  if (root.status === 'cancelled') {
+    throw new ModelProviderError({
+      code: 'provider_unavailable',
+      stage: 'model.response',
+      retryable: true,
+      userMessage: 'AI 服务响应已取消，请稍后重试。',
+      providerCode: 'response_cancelled'
+    })
+  }
+  if (root.status !== undefined && root.status !== 'completed' && root.status !== 'incomplete') {
+    throw modelProtocolError('unexpected_response_status')
+  }
+  const isIncomplete = root.status === 'incomplete'
   let text = ''
   let refusal = ''
   let reasoningText = ''
@@ -619,7 +691,23 @@ export function decodeResponsesPayload (
         text += extracted.text
         refusal += extracted.refusal
       } else if (item.type === 'function_call') {
-        toolCalls.push(parseFunctionCallItem(item, toolCalls.length))
+        if (isIncomplete) {
+          try {
+            toolCalls.push(parseFunctionCallItem(item, toolCalls.length))
+          } catch {
+            // Incomplete responses may truncate tool arguments mid-JSON; drop partial calls so finishReason propagates.
+          }
+        } else {
+          toolCalls.push(parseFunctionCallItem(item, toolCalls.length))
+        }
+      }
+    }
+    if (fallback !== undefined) {
+      if (text === '' && fallback.text !== '') text = fallback.text
+      if (refusal === '' && fallback.refusal !== '') refusal = fallback.refusal
+      if (reasoningText === '' && fallback.reasoningText !== '') reasoningText = fallback.reasoningText
+      if (!isIncomplete && toolCalls.length === 0 && fallback.toolCalls.length > 0) {
+        toolCalls.push(...fallback.toolCalls)
       }
     }
   } else if (fallback !== undefined) {
@@ -627,7 +715,18 @@ export function decodeResponsesPayload (
     text = fallback.text
     refusal = fallback.refusal
     reasoningText = fallback.reasoningText
-    toolCalls.push(...fallback.toolCalls)
+    if (!isIncomplete) toolCalls.push(...fallback.toolCalls)
+  }
+
+  if (isIncomplete) {
+    // Do not return tool calls from an incomplete response; otherwise planModelTurnTransition rejects them.
+    toolCalls.length = 0
+  } else {
+    const seenIds = new Set<string>()
+    for (const call of toolCalls) {
+      if (seenIds.has(call.callId)) throw modelProtocolError('duplicate_tool_call_id')
+      seenIds.add(call.callId)
+    }
   }
 
   if (text === '' && typeof root.output_text === 'string') {
@@ -638,7 +737,7 @@ export function decodeResponsesPayload (
     throw modelProtocolError('invalid_output')
   }
 
-  const finishReason: ModelFinishReason = root.status === 'incomplete'
+  const finishReason: ModelFinishReason = isIncomplete
     ? mapIncompleteReason(root)
     : (toolCalls.length > 0 ? 'tool_calls' : 'stop')
   const frozenToolCalls = Object.freeze(toolCalls)
@@ -662,7 +761,8 @@ export function decodeResponsesPayload (
 
 async function readBoundedResponsesJsonTurn (
   response: OpenAIResponseLike,
-  signal: AbortSignal
+  signal: AbortSignal,
+  requestImageInputs?: boolean
 ): Promise<ModelTurn> {
   const bounded = await readBoundedResponseText(
     response,
@@ -671,7 +771,7 @@ async function readBoundedResponsesJsonTurn (
     { overflowReason: 'provider_response_too_large' }
   )
   const root = asWireRecord(parseJsonText(bounded.text), 'invalid_json_response')
-  return decodeResponsesPayload(root)
+  return decodeResponsesPayload(root, undefined, requestImageInputs)
 }
 
 class SseLineGuard {
@@ -756,7 +856,11 @@ function buildFallbackFromSlots (slots: Map<number, StreamOutputSlot>): StreamFa
         continue
       }
       if (slot.doneItem.type === 'function_call') {
-        toolCalls.push(parseFunctionCallItem(slot.doneItem, toolCalls.length))
+        try {
+          toolCalls.push(parseFunctionCallItem(slot.doneItem, toolCalls.length))
+        } catch {
+          // Incomplete streamed tool calls are validated in decodeResponsesPayload.
+        }
         continue
       }
     }
@@ -766,11 +870,15 @@ function buildFallbackFromSlots (slots: Map<number, StreamOutputSlot>): StreamFa
       text += slot.text
       refusal += slot.refusal
     } else if (slot.type === 'function_call') {
-      toolCalls.push(parseFunctionCallItem({
-        call_id: slot.callId,
-        name: slot.name,
-        arguments: slot.argumentsText
-      }, toolCalls.length))
+      try {
+        toolCalls.push(parseFunctionCallItem({
+          call_id: slot.callId,
+          name: slot.name,
+          arguments: slot.argumentsText
+        }, toolCalls.length))
+      } catch {
+        // Incomplete streamed tool calls are ignored when status === 'incomplete'.
+      }
     }
   }
   return { text, refusal, reasoningText, toolCalls }
@@ -778,7 +886,8 @@ function buildFallbackFromSlots (slots: Map<number, StreamOutputSlot>): StreamFa
 
 async function readBoundedResponsesEventStream (
   response: OpenAIResponseLike,
-  signal: AbortSignal
+  signal: AbortSignal,
+  requestImageInputs?: boolean
 ): Promise<ModelTurn> {
   const slots = new Map<number, StreamOutputSlot>()
   const lineGuard = new SseLineGuard()
@@ -798,13 +907,22 @@ async function readBoundedResponsesEventStream (
     const root = asWireRecord(parseJsonText(event.data), 'invalid_stream_event')
     const eventType = typeof root.type === 'string' ? root.type : event.event
     if (eventType === 'error') {
-      throw classifyResponsesPayloadError(root.error ?? root)
+      throw classifyResponsesPayloadError(root.error ?? root, requestImageInputs)
     }
     if (eventType === 'response.failed') {
       const resp = root.response !== undefined && root.response !== null
         ? asWireRecord(root.response, 'invalid_stream_event')
         : root
-      throw classifyResponsesPayloadError(resp.error ?? root.error)
+      throw classifyResponsesPayloadError(resp.error ?? root.error, requestImageInputs)
+    }
+    if (eventType === 'response.cancelled') {
+      throw new ModelProviderError({
+        code: 'provider_unavailable',
+        stage: 'model.response',
+        retryable: true,
+        userMessage: 'AI 服务响应已取消，请稍后重试。',
+        providerCode: 'response_cancelled'
+      })
     }
     if (eventType === 'response.completed' || eventType === 'response.incomplete') {
       const resp = asWireRecord(root.response, 'invalid_stream_event')
@@ -926,7 +1044,7 @@ async function readBoundedResponsesEventStream (
     throw modelProtocolError('stream_missing_terminal_event')
   }
   const fallback = buildFallbackFromSlots(slots)
-  const decoded = decodeResponsesPayload(terminalResponse, fallback)
+  const decoded = decodeResponsesPayload(terminalResponse, fallback, requestImageInputs)
   if (decoded.responseId === undefined && responseId !== undefined) {
     return Object.freeze({ ...decoded, responseId })
   }
@@ -1089,17 +1207,18 @@ export class DeepSeekResponsesAdapter implements ModelAdapter {
       if (error instanceof ModelProviderError) throw error
       throw classifyTransportFailure(error, signal)
     }
+    const hasImageInputs = requestCarriesImageInputs(request)
     if (!response.ok) {
       throw await classifyBoundedResponse(
         response,
         signal,
-        requestCarriesImageInputs(request)
+        hasImageInputs
       )
     }
     try {
       return request.streaming
-        ? await readBoundedResponsesEventStream(response, signal)
-        : await readBoundedResponsesJsonTurn(response, signal)
+        ? await readBoundedResponsesEventStream(response, signal, hasImageInputs)
+        : await readBoundedResponsesJsonTurn(response, signal, hasImageInputs)
     } catch (error) {
       if (error instanceof ModelProviderError) throw error
       if (signal.aborted) throw classifyTransportFailure(error, signal)

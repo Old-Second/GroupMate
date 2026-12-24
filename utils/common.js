@@ -324,33 +324,39 @@ export async function getImageOcrText (e) {
     try {
       let resultArr = []
       let eachImgRes = ''
-      if (!e.bot.imageOcr || typeof e.bot.imageOcr !== 'function') {
-        e.bot.imageOcr = async (image) => {
+      const runImageOcr = typeof e.bot?.imageOcr === 'function'
+        ? image => e.bot.imageOcr(image)
+        : async (image) => {
           if (Config.extraUrl) {
-            let md5 = image.split(/[/-]/).find(s => s.length === 32)?.toUpperCase()
-            let filePath = await downloadFile(image, `ocr/${md5}.png`)
-            let formData = new FormData()
-            formData.append('file', fileFromSync(filePath))
-            let res = await fetch(`${Config.extraUrl}/ocr?lang=chi_sim%2Beng`, {
-              body: formData,
-              method: 'POST',
-              headers: {
-                from: 'ikechan8370'
+            const md5 = image.split(/[/-]/).find(s => s.length === 32)?.toUpperCase() || `ocr_${Date.now()}`
+            const safeName = `${md5.replace(/[^A-Za-z0-9_-]/g, '') || 'ocr'}.png`
+            const filePath = await downloadFile(image, `ocr/${safeName}`)
+            try {
+              const formData = new FormData()
+              formData.append('file', fileFromSync(filePath))
+              const res = await fetch(`${Config.extraUrl}/ocr?lang=chi_sim%2Beng`, {
+                body: formData,
+                method: 'POST',
+                signal: AbortSignal.timeout(20_000),
+                headers: {
+                  from: 'ikechan8370'
+                }
+              })
+              if (res.status === 200) {
+                return {
+                  wordslist: [{ words: await res.text() }]
+                }
               }
-            })
-            if (res.status === 200) {
-              return {
-                wordslist: [{ words: await res.text() }]
-              }
+            } finally {
+              await fs.promises.unlink(filePath).catch(() => undefined)
             }
           }
           return {
             wordslist: []
           }
         }
-      }
       for (let i in img) {
-        const imgOCR = await e.bot.imageOcr(img[i])
+        const imgOCR = await runImageOcr(img[i])
 
         for (let text of imgOCR.wordslist) {
           eachImgRes += (`${text?.words}  \n`)
@@ -395,37 +401,69 @@ export function getUin (e) {
  * @param headers
  * @returns {Promise<string>} 最终下载文件的存储位置
  */
-export async function downloadFile (url, destPath, absolute = false, ignoreCertificateError = true, headers) {
-  let init = {}
+export async function downloadFile (url, destPath, absolute = false, ignoreCertificateError = false, headers) {
+  const MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
+  const parsedUrl = new URL(String(url))
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    throw new Error('download file scheme is invalid')
+  }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 30_000)
+  timer.unref?.()
+  const init = { signal: controller.signal }
   if (headers) {
     init.headers = headers
   }
-  if (ignoreCertificateError && url.startsWith('https')) {
+  if (ignoreCertificateError && parsedUrl.protocol === 'https:') {
     init.agent = new https.Agent({
-      rejectUnauthorized: !ignoreCertificateError
+      rejectUnauthorized: false
     })
-  }
-  let response = await fetch(url, init)
-  if (!response.ok) {
-    throw new Error(`download file http error: status: ${response.status}`)
   }
   let dest = destPath
   if (!absolute) {
-    const _path = process.cwd()
-    dest = path.join(_path, 'data', 'chatgpt', dest)
-    const lastLevelDirPath = path.dirname(dest)
-    mkdirs(lastLevelDirPath)
+    const baseDir = path.resolve(process.cwd(), 'data', 'chatgpt')
+    dest = path.resolve(baseDir, String(destPath))
+    const rel = path.relative(baseDir, dest)
+    if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new Error('download destination escapes allowed directory')
+    }
+    mkdirs(path.dirname(dest))
   }
-  const fileStream = fs.createWriteStream(dest)
-  await new Promise((resolve, reject) => {
-    response.body.pipe(fileStream)
-    response.body.on('error', err => {
-      reject(err)
+  let fileStream
+  try {
+    const response = await fetch(parsedUrl.href, init)
+    if (!response.ok) {
+      throw new Error(`download file http error: status: ${response.status}`)
+    }
+    const contentLength = Number(response.headers.get('content-length') || 0)
+    if (Number.isFinite(contentLength) && contentLength > MAX_DOWNLOAD_BYTES) {
+      throw new Error('download file exceeds size limit')
+    }
+    fileStream = fs.createWriteStream(dest)
+    let written = 0
+    await new Promise((resolve, reject) => {
+      const fail = err => {
+        try { response.body?.destroy?.() } catch { /* ignore body destroy failure */ }
+        try { fileStream?.destroy?.() } catch { /* ignore stream destroy failure */ }
+        reject(err)
+      }
+      response.body.on('data', chunk => {
+        written += chunk.length
+        if (written > MAX_DOWNLOAD_BYTES) fail(new Error('download file exceeds size limit'))
+      })
+      response.body.on('error', fail)
+      fileStream.on('error', fail)
+      fileStream.on('finish', resolve)
+      response.body.pipe(fileStream)
     })
-    fileStream.on('finish', function () {
-      resolve()
-    })
-  })
-  logger.info(`File downloaded successfully! URL: ${url}, Destination: ${dest}`)
-  return dest
+    logger.info(`File downloaded successfully! Destination: ${dest}`)
+    return dest
+  } catch (err) {
+    if (fileStream) {
+      await fs.promises.unlink(dest).catch(() => undefined)
+    }
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
 }

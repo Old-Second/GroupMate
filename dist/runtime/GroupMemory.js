@@ -511,6 +511,12 @@ export function createGroupMemoryV1(options) {
                     await mutate(auth, 'namespace.delete', null);
                     discard(auth);
                     const complete = await options.completeNamespaceDeletion(auth.namespace);
+                    if (auth.namespace.scope.kind === 'group') {
+                        try {
+                            options.onGroupDeleted?.(auth.namespace.scope.groupId);
+                        }
+                        catch { /* keep deletion receipt intact */ }
+                    }
                     await request.replyText(complete ? '当前群记忆已全部删除，正文与检索索引已清理。' : '当前群记忆已停止召回，正文清理尚未完成。');
                 }
                 else if (body === '删除全部') {
