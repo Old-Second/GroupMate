@@ -130,6 +130,9 @@ export function migrateLegacyPersonalMemoryToCognition(options) {
           SELECT h.namespace_ref, h.namespace_generation, h.memory_id,
                  h.updated_at_ms, h.valid_until_ms, p.revision_wire
           FROM heads h
+          JOIN namespaces n
+            ON n.namespace_ref = h.namespace_ref
+           AND n.namespace_generation = h.namespace_generation
           JOIN revision_payloads p
             ON p.namespace_ref = h.namespace_ref
            AND p.namespace_generation = h.namespace_generation
@@ -231,6 +234,14 @@ export function migrateLegacyPersonalMemoryToCognition(options) {
         if (hasGroupPolicyDb && options.groupPolicyDbPath !== undefined) {
             const target = `${options.groupPolicyDbPath}.migrated-${stamp}.bak`;
             renameWithSidecars(options.groupPolicyDbPath, target);
+        }
+        if (options.extraLegacyPaths !== undefined) {
+            for (const extraPath of options.extraLegacyPaths) {
+                if (existsSync(extraPath)) {
+                    const target = `${extraPath}.migrated-${stamp}.bak`;
+                    renameWithSidecars(extraPath, target);
+                }
+            }
         }
     }
     return Object.freeze({

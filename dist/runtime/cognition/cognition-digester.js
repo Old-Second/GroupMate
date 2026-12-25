@@ -1,5 +1,16 @@
 import { MODEL_TASK_POLICIES, resolveTaskOutputLimit } from '../reasoning-tier.js';
-import { memoryCredentialRejectionReasonV1 } from '../../agent/memory/memory-candidate-pipeline.js';
+const AUTHORIZATION_PATTERN = /(?:authorization\s*[:=]\s*(?:bearer|basic)\s+\S{6,}|bearer\s+[A-Za-z0-9._~+/=-]{8,})/iu;
+const COOKIE_PATTERN = /(?:cookie|set-cookie|session[_ -]?id|会话(?:令牌|标识))\s*[:=：]\s*\S{6,}/iu;
+const PASSWORD_PATTERN = /(?:password|passwd|pwd|密码|登录口令)\s*(?:是|为|[:=：])\s*\S{4,}/iu;
+const VERIFICATION_CODE_PATTERN = /(?:验证码|校验码|动态口令|otp|verification\s*code)\s*(?:是|为|[:=：])?\s*(?:\d{4,8}\b|[０-９]{4,8}|[零一二三四五六七八九〇两]{4,8})/iu;
+const API_KEY_PATTERN = /(?:\bsk-[A-Za-z0-9_-]{8,}|(?:api[ _-]*key|secret[ _-]*key|api\s*密钥|接口密钥)\s*(?:是|为|[:=：])\s*\S{6,})/iu;
+function hasCredentialPattern(value) {
+    return AUTHORIZATION_PATTERN.test(value) ||
+        COOKIE_PATTERN.test(value) ||
+        PASSWORD_PATTERN.test(value) ||
+        VERIFICATION_CODE_PATTERN.test(value) ||
+        API_KEY_PATTERN.test(value);
+}
 function buildTurnDetail(turn) {
     return Object.freeze({
         finishReason: turn.finishReason,
@@ -98,7 +109,7 @@ export async function runPrivateCognitionDigest(input) {
  * intentionally avoided so normal group chat topics are never false-positived.
  */
 export function isSensitiveCognitionText(text) {
-    return memoryCredentialRejectionReasonV1(text) !== null;
+    return hasCredentialPattern(text);
 }
 function clampChars(text, maxChars) {
     const cleaned = text.replace(/\s+/gu, ' ').trim();

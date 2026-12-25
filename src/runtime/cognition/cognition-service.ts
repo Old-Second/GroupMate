@@ -29,7 +29,9 @@ export interface CognitionServiceOptions {
   readonly config: () => Readonly<Record<string, unknown>>
   readonly digestModel?: CognitionDigestModelPort
   readonly isGroupMemoryEnabled?: (accountId: string, groupId: string) => boolean
+  readonly isGroupCultureEnabled?: (accountId: string, groupId: string) => boolean
   readonly isUserOptedOut?: (accountId: string, userId: string) => boolean
+  readonly isUserAutoDigestDisabled?: (accountId: string, userId: string) => boolean
   readonly now?: () => number
   readonly enableNightlyTimer?: boolean
   readonly quietGapMs?: number
@@ -232,7 +234,9 @@ export class CognitionService {
   readonly #config: () => Readonly<Record<string, unknown>>
   readonly #digestModel: CognitionDigestModelPort | undefined
   readonly #isGroupMemoryEnabled: ((accountId: string, groupId: string) => boolean) | undefined
+  readonly #isGroupCultureEnabled: ((accountId: string, groupId: string) => boolean) | undefined
   readonly #isUserOptedOut: ((accountId: string, userId: string) => boolean) | undefined
+  readonly #isUserAutoDigestDisabled: ((accountId: string, userId: string) => boolean) | undefined
   readonly #now: () => number
   readonly #quietGapMs: number
   readonly #overlapMessages: number
@@ -249,7 +253,9 @@ export class CognitionService {
     this.#config = options.config
     this.#digestModel = options.digestModel
     this.#isGroupMemoryEnabled = options.isGroupMemoryEnabled
+    this.#isGroupCultureEnabled = options.isGroupCultureEnabled
     this.#isUserOptedOut = options.isUserOptedOut
+    this.#isUserAutoDigestDisabled = options.isUserAutoDigestDisabled
     this.#now = options.now ?? (() => Date.now())
     this.#quietGapMs = options.quietGapMs ?? DEFAULT_QUIET_GAP_MS
     this.#overlapMessages = options.overlapMessages ?? DEFAULT_OVERLAP_MESSAGES
@@ -375,6 +381,12 @@ export class CognitionService {
     this.#activeTasks.add(tracked)
   }
 
+  #isUserExcludedFromAutoDigest (accountId: string, userId: string): boolean {
+    if (this.#isUserOptedOut !== undefined && this.#isUserOptedOut(accountId, userId)) return true
+    if (this.#isUserAutoDigestDisabled !== undefined && this.#isUserAutoDigestDisabled(accountId, userId)) return true
+    return false
+  }
+
   observePrivateTurn (input: Readonly<{
     readonly accountId: string
     readonly userId: string
@@ -389,7 +401,7 @@ export class CognitionService {
     if (accountId !== '') this.#lastAccountId = accountId
     if (userId === '') return
     if (accountId !== '' && userId === accountId) return
-    if (this.#isUserOptedOut !== undefined && this.#isUserOptedOut(accountId, userId)) return
+    if (this.#isUserExcludedFromAutoDigest(accountId, userId)) return
 
     const cleaned = input.text.replace(/\s+/gu, ' ').trim()
     if (cleaned === '' || cleaned.startsWith('#') || cleaned.length < 2) return
@@ -427,7 +439,7 @@ export class CognitionService {
     if (this.#inFlightGroups.has(scopeKey)) return false
     const cfg = this.currentConfig()
     if (!cfg.enabled) return false
-    if (this.#isUserOptedOut !== undefined && this.#isUserOptedOut(accountId, userId)) return false
+    if (this.#isUserExcludedFromAutoDigest(accountId, userId)) return false
 
     this.#clearQuietTimer(scopeKey)
     this.#inFlightGroups.add(scopeKey)
@@ -549,7 +561,7 @@ export class CognitionService {
         const userId = normalizeId(scopeKey.slice(PRIVATE_PROFILE_GROUP_KEY.length + 1))
         if (userId === '') continue
         if (this.#store.countNewBuffered(scopeKey) < privateThreshold) continue
-        if (this.#isUserOptedOut !== undefined && this.#isUserOptedOut(resolvedAccountId, userId)) continue
+        if (this.#isUserExcludedFromAutoDigest(resolvedAccountId, userId)) continue
         const ok = await this.digestPrivateUser(userId, resolvedAccountId)
         if (ok) digested += 1
         continue
@@ -577,9 +589,9 @@ export class CognitionService {
     readonly prevDigestDay: string
   }>): Promise<'completed' | 'content_filter' | 'failed'> {
     const excludedUserIds = new Set<string>()
-    if (this.#isUserOptedOut !== undefined) {
+    if (this.#isUserOptedOut !== undefined || this.#isUserAutoDigestDisabled !== undefined) {
       for (const msg of [...input.contextMessages, ...input.messages]) {
-        if (this.#isUserOptedOut(input.accountId, msg.userId)) {
+        if (this.#isUserExcludedFromAutoDigest(input.accountId, msg.userId)) {
           excludedUserIds.add(msg.userId)
         }
       }
@@ -883,6 +895,7 @@ export class CognitionService {
       groupId: input.groupId,
       userId: input.userId,
       content: cleaned,
+      source: 'tool',
       maxNotes: cfg.maxNotesPerScope,
       nowMs: this.#now()
     })
@@ -910,12 +923,20 @@ export class CognitionService {
     readonly displayName: string | null
     readonly queryText: string
     readonly groupEnabled: boolean
+    readonly groupCultureEnabled?: boolean
     readonly personalOptedOut: boolean
+    readonly maxExplicitNotesPerScope?: number
   }>): readonly MemoryRetrievalCandidateV2[] {
     if (this.#closed) return Object.freeze([])
     const cfg = this.currentConfig()
     if (!cfg.enabled) return Object.freeze([])
     const nowMs = this.#now()
+    const cultureEnabled = input.groupCultureEnabled ?? (
+      this.#isGroupCultureEnabled !== undefined && input.isGroup && input.groupId !== ''
+        ? this.#isGroupCultureEnabled(input.accountId, input.groupId)
+        : true
+    )
+    const explicitNoteLimit = Math.max(1, Math.min(12, input.maxExplicitNotesPerScope ?? 4))
     const actorUserId = normalizeId(input.userId) || normalizeId(input.accountId) || '10000'
     const validGroupId = normalizeId(input.groupId)
     const scene = input.isGroup && validGroupId !== ''
@@ -999,7 +1020,7 @@ export class CognitionService {
       if (gp !== null) {
         const parts: string[] = []
         if (gp.summary !== '') parts.push(`群概况：${gp.summary}`)
-        if (gp.culture !== '') parts.push(`群文化与梗：${gp.culture}`)
+        if (cultureEnabled && gp.culture !== '') parts.push(`群文化与梗：${gp.culture}`)
         if (gp.topics !== '') parts.push(`近期高频话题：${gp.topics}`)
         if (gp.styleNotes !== '') parts.push(`近期风格与热词：${gp.styleNotes}`)
         if (parts.length > 0) {
@@ -1070,16 +1091,18 @@ export class CognitionService {
         groupId: '',
         userId: actorUserId,
         query: input.queryText,
-        limit: 2
+        limit: explicitNoteLimit,
+        nowMs
       })
       for (const note of pNotes) {
+        const rawNote = note.source === 'explicit_command' || note.source === 'legacy_pmv1'
         pushCandidate({
           idSeed: `cognition:personal_note:${actorUserId}:${note.id}`,
           namespaceSeed: `cognition:personal:${actorUserId}`,
           kind: 'preference',
           sensitivity: 'personal',
           consent: 'explicit',
-          text: `【用户明确交代】${note.content}`,
+          text: rawNote ? note.content : `【用户明确交代】${note.content}`,
           updatedAtMs: note.updatedAtMs,
           sourceKind: 'manual_user_input'
         })
@@ -1092,16 +1115,19 @@ export class CognitionService {
         groupId: validGroupId,
         userId: '',
         query: input.queryText,
-        limit: 2
+        limit: explicitNoteLimit,
+        nowMs
       })
       for (const note of gNotes) {
+        if (!cultureEnabled && note.category === 'group_culture') continue
+        const rawNote = note.source === 'explicit_command' || note.source === 'legacy_pmv1'
         pushCandidate({
           idSeed: `cognition:group_note:${validGroupId}:${note.id}`,
           namespaceSeed: `cognition:group:${validGroupId}`,
-          kind: 'group_rule',
+          kind: note.category === 'group_culture' ? 'group_culture' : 'group_rule',
           sensitivity: 'group',
           consent: 'group_policy',
-          text: `【本群明确记事】${note.content}`,
+          text: rawNote ? note.content : `【本群明确记事】${note.content}`,
           updatedAtMs: note.updatedAtMs,
           sourceKind: 'manual_user_input'
         })
@@ -1144,7 +1170,13 @@ export class CognitionService {
         }
       }
     }
-    const notes = this.#store.listExplicitNotes({ scopeKind: 'group', groupId, userId: '', limit: 10 })
+    const notes = this.#store.listExplicitNotes({
+      scopeKind: 'group',
+      groupId,
+      userId: '',
+      limit: 10,
+      nowMs: this.#now()
+    })
     const wlStatus = formatGroupWhitelistStatus(this.#config(), 'cognition', groupId)
     const lines = [
       `本群认知档案（白名单：${wlStatus}；缓冲消息 ${stats.bufferedMessages}/${cfg.maxMessages} 条；夜间 ${String(cfg.nightlyHour).padStart(2, '0')}:30 自动归纳；已沉淀成员画像 ${stats.memberProfileCount} 人）`
@@ -1177,7 +1209,13 @@ export class CognitionService {
   formatPersonalProfileSummary (groupId: string, userId: string): string {
     const privateProfile: MemberProfileRecord | null = this.#store.getMemberProfile(PRIVATE_PROFILE_GROUP_KEY, userId)
     const mp: MemberProfileRecord | null = groupId !== '' ? this.#store.getMemberProfile(groupId, userId) : null
-    const notes = this.#store.listExplicitNotes({ scopeKind: 'personal', groupId: '', userId, limit: 10 })
+    const notes = this.#store.listExplicitNotes({
+      scopeKind: 'personal',
+      groupId: '',
+      userId,
+      limit: 10,
+      nowMs: this.#now()
+    })
     const lines = ['你的个人认知画像与笔记（均由对话自动归纳，无需手动添加）：']
     if (privateProfile !== null && privateProfile.summary !== '') {
       lines.push(`- 跨群个人画像：${privateProfile.summary}`)

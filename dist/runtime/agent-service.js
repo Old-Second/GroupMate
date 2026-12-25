@@ -626,7 +626,9 @@ function activeFinalEnvelope(result, context, sessionPersistence, sessionSaveDur
     return finalEnvelope(result, requestObservationDraft, sessionPersistence);
 }
 function appendTerminalTurn(record, request, result, updatedAt, dependencies, cacheCold = false) {
-    const existing = [...record.state.messages];
+    const existing = record.state.messages.map(item => (item.kind === 'message' && item.providerState !== undefined
+        ? Object.freeze({ kind: 'message', message: item.message })
+        : item));
     const appended = [];
     const ids = new Set(existing.map(item => (item.kind === 'message' ? item.message.id : item.id)));
     if (!ids.has(request.message.id)) {
@@ -634,8 +636,7 @@ function appendTerminalTurn(record, request, result, updatedAt, dependencies, ca
         ids.add(request.message.id);
     }
     if (result.output !== null && !ids.has(result.output.id)) {
-        appended.push(Object.freeze({ kind: 'message', message: result.output,
-            ...(result.assistantState === undefined ? {} : { providerState: result.assistantState }) }));
+        appended.push(Object.freeze({ kind: 'message', message: result.output }));
     }
     // Fold older turns into the persistent summary in one batch instead of
     // trimming to a fixed message count, so the session block that leads every

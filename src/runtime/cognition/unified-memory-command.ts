@@ -5,6 +5,7 @@ import type {
   PersonalMemoryCommandPortV1,
   PersonalMemoryCommandRequestV1
 } from '../personal-memory-command.js'
+import { isSensitiveCognitionText } from './cognition-digester.js'
 import type { CognitionStore, ExplicitNoteRecord, ExplicitNoteScope } from './cognition-store.js'
 
 const DAY_MS = 24 * 60 * 60 * 1_000
@@ -13,6 +14,23 @@ const MAX_RENEW_DAYS = 1_825
 const DEFAULT_PERSONAL_RENEW_DAYS = 365
 const DEFAULT_GROUP_RENEW_DAYS = 30
 const DEFAULT_MAX_NOTES = 40
+const MAX_NOTE_CHARS = 200
+const MAX_NOTE_UTF8_BYTES = 800
+
+const GROUP_CATEGORY_MAP: Readonly<Record<string, string>> = Object.freeze({
+  规则: 'group_rule',
+  共同偏好: 'group_preference',
+  文化: 'group_culture',
+  群体事实: 'group_fact'
+})
+
+function validateNoteContent (content: string): string | null {
+  if (content === '') return '要记住的内容不能为空。'
+  if ([...content].length > MAX_NOTE_CHARS) return `单条记忆不能超过 ${MAX_NOTE_CHARS} 字，请精简后再保存。`
+  if (Buffer.byteLength(content, 'utf8') > MAX_NOTE_UTF8_BYTES) return '单条记忆内容过长，请精简后再保存。'
+  if (isSensitiveCognitionText(content)) return '包含密钥、密码或验证码等敏感凭据，已拒绝保存。'
+  return null
+}
 
 export const RETIRED_MEMORY_REVIEW_NOTICE =
   '旧版手动候选/审核流程已收敛，群档案、群文化与成员画像现由系统自动归纳并更新；发送「#群记忆 档案」查看当前档案，或用「#群记忆 记住 / 删笔记 / 关闭」直接管理。'
@@ -55,6 +73,19 @@ const CULTURE_HELP = [
 export interface UnifiedMemoryCommandOptions {
   readonly store: CognitionStore
   readonly getMasterIds?: () => Promise<readonly string[]>
+  readonly resolveGroupRole?: (
+    event: unknown,
+    groupId: string,
+    userId: string
+  ) => Promise<'owner' | 'admin' | 'member' | null>
+  readonly onManualDigest?: (input: Readonly<{
+    readonly event: unknown
+    readonly groupId: string
+    readonly userId: string
+    readonly accountId: string
+    readonly requestedCount: number | null
+    readonly replyText: (text: string) => Promise<void>
+  }>) => Promise<void>
   readonly formatGroupProfile?: (groupId: string, viewerUserId: string) => string
   readonly formatPersonalProfile?: (groupId: string, userId: string) => string
   readonly now?: () => number
@@ -65,6 +96,8 @@ interface CommandEventLike {
   readonly isGroup?: boolean
   readonly group_id?: unknown
   readonly user_id?: unknown
+  readonly self_id?: unknown
+  readonly bot?: { readonly uin?: unknown }
   readonly isMaster?: boolean
   readonly sender?: { readonly user_id?: unknown; readonly role?: unknown }
 }
@@ -93,13 +126,17 @@ function formatNoteLine (note: ExplicitNoteRecord): string {
 
 async function resolveRole (
   event: CommandEventLike,
+  groupId: string,
   options: UnifiedMemoryCommandOptions
 ): Promise<{ readonly isAdmin: boolean; readonly isOwner: boolean }> {
-  const role = typeof event.sender?.role === 'string' ? event.sender.role : ''
   const userId = scalarId(event.user_id ?? event.sender?.user_id)
   const masterIds = options.getMasterIds ? await options.getMasterIds() : []
   const isMaster = event.isMaster === true || (userId !== '' && masterIds.includes(userId))
-  const isOwner = role === 'owner' || isMaster
+  if (isMaster) return { isAdmin: true, isOwner: true }
+  const role = options.resolveGroupRole !== undefined && groupId !== '' && userId !== ''
+    ? await options.resolveGroupRole(event, groupId, userId).catch(() => null)
+    : (typeof event.sender?.role === 'string' ? event.sender.role : null)
+  const isOwner = role === 'owner'
   const isAdmin = role === 'admin' || isOwner
   return { isAdmin, isOwner }
 }
@@ -233,9 +270,15 @@ export function createUnifiedMemoryCommandPort (
 
     let match = /^记住\s+([\s\S]+)$/u.exec(body)
     if (match !== null) {
+      const pref = options.store.getMemoryPreference('personal', userId)
+      if (pref !== null && !pref.enabled) {
+        await request.replyText('你已关闭个人长期记忆，请先发送「#长期记忆 开启」或「#长期记忆 开启 仅手动」。')
+        return true
+      }
       const content = (match[1] ?? '').trim()
-      if (content === '') {
-        await request.replyText('请提供要记住的内容。')
+      const err = validateNoteContent(content)
+      if (err !== null) {
+        await request.replyText(err)
         return true
       }
       const saved = options.store.saveExplicitNote({
@@ -243,6 +286,7 @@ export function createUnifiedMemoryCommandPort (
         groupId: '',
         userId,
         content,
+        source: 'explicit_command',
         maxNotes,
         nowMs: ts
       })
@@ -262,10 +306,20 @@ export function createUnifiedMemoryCommandPort (
 
     match = /^更正\s+(\S+)\s+([\s\S]+)$/u.exec(body)
     if (match !== null) {
+      const pref = options.store.getMemoryPreference('personal', userId)
+      if (pref !== null && !pref.enabled) {
+        await request.replyText('你已关闭个人长期记忆，请先发送「#长期记忆 开启」或「#长期记忆 开启 仅手动」。')
+        return true
+      }
       const id = parseNoteId(match[1] ?? '')
       const content = (match[2] ?? '').trim()
       if (id === null || content === '') {
         await request.replyText('用法：#长期记忆 更正 <编号> <新内容>')
+        return true
+      }
+      const err = validateNoteContent(content)
+      if (err !== null) {
+        await request.replyText(err)
         return true
       }
       const updated = options.store.updateExplicitNoteContent({
@@ -282,6 +336,11 @@ export function createUnifiedMemoryCommandPort (
 
     match = /^续期\s+(\S+)(?:\s+(\d+))?$/u.exec(body)
     if (match !== null) {
+      const pref = options.store.getMemoryPreference('personal', userId)
+      if (pref !== null && !pref.enabled) {
+        await request.replyText('你已关闭个人长期记忆，请先发送「#长期记忆 开启」或「#长期记忆 开启 仅手动」。')
+        return true
+      }
       const id = parseNoteId(match[1] ?? '')
       const days = match[2] === undefined ? DEFAULT_PERSONAL_RENEW_DAYS : Number(match[2])
       if (id === null || !Number.isSafeInteger(days) || days < 1 || days > MAX_RENEW_DAYS) {
@@ -394,8 +453,24 @@ export function createUnifiedMemoryCommandPort (
       await request.replyText(text)
       return true
     }
+    const manualDigestMatch = /^(?:立即|立刻)归纳(?:\s+(\d+))?$/u.exec(body)
+    if (manualDigestMatch !== null && options.onManualDigest !== undefined) {
+      const accountId = scalarId(event.self_id ?? event.bot?.uin)
+      const requestedCount = manualDigestMatch[1] !== undefined
+        ? Math.max(1, Math.min(2_000, Number(manualDigestMatch[1])))
+        : null
+      await options.onManualDigest({
+        event: request.event,
+        groupId,
+        userId,
+        accountId,
+        requestedCount,
+        replyText: request.replyText
+      })
+      return true
+    }
     if (body === '开启' || body === '关闭') {
-      const { isAdmin } = await resolveRole(event, options)
+      const { isAdmin } = await resolveRole(event, groupId, options)
       if (!isAdmin) {
         await request.replyText(`只有当前群管理员可以${body}${label}。`)
         return true
@@ -432,21 +507,30 @@ export function createUnifiedMemoryCommandPort (
 
     match = /^记住\s+(规则|共同偏好|文化|群体事实)\s+([\s\S]+)$/u.exec(body)
     if (match !== null && !isCulture) {
-      const { isAdmin } = await resolveRole(event, options)
+      const { isAdmin } = await resolveRole(event, groupId, options)
       if (!isAdmin) {
         await request.replyText('只有当前群管理员可以保存群记忆。')
         return true
       }
-      const content = (match[2] ?? '').trim()
-      if (content === '') {
-        await request.replyText('请提供要保存的内容。')
+      const pref = options.store.getMemoryPreference('group', groupId)
+      if (pref !== null && !pref.enabled) {
+        await request.replyText('当前群已关闭群记忆，群管理员可先发送「#群记忆 开启」。')
         return true
       }
+      const content = (match[2] ?? '').trim()
+      const err = validateNoteContent(content)
+      if (err !== null) {
+        await request.replyText(err)
+        return true
+      }
+      const category = GROUP_CATEGORY_MAP[match[1] ?? ''] ?? 'group_rule'
       const saved = options.store.saveExplicitNote({
         scopeKind: 'group',
         groupId,
         userId: '',
-        content: `[${match[1]}] ${content}`,
+        content,
+        category,
+        source: 'explicit_command',
         maxNotes,
         nowMs: ts
       })
@@ -456,15 +540,25 @@ export function createUnifiedMemoryCommandPort (
 
     match = /^更正\s+(\S+)\s+([\s\S]+)$/u.exec(body)
     if (match !== null && !isCulture) {
-      const { isAdmin } = await resolveRole(event, options)
+      const { isAdmin } = await resolveRole(event, groupId, options)
       if (!isAdmin) {
         await request.replyText('只有当前群管理员可以更正群记忆。')
+        return true
+      }
+      const pref = options.store.getMemoryPreference('group', groupId)
+      if (pref !== null && !pref.enabled) {
+        await request.replyText('当前群已关闭群记忆，群管理员可先发送「#群记忆 开启」。')
         return true
       }
       const id = parseNoteId(match[1] ?? '')
       const content = (match[2] ?? '').trim()
       if (id === null || content === '') {
         await request.replyText('用法：#群记忆 更正 <编号> <新内容>')
+        return true
+      }
+      const err = validateNoteContent(content)
+      if (err !== null) {
+        await request.replyText(err)
         return true
       }
       const updated = options.store.updateExplicitNoteContent({
@@ -481,9 +575,14 @@ export function createUnifiedMemoryCommandPort (
 
     match = /^续期\s+(\S+)(?:\s+(\d+))?$/u.exec(body)
     if (match !== null && !isCulture) {
-      const { isAdmin } = await resolveRole(event, options)
+      const { isAdmin } = await resolveRole(event, groupId, options)
       if (!isAdmin) {
         await request.replyText('只有当前群管理员可以续期群记忆。')
+        return true
+      }
+      const pref = options.store.getMemoryPreference('group', groupId)
+      if (pref !== null && !pref.enabled) {
+        await request.replyText('当前群已关闭群记忆，群管理员可先发送「#群记忆 开启」。')
         return true
       }
       const id = parseNoteId(match[1] ?? '')
@@ -508,7 +607,7 @@ export function createUnifiedMemoryCommandPort (
 
     match = /^(?:遗忘|删笔记)\s+(\S+)$/u.exec(body)
     if (match !== null && !isCulture) {
-      const { isAdmin } = await resolveRole(event, options)
+      const { isAdmin } = await resolveRole(event, groupId, options)
       if (!isAdmin) {
         await request.replyText('只有当前群管理员可以删除群记忆。')
         return true
@@ -524,7 +623,7 @@ export function createUnifiedMemoryCommandPort (
     }
 
     if (body === '导出' && !isCulture) {
-      const { isOwner } = await resolveRole(event, options)
+      const { isOwner } = await resolveRole(event, groupId, options)
       if (!isOwner) {
         await request.replyText('只有当前群主可以导出群记忆。')
         return true
@@ -545,7 +644,7 @@ export function createUnifiedMemoryCommandPort (
       return true
     }
     if (body === '删除全部 确认' && !isCulture) {
-      const { isOwner } = await resolveRole(event, options)
+      const { isOwner } = await resolveRole(event, groupId, options)
       if (!isOwner) {
         await request.replyText('只有当前群主可以清空全部群记忆。')
         return true

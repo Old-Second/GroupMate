@@ -150,8 +150,31 @@ test('migrator transfers active notes, skips tombstoned/expired rows, preserves 
     const legacyPath = path.join(dir, 'personal-memory.sqlite')
     const cognitionPath = path.join(dir, 'cognition.sqlite')
     const groupPolicyPath = path.join(dir, 'group-memory-policy.sqlite')
+    const lexicalPath = path.join(dir, 'personal-memory-lexical.sqlite')
+    const extractionPath = path.join(dir, 'personal-memory-extraction.sqlite')
     const nowMs = Date.parse('2026-12-25T00:00:00.000Z')
     createLegacyDb(legacyPath)
+    new DatabaseSync(lexicalPath).close()
+    new DatabaseSync(extractionPath).close()
+
+    // Insert a stale-generation head (generation 1) after bumping namespaces to generation 2
+    const bumpDb = new DatabaseSync(legacyPath)
+    const staleNs = sha('ns-stale')
+    const staleWire = JSON.stringify({
+      schemaVersion: 1,
+      botInstanceId: 'gm',
+      adapter: 'qq',
+      accountId: '10001',
+      scope: { kind: 'personal', subjectUserId: '20003' }
+    })
+    const staleRevWire = JSON.stringify({
+      record: { kind: 'preference', text: '旧代次不应迁移', createdAt: new Date(nowMs).toISOString(), validUntil: new Date(nowMs + 86_400_000).toISOString() }
+    })
+    bumpDb.prepare('INSERT INTO namespaces VALUES (?, ?, ?, 2, ?, ?)').run(staleNs, staleWire, Buffer.byteLength(staleWire), nowMs, nowMs)
+    bumpDb.prepare('INSERT INTO revisions VALUES (?, 1, ?, 1, ?, ?, NULL, ?, ?)').run(staleNs, 'memory:stale', 'created', sha('stale'), nowMs, Buffer.byteLength(staleRevWire))
+    bumpDb.prepare('INSERT INTO revision_payloads VALUES (?, 1, ?, 1, ?)').run(staleNs, 'memory:stale', staleRevWire)
+    bumpDb.prepare('INSERT INTO heads VALUES (?, 1, ?, 1, ?, ?, ?, ?, ?, ?)').run(staleNs, 'memory:stale', sha('stale'), sha('stale-t'), sha('c:stale'), nowMs, nowMs + 86_400_000, nowMs + 86_400_000)
+    bumpDb.close()
 
     const gpDb = new DatabaseSync(groupPolicyPath)
     gpDb.exec(`
@@ -175,6 +198,7 @@ test('migrator transfers active notes, skips tombstoned/expired rows, preserves 
     const first = migrateLegacyPersonalMemoryToCognition({
       legacyDbPath: legacyPath,
       groupPolicyDbPath: groupPolicyPath,
+      extraLegacyPaths: [lexicalPath, extractionPath],
       store,
       nowMs,
       renameLegacyFiles: true
@@ -186,6 +210,9 @@ test('migrator transfers active notes, skips tombstoned/expired rows, preserves 
     assert.equal(first.migratedPolicies, 3)
     assert.ok(first.renamedBackupPath && existsSync(first.renamedBackupPath))
     assert.equal(existsSync(legacyPath), false)
+    assert.equal(existsSync(lexicalPath), false)
+    assert.equal(existsSync(extractionPath), false)
+    assert.equal(store.listExplicitNotes({ scopeKind: 'personal', groupId: '', userId: '20003', nowMs }).length, 0)
     assert.ok(store.getMeta(PERSONAL_MEMORY_V1_MIGRATION_META_KEY))
 
     const notes = store.listExplicitNotes({ scopeKind: 'personal', groupId: '', userId: '20001', nowMs })

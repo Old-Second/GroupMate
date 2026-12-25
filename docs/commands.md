@@ -251,7 +251,7 @@
 | 入口 | 类型 | 说明 |
 | --- | --- | --- |
 | ChatGPT主动随机说话 | 定时任务 | `apps/entertainment.js` 注册，cron `0 <0-10> 7-23/helloInterval * * ?`，只在 `initiativeChatGroups` 列出的群里按 `helloProbability` 触发 |
-| 群记忆自动候选 | `message.group` 事件 | `apps/group_memory_learning.js` 在群聊中被动采集群记忆候选并按 24 小时公示流转，始终返回 `false` 不阻断其他插件 |
+| 群认知采集 | `message.group` 事件 | `apps/cognition_learning.js` 在群聊中被动缓冲群聊消息供自动归纳群档案与成员画像，始终返回 `false` 不阻断其他插件 |
 | 群状态变更 | `notice.group` 事件 | `apps/groupmate_notice.js` 在群成员或权限变化时失效在途任务的权限证据，始终返回 `false` 不阻断其他插件 |
 | 群表情包学习 | `message.group` 事件 | `apps/sticker_learning.js` 被动采集群聊动画表情（不收普通照片），累计达到门槛后批量异步视觉打标，始终返回 `false` 不阻断其他插件 |
 | 群艾特监听 | `message.group` 事件 | `apps/at_me_learning.js` 被动记录群内数值 @ 提及（忽略 @全体 与自艾特），始终返回 `false` 不阻断其他插件 |

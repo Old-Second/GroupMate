@@ -9,8 +9,7 @@ import { RedisAgentSessionStore } from '../../src/agent/session/redis-agent-sess
 import { compactSessionHistory } from '../../src/agent/session/session-history-compaction.js'
 import { createYunzaiAgentServiceBridge } from '../../src/runtime/agent-service-bridge.js'
 import { prepareYunzaiMessageEvidence } from '../../src/runtime/message-input.js'
-import type { ProductionPersonalMemoryRuntimeV1 } from '../../src/runtime/production-personal-memory-loader.js'
-import { createProductionPersonalMemoryRuntimeV1 } from '../../src/runtime/production-personal-memory-runtime.js'
+import { createCognitionMemoryRuntime } from '../../src/runtime/cognition/cognition-memory-runtime.js'
 import { createYunzaiOutboundPortFactory } from '../../src/runtime/presentation/yunzai-outbound-port.js'
 import { createPendingIndicatorConfigPort } from '../../src/runtime/presentation/pending-indicator-config.js'
 import { RunProgressPresenter } from '../../src/runtime/run-progress-presenter.js'
@@ -49,7 +48,7 @@ async function seedHistory (host: Host, { input }: DialogueCase) {
   assert.ok(JSON.stringify(restored.state).includes(compact ? seeds.before : seeds.otherGroup))
 }
 
-async function project (row: DialogueCase, memory?: ProductionPersonalMemoryRuntimeV1, extract = false) {
+async function project (row: DialogueCase, memory?: ReturnType<typeof createCognitionMemoryRuntime>, extract = false) {
   const host = dialogueHost(row)
   const { input } = row
   const { event } = host
@@ -146,7 +145,7 @@ async function project (row: DialogueCase, memory?: ProductionPersonalMemoryRunt
   }
 }
 
-async function replayMemory (row: DialogueCase, memory: ProductionPersonalMemoryRuntimeV1) {
+async function replayMemory (row: DialogueCase, memory: ReturnType<typeof createCognitionMemoryRuntime>) {
   const { event } = dialogueHost(row)
   let sequence = 0
   const send = async (text: string) => {
@@ -160,7 +159,7 @@ async function replayMemory (row: DialogueCase, memory: ProductionPersonalMemory
   const prefix = group ? '#群记忆 ' : '#长期记忆 '
   if (!group) await send(prefix + '开启')
   assert.match(await send(prefix + (group ? '记住 规则 ' + seeds.rule : '记住 ' + seeds.personal)), /已保存|已记住/)
-  const id = /@[0-9a-f]{8}/.exec(await send(prefix + '列表'))?.[0]
+  const id = /#(\d+)/.exec(await send(prefix + '列表'))?.[1]
   assert.ok(id)
   const before = await project(row, memory)
   assert.deepEqual(before.memoryItems.map(item => item.text), [group ? seeds.rule : seeds.personal],
@@ -176,33 +175,23 @@ async function observe (row: DialogueCase, extraction: string[]) {
   if (!extract && !['off', 'forget', 'correct'].includes(row.input.state)) return { ...await project(row), control: [] }
   const storageDirectory = mkdtempSync(path.join(tmpdir(), 'groupmate-dialogue-'))
   try {
-    const admissions: string[] = []
-    const runtime = await createProductionPersonalMemoryRuntimeV1({ botInstanceId: 'groupmate-production',
-      storageDirectory, deploymentMode: () => 'automatic', recallMaxItems: () => 6,
-      recallMaxTokens: () => 1200, recallTimeoutMs: () => 500,
-      candidateBot: () => ({ sendApi: async (method: string, params: Record<string, unknown>) => {
-        assert.equal(method, 'get_group_member_info')
-        return await dialogueHost(row).event.bot.getGroupMemberInfo(params.group_id, params.user_id, params.no_cache === true)
-      } }),
-      candidateAdmission: value => admissions.push(value.stage + '/' + value.outcome),
-      candidateModel: { model: () => 'synthetic', adapter: { complete: async request => {
-        const body = JSON.parse(request.messages[1].content ?? '')
-        extraction.push(body.currentMessage)
-        return { text: '{"candidates":[]}', toolCalls: [], finishReason: 'stop' }
-      } } } })
+    const runtime = createCognitionMemoryRuntime({
+      storageDirectory,
+      recallMaxItems: () => 6,
+      recallMaxTokens: () => 1200,
+      cognitionConfig: () => ({ cognitionDigestEnabled: true }),
+      enableNightlyTimer: false,
+      renameLegacyFiles: false,
+      digestModel: { model: () => 'synthetic', adapter: { complete: async request => {
+        extraction.push(String(request.messages[1]?.content ?? ''))
+        return { text: '{"groupProfile":null,"memberProfiles":[]}', toolCalls: [], finishReason: 'stop' }
+      } } }
+    })
     try {
       if (extract) {
         const result = await project(row, runtime, true)
-        assert.deepEqual(admissions, ['queue/accepted'])
-        const status = await runtime.operations.inspect() as {
-          canonical: { activeRecords: number }, extraction: { status: string, pendingRecords: number, deadLetterRecords: number }
-        }
-        assert.equal(status.canonical.activeRecords, 0)
-        assert.equal(status.extraction.status, 'idle')
-        assert.equal(status.extraction.pendingRecords, 0)
-        assert.equal(status.extraction.deadLetterRecords, 0)
-        // Questions are rejected locally before candidate generation.
-        assert.equal(extraction.length, row.input.prompt.endsWith('？') ? 0 : 1)
+        assert.equal(runtime.store.getGlobalStats().explicitNoteCount, 0)
+        assert.equal(extraction.length, 0)
         return { ...result, control: [] }
       }
       return await replayMemory(row, runtime)

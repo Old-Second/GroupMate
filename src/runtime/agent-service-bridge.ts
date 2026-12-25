@@ -427,7 +427,8 @@ async function loadPersonalMemoryContext (
 ): Promise<readonly ContextItem[]> {
   if (runtime.messageEvidence.currentRequestText === '') return Object.freeze([])
   if (!source && !freshAuthority) {
-    const outcome = options.config.personalMemoryMode === 'off' ? 'recallOff' : 'recallFailed'
+    const disabled = options.config.cognitionDigestEnabled === false || options.config.personalMemoryMode === 'off'
+    const outcome = disabled ? 'recallOff' : 'recallFailed'
     noteMemoryActivity(options.memoryActivity?.record, 'personal', outcome)
     if (runtime.event.isGroup === true) noteMemoryActivity(options.memoryActivity?.record, 'group', outcome)
   }

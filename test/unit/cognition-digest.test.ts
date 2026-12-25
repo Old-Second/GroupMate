@@ -21,7 +21,7 @@ import {
   fetchPaginatedGroupHistory
 } from '../../src/runtime/cognition/cognition-service.js'
 import { createSaveNoteTool } from '../../src/tools/NoteTool.js'
-import { createProductionPersonalMemoryRuntimeV1 } from '../../src/runtime/production-personal-memory-runtime.js'
+import { createCognitionMemoryRuntime } from '../../src/runtime/cognition/cognition-memory-runtime.js'
 import {
   formatGroupWhitelistStatus,
   isGroupAllowedForAiFeature,
@@ -215,6 +215,16 @@ test('high-water mark and nightly digest build core profiles, respect opt-outs, 
     const projected = projectMemoryRetrievalContextOutcomeV2(validated)
     assert.equal(projected.items.length, 4)
     assert.ok(projected.items.every(item => item.message.provenance.trust === 'untrusted'))
+    const sampleText = projected.items[0]!.message.parts[0]!.type === 'text'
+      ? projected.items[0]!.message.parts[0]!.text
+      : ''
+    const sampleJson = JSON.parse(sampleText.slice(sampleText.indexOf('{'))) as Record<string, unknown>
+    assert.equal(sampleJson.dataOnly, true)
+    assert.equal(Object.hasOwn(sampleJson, 'identity'), false)
+    assert.equal(Object.hasOwn(sampleJson, 'sources'), false)
+    assert.equal(Object.hasOwn(sampleJson, 'timestamps'), false)
+    assert.equal(typeof sampleJson.updatedAt, 'string')
+    assert.equal((sampleJson.updatedAt as string).length, 10)
 
     // Prefix cache stability: advancing wall-clock by 1 hour keeps rendered memory JSON byte-identical
     nowMs += 3_600_000
@@ -393,16 +403,15 @@ test('manual #群记忆 立即归纳 / 立刻归纳 starts history pull from cur
   const dir = mkdtempSync(path.join(tmpdir(), 'groupmate-cognition-cmd-'))
   const seenCursors: Array<string | number> = []
   const replies: string[] = []
-  const runtime = await createProductionPersonalMemoryRuntimeV1({
-    botInstanceId: 'test-bot',
+  const runtime = createCognitionMemoryRuntime({
     storageDirectory: dir,
-    deploymentMode: () => 'automatic',
     recallMaxItems: () => 5,
     recallMaxTokens: () => 1200,
-    recallTimeoutMs: () => 200,
-    cognitionConfig: () => ({ cognitionEnabled: true, cognitionMaxMessages: 30 }),
+    cognitionConfig: () => ({ cognitionDigestEnabled: true, cognitionDigestMaxMessages: 30 }),
     getMasterIds: async () => ['70001'],
-    candidateModel: {
+    enableNightlyTimer: false,
+    renameLegacyFiles: false,
+    digestModel: {
       model: () => 'test-model',
       adapter: {
         async complete (): Promise<ModelTurn> {
@@ -695,19 +704,18 @@ test('manual #群记忆 立即归纳 is strictly master-only and AI-heavy group 
 
   // 2. Runtime master-only & whitelist enforcement on #群记忆 立即归纳
   const dir = mkdtempSync(path.join(tmpdir(), 'groupmate-cognition-wl-'))
-  const runtime = await createProductionPersonalMemoryRuntimeV1({
-    botInstanceId: 'test-bot',
+  const runtime = createCognitionMemoryRuntime({
     storageDirectory: dir,
-    deploymentMode: () => 'automatic',
     recallMaxItems: () => 5,
     recallMaxTokens: () => 1200,
-    recallTimeoutMs: () => 200,
     cognitionConfig: () => ({
       cognitionDigestEnabled: true,
       aiHeavyFeatureWhitelistGroups: ['95001']
     }),
     getMasterIds: async () => ['70001'],
-    candidateModel: {
+    enableNightlyTimer: false,
+    renameLegacyFiles: false,
+    digestModel: {
       model: () => 'test-model',
       adapter: {
         async complete (): Promise<ModelTurn> {
@@ -933,14 +941,13 @@ test('private-chat personal profile auto-digests, injects across scenes without 
 
 test('production runtime deduplicates identical memory text across cognition and canonical recall layers', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'groupmate-recall-dedup-'))
-  const runtime = await createProductionPersonalMemoryRuntimeV1({
-    botInstanceId: 'groupmate-production',
+  const runtime = createCognitionMemoryRuntime({
     storageDirectory: dir,
-    deploymentMode: () => 'explicit',
     recallMaxItems: () => 6,
     recallMaxTokens: () => 1_200,
-    recallTimeoutMs: () => 150,
-    cognitionConfig: () => ({ cognitionDigestEnabled: true })
+    cognitionConfig: () => ({ cognitionDigestEnabled: true }),
+    enableNightlyTimer: false,
+    renameLegacyFiles: false
   })
   try {
     const send = async (text: string) => {
@@ -1493,5 +1500,109 @@ test('cognition digest splits content_filter chunks to salvage clean halves and 
   } finally {
     service3.close()
     rmSync(dir3, { recursive: true, force: true })
+  }
+})
+
+test('single-store runtime enforces group_culture toggle, manual_only auto-digest skip, and authority invalidation on opt-out/forget/edit', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'groupmate-cognition-authority-'))
+  let nowMs = Date.parse('2026-12-25T10:00:00.000Z')
+  const runtime = createCognitionMemoryRuntime({
+    storageDirectory: dir,
+    cognitionConfig: () => ({ cognitionDigestEnabled: true, cognitionDigestMaxMessages: 20, cognitionDigestMinMessages: 2 }),
+    recallMaxItems: () => 6,
+    recallMaxTokens: () => 1200,
+    enableNightlyTimer: false,
+    renameLegacyFiles: false,
+    now: () => nowMs
+  })
+  try {
+    const send = async (text: string, event: Record<string, unknown>): Promise<string> => {
+      const replies: string[] = []
+      await runtime.commands.handle({
+        event,
+        text,
+        replyText: async msg => { replies.push(msg) },
+        sendPrivateFile: async () => undefined
+      })
+      return replies.join('\n')
+    }
+    const adminEvent = { isGroup: true, group_id: '97001', user_id: '70001', self_id: '10000', sender: { user_id: '70001', role: 'admin', nickname: '管理' } }
+    const privateEvent = { isGroup: false, user_id: '70001', self_id: '10000', sender: { user_id: '70001', nickname: '管理' } }
+    const makeRecallInput = (event: Record<string, unknown>, queryText: string) => ({
+      request: { createdAt: new Date(nowMs).toISOString(), sessionAddress: { botId: '10000' } },
+      event,
+      queryText,
+      messageEvidence: { currentRequestText: queryText }
+    })
+
+    // Group profile with culture + group_culture explicit note + group_rule explicit note
+    runtime.store.upsertGroupProfile({
+      groupId: '97001',
+      summary: '老熟人技术群',
+      culture: '爱刷复古梗',
+      topics: 'Rust 和 TypeScript',
+      styleNotes: '短句吐槽',
+      updatedAtMs: nowMs,
+      addedMessages: 20
+    })
+    assert.match(await send('#群记忆 记住 文化 本群爱玩复古梗', adminEvent), /已保存群记忆/)
+    assert.match(await send('#群记忆 记住 规则 本群禁止刷屏', adminEvent), /已保存群记忆/)
+
+    const beforeCultureOff = parseMemoryRetrievalResultV2(await runtime.recallSource.recall(makeRecallInput(adminEvent, '复古梗')))
+    assert.equal(beforeCultureOff.status, 'completed')
+    assert.ok(beforeCultureOff.candidates.some(c => c.text.includes('爱刷复古梗')))
+    assert.ok(beforeCultureOff.candidates.some(c => c.text.includes('本群爱玩复古梗')))
+
+    // Closing group_culture omits both profile culture segment and culture explicit notes
+    nowMs += 1_000
+    assert.match(await send('#群文化 关闭', adminEvent), /已关闭本群群文化/)
+    const afterCultureOff = parseMemoryRetrievalResultV2(await runtime.recallSource.recall(makeRecallInput(adminEvent, '复古梗')))
+    assert.equal(afterCultureOff.status, 'completed')
+    assert.ok(!afterCultureOff.candidates.some(c => c.text.includes('爱刷复古梗')))
+    assert.ok(!afterCultureOff.candidates.some(c => c.text.includes('本群爱玩复古梗')))
+    assert.ok(afterCultureOff.candidates.some(c => c.text.includes('老熟人技术群')))
+    assert.ok(afterCultureOff.candidates.some(c => c.text.includes('本群禁止刷屏')))
+
+    // Personal note + manual_only mode: skips private auto-digest buffering while keeping recall & authority
+    assert.match(await send('#长期记忆 开启 仅手动', privateEvent), /仅手动/)
+    assert.match(await send('#长期记忆 记住 我喜欢乌龙茶', privateEvent), /#(\d+)/)
+    const noteId = runtime.store.listExplicitNotes({ scopeKind: 'personal', groupId: '', userId: '70001' })[0]!.id
+    runtime.cognition.observePrivateTurn({ accountId: '10000', userId: '70001', displayName: '管理', text: '不应该被自动缓冲的私聊话' })
+    assert.equal(runtime.store.countNewBuffered('private:70001'), 0)
+
+    const pRecallInput = makeRecallInput(privateEvent, '乌龙茶')
+    const pRecalled = parseMemoryRetrievalResultV2(await runtime.recallSource.recall(pRecallInput))
+    assert.equal(pRecalled.status, 'completed')
+    const pRefs = pRecalled.candidates.map(c => ({
+      namespaceRef: c.namespaceRef, memoryId: c.memoryId, revision: c.revision, revisionHash: c.revisionHash
+    }))
+    const stamp1 = await runtime.recallSource.authority(pRecallInput, pRefs, new AbortController().signal)
+    assert.ok(stamp1 && /^[0-9a-f]{64}$/.test(stamp1))
+
+    // Editing note invalidates authority stamp
+    nowMs += 1_000
+    assert.match(await send(`#长期记忆 更正 ${noteId} 我喜欢岩茶`, privateEvent), /已更正/)
+    assert.equal(await runtime.recallSource.authority(pRecallInput, pRefs, new AbortController().signal), null)
+
+    // Re-capture after edit, then forgetting invalidates authority stamp
+    const pRecalled2 = parseMemoryRetrievalResultV2(await runtime.recallSource.recall(makeRecallInput(privateEvent, '岩茶')))
+    assert.equal(pRecalled2.status, 'completed')
+    const pRefs2 = pRecalled2.candidates.map(c => ({
+      namespaceRef: c.namespaceRef, memoryId: c.memoryId, revision: c.revision, revisionHash: c.revisionHash
+    }))
+    assert.ok(await runtime.recallSource.authority(makeRecallInput(privateEvent, '岩茶'), pRefs2, new AbortController().signal))
+    nowMs += 1_000
+    assert.match(await send(`#长期记忆 遗忘 ${noteId}`, privateEvent), /已遗忘/)
+    assert.equal(await runtime.recallSource.authority(makeRecallInput(privateEvent, '岩茶'), pRefs2, new AbortController().signal), null)
+
+    // Opt-out rejects recall with unavailable/not_opted_in and blocks writes
+    assert.match(await send('#长期记忆 关闭', privateEvent), /已关闭/)
+    const optedOut = parseMemoryRetrievalResultV2(await runtime.recallSource.recall(makeRecallInput(privateEvent, '岩茶')))
+    assert.equal(optedOut.status, 'unavailable')
+    if (optedOut.status === 'unavailable') assert.equal(optedOut.reason, 'not_opted_in')
+    assert.match(await send('#长期记忆 记住 不能写入', privateEvent), /已关闭个人长期记忆/)
+  } finally {
+    await runtime.close()
+    rmSync(dir, { recursive: true, force: true })
   }
 })

@@ -2499,3 +2499,78 @@ test('optional group chat reserves once after admission and before building a ru
     }
   }
 })
+
+test('appendTerminalTurn omits assistant reasoning providerState and strips legacy semantic providerState on write', async () => {
+  let stored: SessionRecord<AgentSessionState> | null = null
+  const sessions: SessionStore<AgentSessionState> = Object.freeze({
+    get: async () => stored,
+    save: async (record: SessionRecord<AgentSessionState>) => { stored = record },
+    delete: async () => false,
+    list: async function * () {},
+    deleteAll: async () => 0,
+    fork: async () => { throw new Error('not used') }
+  })
+  const draft = request('slim-reasoning', '你好')
+  const ts = draft.createdAt
+  const legacyMessage = {
+    id: 'legacy-assistant',
+    role: 'assistant' as const,
+    parts: [{ type: 'text' as const, text: '旧回复' }],
+    createdAt: ts,
+    provenance: {
+      source: 'assistant_output',
+      trust: 'trusted' as const,
+      sensitivity: 'sensitive' as const,
+      sourceId: 'legacy-run',
+      createdAt: ts
+    }
+  }
+  const legacyProviderState = Object.freeze({
+    profileId: 'deepseek',
+    profileVersion: 1,
+    payload: Object.freeze({ reasoningContent: '很长的历史思考' })
+  })
+  await sessions.save({
+    schemaVersion: 1,
+    sessionId: 'sess-legacy',
+    botId: draft.sessionAddress.botId,
+    scope: draft.sessionAddress.scope,
+    startedBy: { userId: draft.actor.userId },
+    createdAt: ts,
+    updatedAt: ts,
+    turnCount: 1,
+    state: {
+      schemaVersion: 3,
+      messages: [
+        {
+          kind: 'message',
+          message: legacyMessage,
+          providerState: legacyProviderState
+        }
+      ]
+    }
+  })
+  const service = new AgentService({
+    sessions,
+    runStore: new InMemoryRunStore(),
+    admission: { acquire: async () => noOpLease(), recover: async () => noOpLease() },
+    contextEngine: contractContextEngine(),
+    progressPresenter: new RunProgressPresenter(),
+    createEngine: () => contractEngine({
+      start: async input => Object.freeze({
+        ...completedResult(input.runId, input.runRef, { kind: 'reply_text', text: '新回复' }),
+        assistantState: legacyProviderState
+      })
+    }),
+    createRuntime: async () => contractRuntime()
+  })
+  const result = await service.handle(draft)
+  assert.equal(result.kind, 'completed')
+  const saved = await sessions.get(draft.sessionAddress)
+  assert.ok(saved)
+  for (const item of saved.state.messages) {
+    if (item.kind === 'message') {
+      assert.equal(item.providerState, undefined)
+    }
+  }
+})

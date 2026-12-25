@@ -8,10 +8,13 @@ import { renderGroupReportImage } from '../report/group-report-renderer.js'
 import { GroupReportService } from '../report/group-report-service.js'
 import { configureProductionGroupReportPortV1 } from '../report/report-ports.js'
 import { createYunzaiReportController } from '../yunzai-report-controller.js'
-import { configureProductionGroupMemoryObservationPortV1 } from '../group-memory-observation.js'
+import { configureProductionCognitionObservationPort } from '../cognition/cognition-observation.js'
+import {
+  createCognitionMemoryRuntime,
+  type CognitionMemoryRuntime
+} from '../cognition/cognition-memory-runtime.js'
 import { resolveOpenAICompatibleModelRuntimeConfig } from '../model-runtime-config.js'
 import { configureProductionPersonalMemoryCommandPortV1 } from '../personal-memory-command.js'
-import { configureProductionPersonalMemoryOperationsPortV1 } from '../personal-memory-operations.js'
 import {
   pluginDisplayName,
   repositoryUrl,
@@ -19,10 +22,6 @@ import {
 } from '../plugin-context.js'
 import { createPendingIndicatorConfigPort } from '../presentation/pending-indicator-config.js'
 import { createPresentationSettingsPort } from '../presentation/presentation-settings.js'
-import {
-  initializeProductionPersonalMemoryRuntimeV1,
-  type ProductionPersonalMemoryRuntimeV1
-} from '../production-personal-memory-loader.js'
 import {
   initializeProductionYunzaiAgent,
   type ProductionYunzaiAgent
@@ -349,66 +348,46 @@ export async function bootstrapGroupMateHost (
     logger: runtimeLogger
   })
 
-  let personalMemoryRuntime: ProductionPersonalMemoryRuntimeV1 | null = null
+  let cognitionMemoryRuntime: CognitionMemoryRuntime | null = null
   try {
-    personalMemoryRuntime = await initializeProductionPersonalMemoryRuntimeV1({
-      botInstanceId: 'groupmate-production-v1',
+    cognitionMemoryRuntime = createCognitionMemoryRuntime({
       storageDirectory: resolvePluginPath('data', 'memory'),
-      deploymentMode: () => config.personalMemoryMode as never,
-      recallMaxItems: () => config.personalMemoryRecallMaxItems as never,
-      recallMaxTokens: () => config.personalMemoryRecallMaxTokens as never,
-      recallTimeoutMs: () => config.personalMemoryRecallTimeoutMs as never,
-      candidateBot: accountId => botPicker.pick(accountId),
-      candidateAdmission: diagnostic => runtimeLogger.info(Object.freeze({
-        event: 'groupmate.personal_memory.shadow_admission', ...diagnostic
-      })),
-      derivedIndexFailure: operation => runtimeLogger.error(Object.freeze({
-        event: 'groupmate.personal_memory.lexical_rebuild_failure', operation
-      })),
-      groupLearningEnabled: () => config.groupMemoryLearningEnabled !== false,
-      groupLearningImplicitApproval: () => config.groupMemoryAutoApprovalEnabled !== false,
-      groupLearningSilentApproval: () => config.groupMemoryAutoApprovalEnabled !== false,
-      groupLearningDiagnostic: diagnostic => runtimeLogger.info(Object.freeze({
-        event: 'groupmate.group_memory.learning', ...diagnostic
-      })),
+      recallMaxItems: () => finiteInteger(config.personalMemoryRecallMaxItems, 6, 1, 12),
+      recallMaxTokens: () => finiteInteger(config.personalMemoryRecallMaxTokens, 1_200, 1, 2_400),
       cognitionConfig: () => config,
       cognitionDiagnostic: diagnostic => runtimeLogger.info(Object.freeze({
         event: 'groupmate.cognition', ...diagnostic
       })),
       getMasterIds: async () => (await masterIds()).map(id => String(id)),
-      candidateModel: {
+      digestModel: {
         adapter: modelPort,
         model: () => normalizedText(config.model, 128),
         reasoning: () => resolveTierReasoningOptions(config, 'digest'),
-        resolveModelPrice: (model, now) => resolveOpenAICompatibleModelRuntimeConfig({
-          openAiCompatibilityProfile: config.openAiCompatibilityProfile
-        }).profile.resolveModelPrice(model, now),
-        onUsage: (usage, cost) => runtimeLogger.info(Object.freeze({
-          event: 'groupmate.personal_memory.extraction_usage',
-          purpose: 'shadow_candidate',
-          inputTokens: usage?.inputTokens ?? null,
-          outputTokens: usage?.outputTokens ?? null,
-          cacheHitTokens: usage?.inputCache?.hitTokens ?? null,
-          cacheMissTokens: usage?.inputCache?.missTokens ?? null,
-          referenceCostKind: cost.kind,
-          referenceCostPicoYuan: cost.kind === 'unavailable' ? null : cost.picoYuan.toString(),
-          catalogVersion: cost.catalogVersion
-        }))
+        onUsage: (usage, messageCount, finishReason) => {
+          const price = resolveOpenAICompatibleModelRuntimeConfig({
+            openAiCompatibilityProfile: config.openAiCompatibilityProfile
+          }).profile.resolveModelPrice(normalizedText(config.model, 128), new Date())
+          runtimeLogger.info(Object.freeze({
+            event: 'groupmate.cognition.digest_usage',
+            messageCount,
+            finishReason: finishReason ?? null,
+            inputTokens: usage?.inputTokens ?? null,
+            outputTokens: usage?.outputTokens ?? null,
+            cacheHitTokens: usage?.inputCache?.hitTokens ?? null,
+            cacheMissTokens: usage?.inputCache?.missTokens ?? null,
+            priceAvailable: price !== undefined
+          }))
+        }
       }
     })
-    if (personalMemoryRuntime !== null) {
-      configureProductionPersonalMemoryOperationsPortV1(personalMemoryRuntime.operations)
-      configureProductionPersonalMemoryCommandPortV1(personalMemoryRuntime.commands)
-      if (personalMemoryRuntime.groupObservation !== undefined) {
-        configureProductionGroupMemoryObservationPortV1(personalMemoryRuntime.groupObservation)
-      }
-    }
+    configureProductionPersonalMemoryCommandPortV1(cognitionMemoryRuntime.commands)
+    configureProductionCognitionObservationPort(cognitionMemoryRuntime.groupObservation)
   } catch {
-    const failedRuntime = personalMemoryRuntime
-    personalMemoryRuntime = null
+    const failedRuntime = cognitionMemoryRuntime
+    cognitionMemoryRuntime = null
     await failedRuntime?.close().catch(() => undefined)
     runtimeLogger.error(Object.freeze({
-      event: 'groupmate.personal_memory.initialization_failure',
+      event: 'groupmate.cognition.initialization_failure',
       code: 'construction_failed'
     }))
   }
@@ -461,7 +440,7 @@ export async function bootstrapGroupMateHost (
       policyFetch,
       deepseekClient,
       ...(stickerService === null ? {} : { stickerService }),
-      ...(personalMemoryRuntime?.cognition === undefined ? {} : { cognitionService: personalMemoryRuntime.cognition }),
+      ...(cognitionMemoryRuntime === null ? {} : { cognitionService: cognitionMemoryRuntime.cognition }),
       getMasterIds: masterIds,
       getBotId: configuredBotId,
       getImages: async event => collectEventImageUrls(event),
@@ -504,9 +483,9 @@ export async function bootstrapGroupMateHost (
     pictureRenderer,
     tts,
     modelFactory: () => modelPort,
-    ...(personalMemoryRuntime === null ? {} : {
-      personalMemoryRuntime,
-      memoryActivity: personalMemoryRuntime.memoryActivity
+    ...(cognitionMemoryRuntime === null ? {} : {
+      personalMemoryRuntime: cognitionMemoryRuntime,
+      memoryActivity: cognitionMemoryRuntime.memoryActivity
     })
   })
 
@@ -531,7 +510,7 @@ export async function bootstrapGroupMateHost (
     groupReportService = new GroupReportService({
       redis: redisClient,
       config: () => config,
-      cognitionStore: personalMemoryRuntime?.cognition?.store,
+      cognitionStore: cognitionMemoryRuntime?.store,
       loadHistory: async (event, targetDay) => {
         const record = event !== null && typeof event === 'object'
           ? event as Readonly<Record<string, unknown>>

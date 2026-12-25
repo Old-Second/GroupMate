@@ -542,9 +542,15 @@ export class CognitionStore {
     readonly content: string
     readonly maxNotes: number
     readonly nowMs: number
+    readonly category?: string
+    readonly source?: string
+    readonly expiresAtMs?: number | null
   }>): { readonly record: ExplicitNoteRecord; readonly deduplicated: boolean } {
     const scopeGroupId = input.scopeKind === 'group' ? input.groupId : ''
     const scopeUserId = input.scopeKind === 'personal' ? input.userId : ''
+    const category = input.category ?? ''
+    const source = input.source ?? 'explicit'
+    const expiresAtMs = input.expiresAtMs ?? null
     const existing = this.listExplicitNotes({
       scopeKind: input.scopeKind,
       groupId: scopeGroupId,
@@ -556,20 +562,31 @@ export class CognitionStore {
     try {
       const match = existing.find(item => normalizeNoteKey(item.content) === key)
       if (match !== undefined) {
-        this.#db.prepare('UPDATE explicit_notes SET content = ?, updated_at_ms = ? WHERE id = ?')
-          .run(input.content, input.nowMs, match.id)
+        this.#db.prepare(
+          'UPDATE explicit_notes SET content = ?, category = ?, source = ?, expires_at_ms = ?, updated_at_ms = ? WHERE id = ?'
+        ).run(input.content, category, source, expiresAtMs, input.nowMs, match.id)
         this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(match.id)
         this.#db.prepare('INSERT INTO explicit_notes_fts(rowid, content) VALUES (?, ?)').run(match.id, input.content)
         this.#db.exec('COMMIT')
         return Object.freeze({
-          record: Object.freeze({ ...match, content: input.content, updatedAtMs: input.nowMs }),
+          record: Object.freeze({
+            ...match,
+            content: input.content,
+            category,
+            source,
+            expiresAtMs,
+            updatedAtMs: input.nowMs
+          }),
           deduplicated: true
         })
       }
 
       const res = this.#db.prepare(
-        'INSERT INTO explicit_notes(scope_kind, group_id, user_id, content, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)'
-      ).run(input.scopeKind, scopeGroupId, scopeUserId, input.content, input.nowMs, input.nowMs)
+        `INSERT INTO explicit_notes(
+          scope_kind, group_id, user_id, content, created_at_ms, updated_at_ms,
+          category, source, expires_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(input.scopeKind, scopeGroupId, scopeUserId, input.content, input.nowMs, input.nowMs, category, source, expiresAtMs)
       const id = Number(res.lastInsertRowid)
       this.#db.prepare('INSERT INTO explicit_notes_fts(rowid, content) VALUES (?, ?)').run(id, input.content)
 
@@ -593,7 +610,10 @@ export class CognitionStore {
           userId: scopeUserId,
           content: input.content,
           createdAtMs: input.nowMs,
-          updatedAtMs: input.nowMs
+          updatedAtMs: input.nowMs,
+          category,
+          source,
+          expiresAtMs
         }),
         deduplicated: false
       })
@@ -1120,6 +1140,34 @@ export class CognitionStore {
       groupNoteCount: gn,
       lastDigestAtMs: st?.lastDigestAtMs ?? null,
       lastDigestDay: st?.lastDigestDay ?? null
+    })
+  }
+
+  getGlobalStats (): Readonly<{
+    readonly groupProfileCount: number
+    readonly memberProfileCount: number
+    readonly explicitNoteCount: number
+    readonly preferenceCount: number
+    readonly bufferedMessageCount: number
+  }> {
+    if (this.#closed) {
+      return Object.freeze({
+        groupProfileCount: 0,
+        memberProfileCount: 0,
+        explicitNoteCount: 0,
+        preferenceCount: 0,
+        bufferedMessageCount: 0
+      })
+    }
+    const count = (table: string): number => (
+      this.#db.prepare(`SELECT COUNT(*) AS cnt FROM ${table}`).get() as { cnt: number }
+    ).cnt
+    return Object.freeze({
+      groupProfileCount: count('group_profiles'),
+      memberProfileCount: count('member_profiles'),
+      explicitNoteCount: count('explicit_notes'),
+      preferenceCount: count('memory_preferences'),
+      bufferedMessageCount: count('cognition_buffer')
     })
   }
 }
