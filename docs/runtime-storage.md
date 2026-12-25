@@ -1,4 +1,4 @@
-GroupMate 的运行状态和终态回执共用有界 Redis 命名空间，业务记忆使用独立 SQLite 存储。
+GroupMate 的运行状态和终态回执共用有界 Redis 命名空间，业务记忆与群认知画像统一使用单库 SQLite 存储（`data/memory/cognition.sqlite`，启用 WAL 限额、关闭截断检查点与 FTS5 `trigram` 索引）。会话持久化仅保留语义消息正文与摘要，不再在 Redis 中保存已完结轮次的历史思考 `providerState`。
 
 受控参与任务在 V7 检查点的资料依赖中保存 `requiresLiveParticipation: true`。这个标记只限制恢复，不是参与资格或工具授权；进程重启后拒绝恢复这类任务，需要重新发起。同进程的审批续跑继续核验原现场资格。未带此标记的既有任务保持原恢复语义；旧版本不识别带标记的依赖，回滚前应先停止接纳并结束受控参与任务。
 

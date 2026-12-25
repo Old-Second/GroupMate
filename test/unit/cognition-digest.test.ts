@@ -687,8 +687,6 @@ test('manual #群记忆 立即归纳 is strictly master-only and AI-heavy group 
   assert.equal(isGroupAllowedForAiFeature(sharedCfg, 'cognition', '95999'), false)
   assert.equal(isGroupAllowedForAiFeature(sharedCfg, 'stickers', '95002'), true)
   assert.equal(isGroupAllowedForAiFeature(sharedCfg, 'stickers', '95999'), false)
-  assert.equal(isGroupAllowedForAiFeature(sharedCfg, 'groupLearning', '95001'), true)
-  assert.equal(isGroupAllowedForAiFeature(sharedCfg, 'groupLearning', '95999'), false)
   assert.equal(formatGroupWhitelistStatus(sharedCfg, 'cognition', '95001'), '通用白名单内')
   assert.equal(formatGroupWhitelistStatus(sharedCfg, 'cognition', '95999'), '未在通用白名单内')
 

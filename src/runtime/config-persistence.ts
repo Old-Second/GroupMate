@@ -31,14 +31,3 @@ export function selectImportableConfig (
     Object.entries(candidate).filter(([key]) => supported.has(key))
   )
 }
-
-// A close/reopen may happen entirely between two group messages. A generation
-// invalidates in-memory permissions even when the final setting looks unchanged.
-let learningGeneration = 0
-
-export function groupLearningGeneration (): number { return learningGeneration }
-
-export function observeGroupLearningSetting (field: PropertyKey, previous: unknown, current: unknown): void {
-  if (previous !== current && (field === 'groupMemoryLearningEnabled' ||
-    field === 'groupMemoryAutoApprovalEnabled' || field === 'personalMemoryMode')) learningGeneration++
-}

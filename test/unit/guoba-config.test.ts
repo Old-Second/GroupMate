@@ -34,34 +34,19 @@ test('normalizes editable Guoba list fields into unique trimmed values', () => {
   )
 })
 
-test('normalizes the bounded personal memory pilot configuration fail closed', () => {
+test('normalizes the bounded personal memory recall budget configuration fail closed', () => {
   assert.deepEqual(PERSONAL_MEMORY_CONFIG_DEFAULTS, {
-    personalMemoryMode: 'automatic',
     personalMemoryRecallMaxItems: 6,
-    personalMemoryRecallMaxTokens: 1_200,
-    personalMemoryRecallTimeoutMs: 150
+    personalMemoryRecallMaxTokens: 1_200
   })
-
-  for (const mode of ['off', 'explicit', 'shadow', 'automatic']) {
-    assert.equal(normalizeGuobaConfigValue('personalMemoryMode', mode), mode)
-  }
-  for (const value of ['enabled', 'auto', '', 1]) {
-    assert.throws(
-      () => normalizeGuobaConfigValue('personalMemoryMode', value),
-      /长期记忆模式配置无效/
-    )
-  }
 
   assert.equal(normalizeGuobaConfigValue('personalMemoryRecallMaxItems', 1), 1)
   assert.equal(normalizeGuobaConfigValue('personalMemoryRecallMaxItems', 12), 12)
   assert.equal(normalizeGuobaConfigValue('personalMemoryRecallMaxTokens', 1), 1)
   assert.equal(normalizeGuobaConfigValue('personalMemoryRecallMaxTokens', 2_400), 2_400)
-  assert.equal(normalizeGuobaConfigValue('personalMemoryRecallTimeoutMs', 1), 1)
-  assert.equal(normalizeGuobaConfigValue('personalMemoryRecallTimeoutMs', 500), 500)
   for (const [field, values] of [
     ['personalMemoryRecallMaxItems', [0, 13, 1.5, '6']],
-    ['personalMemoryRecallMaxTokens', [0, 2_401, 1.5, '1200']],
-    ['personalMemoryRecallTimeoutMs', [0, 501, 1.5, '150']]
+    ['personalMemoryRecallMaxTokens', [0, 2_401, 1.5, '1200']]
   ] as const) {
     for (const value of values) {
       assert.throws(
@@ -76,20 +61,20 @@ test('Guoba patch keeps masked secrets, saves ordinary empty values and ignores 
   const current = {
     apiKey: 'existing-secret',
     model: 'deepseek-chat',
-    personalMemoryMode: 'off',
+    personalMemoryRecallMaxItems: 6,
     legacyUnknown: 'must-survive-outside-the-form'
   }
   assert.deepEqual(buildGuobaConfigPatch({
     apiKey: '',
     model: '',
-    personalMemoryMode: 'explicit',
+    personalMemoryRecallMaxItems: 8,
     unknownSubmittedField: 'drop-me'
   }, {
     current,
-    supportedKeys: ['apiKey', 'model', 'personalMemoryMode']
+    supportedKeys: ['apiKey', 'model', 'personalMemoryRecallMaxItems']
   }), {
     model: '',
-    personalMemoryMode: 'explicit'
+    personalMemoryRecallMaxItems: 8
   })
   assert.deepEqual(buildGuobaConfigPatch({}, {
     current,
@@ -100,13 +85,14 @@ test('Guoba patch keeps masked secrets, saves ordinary empty values and ignores 
     supportedKeys: ['apiKey']
   }), { apiKey: 'replacement-secret' })
   assert.deepEqual(buildGuobaConfigPatch({
+    turnConfirm: true,
     personalMemoryOperationsStatus: 'hostile-status',
     personalMemoryMaintenanceAction: 'verify'
   }, {
     current,
     supportedKeys: [],
-    virtualKeys: ['personalMemoryMaintenanceAction']
-  }), { personalMemoryMaintenanceAction: 'verify' })
+    virtualKeys: ['turnConfirm']
+  }), { turnConfirm: true })
 })
 
 test('Guoba patch rejects accessors without invoking them', () => {
@@ -265,26 +251,6 @@ test('normalizes the conversation preference owner switch as a live boolean', ()
   assert.equal(guobaConfigSaveMessage(['conversationPreferencesEnabled']), '保存成功~')
 })
 
-test('normalizes the group memory learning owner switch as a live boolean', () => {
-  assert.equal(normalizeGuobaConfigValue('groupMemoryLearningEnabled', true), true)
-  assert.equal(normalizeGuobaConfigValue('groupMemoryLearningEnabled', false), false)
-  assert.throws(
-    () => normalizeGuobaConfigValue('groupMemoryLearningEnabled', 'off'),
-    /群记忆自动候选开关配置无效/
-  )
-  assert.equal(guobaConfigSaveMessage(['groupMemoryLearningEnabled']), '保存成功~')
-})
-
-test('normalizes the implicit approval owner switch as a live boolean', () => {
-  assert.equal(normalizeGuobaConfigValue('groupMemoryAutoApprovalEnabled', true), true)
-  assert.equal(normalizeGuobaConfigValue('groupMemoryAutoApprovalEnabled', false), false)
-  assert.throws(
-    () => normalizeGuobaConfigValue('groupMemoryAutoApprovalEnabled', 1),
-    /自动候选公示期默示通过开关配置无效/
-  )
-  assert.equal(guobaConfigSaveMessage(['groupMemoryAutoApprovalEnabled']), '保存成功~')
-})
-
 test('normalizes the three observability levels fail closed', () => {
   assert.equal(normalizeGuobaConfigValue('observabilityLevel', 'off'), 'off')
   assert.equal(normalizeGuobaConfigValue('observabilityLevel', 'basic'), 'basic')
@@ -310,18 +276,24 @@ test('disk log saves require restart while ordinary live fields keep the normal 
     guobaConfigSaveMessage(['apiContextWindowTokens']),
     '保存成功；部分模型传输、运行入口、落盘日志或 Chromium 配置将在重启后生效~'
   )
-  assert.equal(
-    guobaConfigSaveMessage(['personalMemoryMode']),
-    '保存成功；部分模型传输、运行入口、落盘日志或 Chromium 配置将在重启后生效~'
-  )
+  assert.equal(guobaConfigSaveMessage(['personalMemoryRecallMaxItems']), '保存成功~')
+  assert.equal(guobaConfigSaveMessage(['personalMemoryRecallMaxTokens']), '保存成功~')
 })
 
-
-test('removed memory group lists are ordinary unknown values without restart semantics', () => {
-  // Group memory and culture now default on everywhere; obsolete real-config keys stay untouched but unused.
-  for (const key of ['personalMemoryGroupAllowlist', 'groupCultureGroups']) {
-    assert.deepEqual(normalizeGuobaConfigValue(key, ['123456']), ['123456'])
+test('deprecated dual-store memory keys remain tolerated as ordinary unknown values without restart semantics', () => {
+  // Single-store cognition memory replaced these keys; obsolete real-config keys stay untouched but unused.
+  for (const [key, value] of [
+    ['personalMemoryMode', 'automatic'],
+    ['personalMemoryRecallTimeoutMs', 150],
+    ['groupMemoryLearningEnabled', true],
+    ['groupMemoryAutoApprovalEnabled', true],
+    ['groupLearningWhitelistGroups', ['123456']],
+    ['personalMemoryGroupAllowlist', ['123456']],
+    ['groupCultureGroups', ['123456']]
+  ] as const) {
+    assert.deepEqual(normalizeGuobaConfigValue(key, value), value)
     assert.doesNotMatch(guobaConfigSaveMessage([key]), /重启/)
+    assert.deepEqual(buildGuobaConfigPatch({ [key]: value }, { current: {}, supportedKeys: [] }), {})
   }
 })
 test('disabled tools only accept distinct canonical names and preserve the caller list', () => {

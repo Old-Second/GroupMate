@@ -1185,7 +1185,7 @@ test('the preference command in the production graph feeds the next ordinary req
 })
 
 test('production preference diagnostics distinguish a store fault, an empty result, policy and a hit', async () => {
-  const { redis, ordinary, graph } = preferenceGraph({ personalMemoryMode: 'off' })
+  const { redis, ordinary, graph } = preferenceGraph({ cognitionDigestEnabled: false })
   const activity = graph.observability.metrics.memory
   try {
     await setPreference(redis, 'actor-a', { address: '小陈' })

@@ -1,7 +1,6 @@
 import fs from 'fs'
 import { resolvePluginPath } from '../dist/runtime/plugin-context.js'
 import {
-  observeGroupLearningSetting,
   resolveForwardToolDetailsSetting,
   selectPersistedConfig
 } from '../dist/runtime/config-persistence.js'
@@ -204,17 +203,11 @@ const defaultConfig = {
   // 前缀缓存空闲分钟；超过后视为缓存已冷并提前压缩。0 使用默认 360。
   contextPrefixCacheIdleMinutes: 360,
   contextCompactionMinReclaimTokens: 1024,
-  personalMemoryMode: 'automatic',
   semanticSummaryGroups: [],
   personalMemoryRecallMaxItems: 6,
   personalMemoryRecallMaxTokens: 1200,
-  personalMemoryRecallTimeoutMs: 150,
   // 个人对话偏好（称呼/语气/详略）：只对本人普通对话生效；关闭后停止注入，已存偏好保留。
   conversationPreferencesEnabled: true,
-  // 群记忆自动候选：从群聊发现关于本群的稳定信息，只生成待管理员审核的候选；有独立模型用量。
-  groupMemoryLearningEnabled: true,
-  // 自动候选公示期默示通过：机器人在群里公示候选，24 小时内无管理员处理则保存；关闭后必须管理员手动通过。
-  groupMemoryAutoApprovalEnabled: true,
   // 群表情包学习与 AI 自由发图：仅采集动画表情，出现达到门槛后批量异步视觉打标，AI 按需检索发送。
   stickerLearningEnabled: true,
   stickerPoolScope: 'global',
@@ -230,7 +223,6 @@ const defaultConfig = {
   stickerSendDailyLimitPerGroup: 50,
   stickerSearchLimit: 5,
   aiHeavyFeatureWhitelistGroups: [],
-  groupLearningWhitelistGroups: [],
   cognitionWhitelistGroups: [],
   stickerWhitelistGroups: [],
   cognitionDigestEnabled: true,
@@ -312,7 +304,6 @@ export const Config = new Proxy(config, {
     return target[property]
   },
   set (target, property, value) {
-    observeGroupLearningSetting(property, target[property], value)
     target[property] = value
     const change = selectPersistedConfig(target, defaultConfig)
     try {

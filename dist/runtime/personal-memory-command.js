@@ -18,7 +18,7 @@ export function productionPersonalMemoryCommandGatewayV1() {
         async handle(request) {
             if (configuredPort !== null)
                 return await configuredPort.handle(request);
-            await request.replyText('个人长期记忆当前未启用，请联系机器人主人检查锅巴中的长期记忆模式。');
+            await request.replyText('长期记忆当前未启用，请稍后再试或联系机器人主人检查配置。');
             return true;
         }
     });

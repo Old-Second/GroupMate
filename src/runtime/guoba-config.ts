@@ -29,15 +29,11 @@ const TOOL_POLICY_PROFILES = new Set(['compatible', 'safe', 'strict'])
 const CROSS_CHANNEL_POLICIES = new Set(['disabled', 'master', 'everyone'])
 const OPENAI_COMPATIBILITY_PROFILES = new Set(['standard', 'deepseek'])
 const OBSERVABILITY_LEVELS = new Set(['off', 'basic', 'diagnostic'])
-const PERSONAL_MEMORY_MODES = new Set(['off', 'explicit', 'shadow', 'automatic'])
-const PERSONAL_MEMORY_MAINTENANCE_ACTIONS = new Set(['none', 'verify', 'rebuild_lexical'])
 const GUOBA_SECRET_MAXIMUM_UTF8_BYTES = 16 * 1_024
 
 export const PERSONAL_MEMORY_CONFIG_DEFAULTS = Object.freeze({
-  personalMemoryMode: 'automatic',
   personalMemoryRecallMaxItems: 6,
-  personalMemoryRecallMaxTokens: 1_200,
-  personalMemoryRecallTimeoutMs: 150
+  personalMemoryRecallMaxTokens: 1_200
 })
 
 export const GUOBA_MASKED_SECRET_FIELDS = Object.freeze([
@@ -102,11 +98,7 @@ export const RESTART_REQUIRED_CONFIG_FIELDS: ReadonlySet<string> = new Set([
   'headless',
   'chromePath',
   'diskLogEnabled',
-  'personalMemoryMode',
   'semanticSummaryGroups',
-  'personalMemoryRecallMaxItems',
-  'personalMemoryRecallMaxTokens',
-  'personalMemoryRecallTimeoutMs',
   'helloInterval',
   'hostImageLinkRefresh',
   'lazyHistoryImages',
@@ -263,25 +255,10 @@ export function normalizeGuobaConfigValue (key: string, value: unknown): unknown
     return Object.freeze([...value])
   }
   if (key === 'aiHeavyFeatureWhitelistGroups' || key === 'cognitionWhitelistGroups' ||
-    key === 'stickerWhitelistGroups' || key === 'groupLearningWhitelistGroups' ||
-    key === 'groupReportWhitelistGroups') {
+    key === 'stickerWhitelistGroups' || key === 'groupReportWhitelistGroups') {
     if (!Array.isArray(value) || value.length > 128 || value.some(group => typeof group !== 'string' || !/^[1-9]\d{0,19}$/.test(group)) ||
       new Set(value).size !== value.length) throw new TypeError('高消耗 AI 功能群白名单配置无效，请填入有效群号且勿重复。')
     return Object.freeze([...value])
-  }
-
-  if (key === 'personalMemoryMode') {
-    if (typeof value !== 'string' || !PERSONAL_MEMORY_MODES.has(value)) {
-      throw new TypeError('长期记忆模式配置无效。')
-    }
-    return value
-  }
-
-  if (key === 'personalMemoryMaintenanceAction') {
-    if (typeof value !== 'string' || !PERSONAL_MEMORY_MAINTENANCE_ACTIONS.has(value)) {
-      throw new TypeError('长期记忆维护动作无效。')
-    }
-    return value
   }
 
   if (key === 'personalMemoryRecallMaxItems') {
@@ -292,27 +269,9 @@ export function normalizeGuobaConfigValue (key: string, value: unknown): unknown
     return boundedPersonalMemoryInteger(value, 2_400)
   }
 
-  if (key === 'personalMemoryRecallTimeoutMs') {
-    return boundedPersonalMemoryInteger(value, 500)
-  }
-
   if (key === 'conversationPreferencesEnabled') {
     if (typeof value !== 'boolean') {
       throw new TypeError('对话偏好开关配置无效。')
-    }
-    return value
-  }
-
-  if (key === 'groupMemoryLearningEnabled') {
-    if (typeof value !== 'boolean') {
-      throw new TypeError('群记忆自动候选开关配置无效。')
-    }
-    return value
-  }
-
-  if (key === 'groupMemoryAutoApprovalEnabled') {
-    if (typeof value !== 'boolean') {
-      throw new TypeError('自动候选公示期默示通过开关配置无效。')
     }
     return value
   }

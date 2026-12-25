@@ -1,8 +1,7 @@
 export const AI_HEAVY_WHITELIST_CONFIG_KEYS = Object.freeze({
     shared: 'aiHeavyFeatureWhitelistGroups',
     cognition: 'cognitionWhitelistGroups',
-    stickers: 'stickerWhitelistGroups',
-    groupLearning: 'groupLearningWhitelistGroups'
+    stickers: 'stickerWhitelistGroups'
 });
 export const AI_HEAVY_WHITELIST_MAX_GROUPS = 128;
 const GROUP_ID_PATTERN = /^[1-9]\d{0,19}$/;

@@ -161,18 +161,11 @@ const requiredGuobaFields = [
   'naturalBubbleSplit',
   'hostImageLinkProbeBudgetMs',
   'conversationPreserveTime',
-  'personalMemoryMode',
   'semanticSummaryGroups',
   'personalMemoryRecallMaxItems',
   'personalMemoryRecallMaxTokens',
-  'personalMemoryRecallTimeoutMs',
-  'personalMemoryOperationsStatus',
-  'personalMemoryMaintenanceAction',
   'conversationPreferencesEnabled',
-  'groupMemoryLearningEnabled',
-  'groupMemoryAutoApprovalEnabled',
   'aiHeavyFeatureWhitelistGroups',
-  'groupLearningWhitelistGroups',
   'cognitionDigestEnabled',
   'cognitionWhitelistGroups',
   'cognitionDigestMaxMessages',
@@ -334,11 +327,11 @@ const expectedGuobaGroups = [
   {
     label: '长期记忆',
     fields: [
-      'personalMemoryMode', 'semanticSummaryGroups',
-      'personalMemoryRecallMaxItems', 'personalMemoryRecallMaxTokens',
-      'personalMemoryRecallTimeoutMs', 'personalMemoryOperationsStatus',
-      'personalMemoryMaintenanceAction', 'conversationPreferencesEnabled', 'groupMemoryLearningEnabled',
-      'groupMemoryAutoApprovalEnabled', 'aiHeavyFeatureWhitelistGroups', 'groupLearningWhitelistGroups'
+      'semanticSummaryGroups',
+      'personalMemoryRecallMaxItems',
+      'personalMemoryRecallMaxTokens',
+      'conversationPreferencesEnabled',
+      'aiHeavyFeatureWhitelistGroups'
     ]
   },
   {
@@ -477,17 +470,12 @@ test('Guoba exposes every supported user-facing configuration with an explanatio
 
   for (const field of requiredGuobaFields) {
     assert.equal(fields.has(field), true, `${field} must be configurable in Guoba`)
-    if (field === 'turnConfirm' || field === 'personalMemoryOperationsStatus' ||
-      field === 'personalMemoryMaintenanceAction') continue
+    if (field === 'turnConfirm') continue
     assert.match(configSource, new RegExp(`^  ${field}:`, 'm'), `${field} must have a runtime default`)
     assert.equal(Object.hasOwn(configExample, field), true, `${field} must have a safe example value`)
   }
   assert.doesNotMatch(configSource, /^  turnConfirm:/m)
   assert.equal(Object.hasOwn(configExample, 'turnConfirm'), false)
-  for (const field of ['personalMemoryOperationsStatus', 'personalMemoryMaintenanceAction']) {
-    assert.doesNotMatch(configSource, new RegExp(`^  ${field}:`, 'm'))
-    assert.equal(Object.hasOwn(configExample, field), false)
-  }
 
   for (const [field, schema] of fields) {
     assert.equal(
@@ -739,7 +727,7 @@ test('Guoba groups supported settings into thirteen functional sections', () => 
   )
 })
 
-test('long-term memory defaults to automatic participation with explicit opt-out and bounded scopes', async () => {
+test('long-term memory exposes live recall budgets and removes deprecated dual-store controls', async () => {
   const schemas = buildGuobaSchemas({
     vitsRoleOptions: [], voicevoxRoleOptions: [], azureRoleOptions: []
   })
@@ -751,17 +739,20 @@ test('long-term memory defaults to automatic participation with explicit opt-out
     await readSource('config/config.example.json')
   ) as Record<string, unknown>
 
-  assert.deepEqual(
-    (fields.get('personalMemoryMode')?.componentProps?.options as Array<{ value: string }>)
-      .map(option => option.value),
-    ['off', 'explicit', 'shadow', 'automatic']
-  )
-  assert.equal(example.personalMemoryMode, 'automatic')
-  assert.match(source, /^  personalMemoryMode: 'automatic',/m)
-  for (const removed of ['personalMemoryGroupAllowlist', 'groupCultureGroups']) {
-    assert.equal(Object.hasOwn(example, removed), false)
-    assert.equal(fields.has(removed), false)
-    assert.doesNotMatch(source, new RegExp(`^  ${removed}:`, 'm'))
+  for (const removed of [
+    'personalMemoryMode',
+    'personalMemoryRecallTimeoutMs',
+    'personalMemoryOperationsStatus',
+    'personalMemoryMaintenanceAction',
+    'groupMemoryLearningEnabled',
+    'groupMemoryAutoApprovalEnabled',
+    'groupLearningWhitelistGroups',
+    'personalMemoryGroupAllowlist',
+    'groupCultureGroups'
+  ]) {
+    assert.equal(Object.hasOwn(example, removed), false, `${removed} must be removed from config.example.json`)
+    assert.equal(fields.has(removed), false, `${removed} must be removed from Guoba`)
+    assert.doesNotMatch(source, new RegExp(`^  ${removed}:`, 'm'), `${removed} must be removed from utils/config.js`)
   }
   assert.deepEqual(fields.get('personalMemoryRecallMaxItems')?.componentProps, {
     min: 1, max: 12, step: 1
@@ -769,28 +760,12 @@ test('long-term memory defaults to automatic participation with explicit opt-out
   assert.deepEqual(fields.get('personalMemoryRecallMaxTokens')?.componentProps, {
     min: 1, max: 2_400, step: 1
   })
-  assert.deepEqual(fields.get('personalMemoryRecallTimeoutMs')?.componentProps, {
-    min: 1, max: 500, step: 1
-  })
   assert.equal(example.personalMemoryRecallMaxItems, 6)
   assert.equal(example.personalMemoryRecallMaxTokens, 1_200)
-  assert.equal(example.personalMemoryRecallTimeoutMs, 150)
-  assert.equal(fields.get('personalMemoryOperationsStatus')?.componentProps?.disabled, true)
-  assert.deepEqual(
-    (fields.get('personalMemoryMaintenanceAction')?.componentProps?.options as Array<{
-      value: string
-    }>).map(option => option.value),
-    ['none', 'verify', 'rebuild_lexical']
-  )
-
-  for (const field of [
-    'personalMemoryMode', 'personalMemoryRecallMaxItems',
-    'personalMemoryRecallMaxTokens', 'personalMemoryRecallTimeoutMs'
-  ]) assert.match(fields.get(field)?.bottomHelpMessage ?? '', /重启/)
-  assert.match(fields.get('personalMemoryMode')?.bottomHelpMessage ?? '', /默认自动.*不需要用户审批.*关闭.*跨重启/)
-  assert.match(fields.get('personalMemoryMode')?.bottomHelpMessage ?? '', /所有群默认.*#群记忆 关闭/)
-  assert.match(fields.get('personalMemoryOperationsStatus')?.bottomHelpMessage ?? '', /不会.*初始化/)
-  assert.match(fields.get('personalMemoryMaintenanceAction')?.bottomHelpMessage ?? '', /不会.*删除/)
+  for (const field of ['personalMemoryRecallMaxItems', 'personalMemoryRecallMaxTokens']) {
+    assert.match(fields.get(field)?.bottomHelpMessage ?? '', /立即生效/)
+    assert.doesNotMatch(fields.get(field)?.bottomHelpMessage ?? '', /重启/)
+  }
 
   const all = `${source}\n${JSON.stringify(example)}\n${JSON.stringify(schemas)}`
   assert.doesNotMatch(all, /personalMemory(?:Embedding|Vector|Rerank).*(?:true|enabled)/i)
@@ -816,7 +791,7 @@ test('Guoba masks every password field and routes saves through the reviewed pat
   assert.doesNotMatch(support, /\.\.\.Config\b/)
   assert.match(support, /buildGuobaConfigPatch\(data, \{/)
   assert.match(support, /supportedKeys: supportedConfigKeys/)
-  assert.match(support, /virtualKeys: \['turnConfirm', 'personalMemoryMaintenanceAction'\]/)
+  assert.match(support, /virtualKeys: \['turnConfirm'\]/)
   assert.doesNotMatch(support, /Object\.entries\(data\)/)
 })
 

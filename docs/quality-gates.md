@@ -39,15 +39,16 @@
 
 | 入口 | 为什么手动 |
 | --- | --- |
-| `pnpm run verify:phase6` / `verify:phase7` / `verify:phase7b` / `verify:phase7c` / `verify:phase7d` | 阶段验收编排，会重跑整套构建与测试并派生带 RSS 阈值的子进程，耗时数分钟且结果依赖宿主内存 |
+| `pnpm run verify:phase6` | 阶段验收编排，会重跑整套构建与测试并派生带 RSS 阈值的子进程，耗时数分钟且结果依赖宿主内存 |
+| `pnpm run verify:memory` | 认知单库记忆校验门禁（WAL/FTS5、旧库幂等迁移与备份、统一命令、精简投影/权限失效与退役路径守卫）；CI 已通过对应单测覆盖 |
 | `pnpm run verify:phase12` | 单独复核永久退役墓碑与活跃 QQ 路径守卫（构建、类型检查、退役哨兵与静态安全审计）。CI 已包含这些离线用例 |
-| `pnpm run test:resources:phase6` / `test:resources:phase7` | 直接断言 RSS 上限（20–50 MiB），共享 CI 机器上不稳定 |
+| `pnpm run test:resources:phase6` | 直接断言 RSS 上限（20–50 MiB），共享 CI 机器上不稳定 |
 | `node scripts/measure-memory.mjs` | Phase 5 的 RSS 测量对，同样依赖宿主内存；CI 只做语法检查 |
 | `pnpm run test:redis:phase6` | 需要 `GROUPMATE_REDIS_URL`；没有配置时只会返回 `skipped`，进 CI 不产生信号 |
 | `pnpm run test:online:openai` | 需要真实 OpenAI-compatible 凭据，会产生实际费用；其纯函数部分已由 `test/unit/online-openai-smoke.test.js` 覆盖 |
 | `scripts/diagnose-prefix-divergence.mjs`、`diagnose-prefix-shape.mjs`、`diagnose-system-instructions.mjs`、`measure-prefix-cache.mjs`、`measure-prefix-reorder-gain.mjs` | 对话前缀缓存的日志取证入口，参数是生产 `data/logs/groupmate/` 的 JSONL 目录，没有合成夹具可以在 CI 里跑；CI 只做语法检查 |
 
-`scripts/audit-provider-surface.mjs`、`scripts/phase-6-resource-scenario.mjs`、`scripts/phase-7-resource-scenario.mjs`、`scripts/memory-scenario.mjs` 不需要单独入口：第一个由 `test/characterization/provider-surface.test.js` 在 `pnpm test` 里调用，后三个由对应的资源报告作为子进程派生。
+`scripts/audit-provider-surface.mjs`、`scripts/phase-6-resource-scenario.mjs`、`scripts/memory-scenario.mjs` 不需要单独入口：第一个由 `test/characterization/provider-surface.test.js` 在 `pnpm test` 里调用，后两个由对应的资源报告作为子进程派生。
 
 ## `dist/` 为什么需要漂移门禁
 

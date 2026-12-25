@@ -1,10 +1,9 @@
-export type AiHeavyFeatureKey = 'cognition' | 'stickers' | 'groupLearning'
+export type AiHeavyFeatureKey = 'cognition' | 'stickers'
 
 export const AI_HEAVY_WHITELIST_CONFIG_KEYS = Object.freeze({
   shared: 'aiHeavyFeatureWhitelistGroups',
   cognition: 'cognitionWhitelistGroups',
-  stickers: 'stickerWhitelistGroups',
-  groupLearning: 'groupLearningWhitelistGroups'
+  stickers: 'stickerWhitelistGroups'
 } as const)
 
 export const AI_HEAVY_WHITELIST_MAX_GROUPS = 128

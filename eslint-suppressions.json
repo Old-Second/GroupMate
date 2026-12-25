@@ -126,7 +126,7 @@
   },
   "test/unit/openai-only-config-ui.test.ts": {
     "no-regex-spaces": {
-      "count": 6
+      "count": 5
     }
   },
   "test/unit/reply-presenter.test.ts": {

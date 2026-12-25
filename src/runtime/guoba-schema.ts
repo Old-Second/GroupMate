@@ -229,31 +229,11 @@ export function buildGuobaSchemas ({
     field('atMeTrackerEnabled', '谁艾特我记录追踪', '开启后在群内被动记录 @ 提及（保留 7 天、每人最多 20 条），支持“谁艾特我”和“清除艾特数据”。', 'Switch'),
 
     divider('长期记忆'),
-    field('personalMemoryMode', '长期记忆模式', '默认自动：私聊和所有群默认注入个人记忆与群记忆，普通回复成功后记录可信的稳定本人事实，不需要用户审批。用户发送“#长期记忆 关闭”停止本人参与；群管理员发送“#群记忆 关闭”或“#群文化 关闭”停止当前群，关闭状态跨重启保留。显式模式只处理主动管理命令；影子候选不用于回答；完全关闭停用全部长期记忆。抽取产生独立模型用量，修改后需重启。', 'Select', {
-      options: [
-        { label: '完全关闭', value: 'off' },
-        { label: '仅显式管理', value: 'explicit' },
-        { label: '影子候选', value: 'shadow' },
-        { label: '自动记录', value: 'automatic' }
-      ]
-    }),
     field('semanticSummaryGroups', '历史摘要试点群', '空列表表示关闭，最多64群，仅按用户隔离的群会话。上下文不足时选择历史原文证据，每轮至多增加一次模型请求；来源失效时拒绝，摘要失败时使用节选。修改后需重启。', 'GTags', { allowAdd: true, closable: true }),
-    field('personalMemoryRecallMaxItems', '单次召回条数上限', '每次请求最多注入的个人记忆条数，范围 1 到 12；默认 6。修改后需重启。', 'InputNumber', { min: 1, max: 12, step: 1 }),
-    field('personalMemoryRecallMaxTokens', '单次召回 Token 上限', '每次请求中个人记忆正文的独立 Token 预算，范围 1 到 2400；默认 1200，仍受总上下文预算约束。修改后需重启。', 'InputNumber', { min: 1, max: 2_400, step: 1 }),
-    field('personalMemoryRecallTimeoutMs', '单次召回超时毫秒', '个人记忆检索超时，范围 1 到 500 毫秒；默认 150，超时会无记忆继续普通回复。群成员身份核验走宿主接口，有独立预算，不占用这里的时间。修改后需重启。', 'InputNumber', { min: 1, max: 500, step: 1 }),
-    field('personalMemoryOperationsStatus', '长期记忆运行状态', '只读取当前已装配实例的有界计数，不会初始化 SQLite、Redis、worker、timer 或外部服务，也不会显示记忆正文和查询内容。', 'InputTextArea', { disabled: true }),
-    field('personalMemoryMaintenanceAction', '长期记忆维护动作', '保存时可执行完整性校验或重建可派生的词法索引；动作不会删除 canonical 记忆，关闭模式下不会初始化存储或执行维护。', 'Select', {
-      options: [
-        { label: '不执行', value: 'none' },
-        { label: '校验完整性', value: 'verify' },
-        { label: '重建词法索引', value: 'rebuild_lexical' }
-      ]
-    }),
+    field('personalMemoryRecallMaxItems', '单次召回条数上限', '每次请求最多注入的长期记忆与认知画像条数，范围 1 到 12；默认 6。修改后立即生效。', 'InputNumber', { min: 1, max: 12, step: 1 }),
+    field('personalMemoryRecallMaxTokens', '单次召回 Token 上限', '每次请求中长期记忆与认知画像的独立 Token 预算，范围 1 到 2400；默认 1200，仍受总上下文预算约束。修改后立即生效。', 'InputNumber', { min: 1, max: 2_400, step: 1 }),
     field('conversationPreferencesEnabled', '个人对话偏好', '默认开启：用户可用“#对话偏好”设置机器人回复本人时的称呼、语气（活泼、温柔、正式、冷静）和详略（简短、详细）。偏好只在本人的普通对话中作为不可信资料注入当前请求附近，不进入系统设定，也不影响随机参与、他人对话、人设、群规则和工具权限；称呼经长度、换行、指令式写法和输入/输出屏蔽词检查。关闭后立即停止注入和新设置，已存偏好保留，用户仍可查看和清除。', 'Switch'),
-    field('groupMemoryLearningEnabled', '群记忆自动候选', '默认开启，仅在长期记忆为影子或自动模式时运行：每群攒够 20 条纯文字消息（至少 2 人发言）后抽取一次，每群至少间隔 30 分钟、每天最多 3 次，全部群每天最多 30 次。只生成关于本群整体的规则、共同偏好、语言约定、梗说明和群体事实候选，不收个人信息、单人观点、玩笑和临时安排。出现新候选时机器人在群里公示一次（每群每天最多 3 次），群管理员用“#群记忆 通过 1 3”“#群记忆 通过 全部”“#群记忆 拒绝 全部”审核；7 天未处理自动过期，每群最多 8 条待审自动候选。群管理员“#群记忆 关闭”“#群文化 关闭”同样停止自动候选。每次抽取是一次额外模型调用，用量单独记录。修改后立即生效。', 'Switch'),
-    field('groupMemoryAutoApprovalEnabled', '自动候选静默自动生效', '默认开启，需要先开启“群记忆自动候选”：自动发现且无冲突的群记忆/群文化候选直接静默生效，不再向群内发送 24 小时公示刷屏；群管理员仍可随时用“#群记忆 列表 / 遗忘 / 关闭”查看或撤销。关闭后退回人工审核，每条候选都要管理员明确通过。标注“与已有记录相近”的候选及成员手动提议的候选仍需人工确认。修改后立即生效。', 'Switch'),
-    field('aiHeavyFeatureWhitelistGroups', 'AI 高消耗功能通用白名单群', '空列表表示不限制所有群；填入群号后（最多 128 群），仅白名单内的群启用「群认知归纳」「群表情打标与发图」「群记忆自动学习」三项额外消耗 AI 额度的后台功能。各功能下方的独立白名单若非空则会覆盖此处设置。修改后立即生效。', 'GTags', { allowAdd: true, closable: true }),
-    field('groupLearningWhitelistGroups', '群记忆自动学习独立白名单群', '空列表表示继承上方的「AI 高消耗功能通用白名单群」（两者均空则不限群）；填入群号后仅对这些群单独开启群记忆/群文化后台提取。修改后立即生效。', 'GTags', { allowAdd: true, closable: true }),
+    field('aiHeavyFeatureWhitelistGroups', 'AI 高消耗功能通用白名单群', '空列表表示不限制所有群；填入群号后（最多 128 群），仅白名单内的群启用「群认知归纳」「群表情打标与发图」两项额外消耗 AI 额度的后台功能。各功能下方的独立白名单若非空则会覆盖此处设置。修改后立即生效。', 'GTags', { allowAdd: true, closable: true }),
 
     divider('群认知档案与笔记'),
     field('cognitionDigestEnabled', '群认知档案与显式记事', '默认开启：按群离线攒批归纳群概况、群文化/热梗、近期话题及活跃成员画像，作为轻量核心档案稳定注入对话；同时支持 AI 响应“记住/以后叫我…”显式记事工具。遵循“#群记忆 关闭”与“#长期记忆 关闭”。修改后立即生效。', 'Switch'),
