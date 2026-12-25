@@ -875,7 +875,7 @@ export class CognitionService {
         const cultureEnabled = input.groupCultureEnabled ?? (this.#isGroupCultureEnabled !== undefined && input.isGroup && input.groupId !== ''
             ? this.#isGroupCultureEnabled(input.accountId, input.groupId)
             : true);
-        const explicitNoteLimit = Math.max(1, Math.min(12, input.maxExplicitNotesPerScope ?? 4));
+        const explicitNoteLimit = Math.max(1, Math.min(200, input.maxExplicitNotesPerScope ?? 4));
         const actorUserId = normalizeId(input.userId) || normalizeId(input.accountId) || '10000';
         const validGroupId = normalizeId(input.groupId);
         const scene = input.isGroup && validGroupId !== ''
@@ -901,7 +901,7 @@ export class CognitionService {
                 ? baseValidUntilMs
                 : Math.ceil((nowMs + 1) / CANDIDATE_TTL_MS) * CANDIDATE_TTL_MS;
             const validUntilIso = new Date(stableValidUntilMs).toISOString();
-            const revisionHash = sha256Hex(`${spec.idSeed}\0${cleaned}\0${tsMs}`);
+            const revisionHash = sha256Hex(`${spec.idSeed}\0${spec.revisionSeed ?? cleaned}\0${tsMs}`);
             const candidateActor = spec.sensitivity === 'group' && validGroupId !== ''
                 ? Object.freeze({ userId: validGroupId, displayName: null })
                 : Object.freeze({ userId: actorUserId, displayName: input.displayName });
@@ -996,8 +996,11 @@ export class CognitionService {
                     : (liveName || storedName || '该成员');
                 const isStale = nowMs - mp.updatedAtMs > MEMBER_PROFILE_STALE_MS;
                 const text = `【当前发言成员画像（${identityLabel}）】${mp.summary}`;
+                // Bind revisionHash to the canonical persisted record so volatile request-time
+                // group card changes do not break authority verification or recovery.
+                const revisionSeed = `${storedName}\0${mp.summary}`;
                 if (isStale) {
-                    staleMemberProfile = { text, updatedAtMs: mp.updatedAtMs };
+                    staleMemberProfile = { text, revisionSeed, updatedAtMs: mp.updatedAtMs };
                 }
                 else {
                     pushCandidate({
@@ -1007,6 +1010,7 @@ export class CognitionService {
                         sensitivity: 'personal',
                         consent: 'owner_policy',
                         text,
+                        revisionSeed,
                         updatedAtMs: mp.updatedAtMs,
                         sourceKind: 'group_history'
                     });
@@ -1070,6 +1074,7 @@ export class CognitionService {
                 sensitivity: 'personal',
                 consent: 'owner_policy',
                 text: staleMemberProfile.text,
+                revisionSeed: staleMemberProfile.revisionSeed,
                 updatedAtMs: staleMemberProfile.updatedAtMs,
                 sourceKind: 'group_history',
                 confidence: 0.55

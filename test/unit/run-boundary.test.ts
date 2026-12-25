@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ContextItem } from '../../src/agent/context/context-item.js'
-import { currentGroupMember } from '../../src/runtime/CurrentGroupMember.js'
+import { currentGroupMember, currentGroupMemberResult } from '../../src/runtime/CurrentGroupMember.js'
 import { memoryContextBoundary } from '../../src/runtime/MemoryContextBoundary.js'
 import { captureMemoryContextProof, provenMemoryContextBoundary } from '../../src/runtime/MemoryContextBoundary.js'
 import { parseContextDependencyProof } from '../../src/agent/context/ContextDependency.js'
@@ -105,4 +105,71 @@ test('scene notices, authoritative departure and rejoin invalidate all later bou
   invalidateGroupScene('1', '2')
   await assert.rejects(guard('tool', signal), { code: 'authorization_changed' })
   await sceneBoundary(bot, await captureSceneDependency(bot, '1', '2', '3', signal))('provider', signal)
+})
+
+test('member lookup retries once on transient timeout or transport error without falling back to cache', async () => {
+  let timeoutCalls = 0
+  let cacheFallbacks = 0
+  const timeoutBot = {
+    getMemberMap: () => { cacheFallbacks++; return new Map([[7, { role: 'admin' }]]) },
+    sendApi: async () => {
+      timeoutCalls += 1
+      if (timeoutCalls === 1) return await new Promise(() => {})
+      return { status: 'ok', retcode: 0, data: { user_id: 7, group_id: 8, role: 'member', join_time: 123 } }
+    }
+  }
+  assert.deepEqual(
+    await currentGroupMember(timeoutBot, '8', '7', signal, { timeoutMs: 25 }),
+    { userId: '7', role: 'member', joinedAt: 123 }
+  )
+  assert.equal(timeoutCalls, 2)
+  assert.equal(cacheFallbacks, 0)
+
+  let errorCalls = 0
+  const errorBot = {
+    sendApi: async () => {
+      errorCalls += 1
+      if (errorCalls === 1) throw new Error('socket hang up')
+      return { status: 'ok', retcode: 0, data: { user_id: 7, group_id: 8, role: 'admin', join_time: 456 } }
+    }
+  }
+  assert.deepEqual(
+    await currentGroupMemberResult(errorBot, '8', '7', signal, { timeoutMs: 25 }),
+    { kind: 'found', member: { userId: '7', role: 'admin', joinedAt: 456 } }
+  )
+  assert.equal(errorCalls, 2)
+})
+
+test('member lookup fails closed without retrying definite errors, null, wrong identity, or repeated timeouts', async () => {
+  for (const raw of [
+    { status: 'failed', retcode: 1200 },
+    null,
+    { user_id: 9, role: 'admin' }
+  ]) {
+    let calls = 0
+    const res = await currentGroupMemberResult({
+      sendApi: async () => { calls += 1; return raw }
+    }, '8', '7', signal, { timeoutMs: 25 })
+    assert.equal(calls, 1)
+    assert.equal(res.kind, raw !== null && raw.retcode === 1200 ? 'not_found' : 'unavailable')
+  }
+
+  let doubleTimeoutCalls = 0
+  const doubleTimeout = await currentGroupMemberResult({
+    sendApi: async () => { doubleTimeoutCalls += 1; return await new Promise(() => {}) }
+  }, '8', '7', signal, { timeoutMs: 25 })
+  assert.equal(doubleTimeoutCalls, 2)
+  assert.equal(doubleTimeout.kind, 'unavailable')
+
+  const controller = new AbortController()
+  let abortCalls = 0
+  const pending = currentGroupMemberResult({
+    sendApi: async () => {
+      abortCalls += 1
+      setTimeout(() => controller.abort(), 5)
+      throw new Error('transient reset')
+    }
+  }, '8', '7', controller.signal, { timeoutMs: 25 })
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(abortCalls, 1)
 })

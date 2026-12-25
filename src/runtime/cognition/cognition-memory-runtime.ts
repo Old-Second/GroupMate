@@ -87,6 +87,16 @@ function eventId (value: unknown): string {
   return ''
 }
 
+function resolveDisplayName (ev: Record<string, any>): string | null {
+  if (typeof ev.sender?.card === 'string' && ev.sender.card.trim() !== '') {
+    return ev.sender.card.trim()
+  }
+  if (typeof ev.sender?.nickname === 'string' && ev.sender.nickname.trim() !== '') {
+    return ev.sender.nickname.trim()
+  }
+  return null
+}
+
 function isExplicitNoteCandidate (candidate: MemoryRetrievalCandidateV2): boolean {
   return candidate.sources[0]?.sourceKind === 'manual_user_input' && candidate.kind !== 'profile_fact'
 }
@@ -270,12 +280,12 @@ export function createCognitionMemoryRuntime (
           groupId,
           groupName: typeof ev.group_name === 'string' ? ev.group_name : null,
           userId,
-          displayName: null,
+          displayName: resolveDisplayName(ev),
           queryText: typeof typed.queryText === 'string' ? typed.queryText : '',
           groupEnabled,
           groupCultureEnabled,
           personalOptedOut,
-          maxExplicitNotesPerScope: MAX_RECALL_ITEMS
+          maxExplicitNotesPerScope: cognition.currentConfig().maxNotesPerScope
         })
         const liveById = new Map(liveCandidates.map(c => [`${c.namespaceRef}:${c.memoryId}`, c.revisionHash]))
         const matchedRefs: string[] = []
@@ -325,9 +335,7 @@ export function createCognitionMemoryRuntime (
       const personalOptedOut = isUserOptedOut(userId)
       const groupEnabled = isGroup ? isGroupMemoryEnabled(groupId) : false
       const groupCultureEnabled = isGroup ? isGroupCultureEnabled(groupId) : false
-      const displayName = typeof ev.sender?.card === 'string' && ev.sender.card.trim() !== ''
-        ? ev.sender.card.trim()
-        : (typeof ev.sender?.nickname === 'string' ? ev.sender.nickname.trim() : null)
+      const displayName = resolveDisplayName(ev)
 
       const maxItems = boundedInteger(options.recallMaxItems, DEFAULT_RECALL_ITEMS, MAX_RECALL_ITEMS)
       const maxTokens = boundedInteger(options.recallMaxTokens, DEFAULT_RECALL_TOKENS, MAX_RECALL_TOKENS)

@@ -1604,3 +1604,110 @@ test('single-store runtime enforces group_culture toggle, manual_only auto-diges
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('member profile authority survives group card changes and stripped recovery sender, while DB changes still invalidate', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'groupmate-cognition-card-auth-'))
+  let nowMs = Date.parse('2026-12-25T10:00:00.000Z')
+  const runtime = createCognitionMemoryRuntime({
+    storageDirectory: dir,
+    now: () => nowMs,
+    cognitionConfig: () => ({ cognitionDigestEnabled: true }),
+    enableNightlyTimer: false,
+    renameLegacyFiles: false
+  })
+
+  try {
+    runtime.store.upsertMemberProfile({
+      groupId: '98001',
+      userId: '70001',
+      displayName: '旧名片',
+      summary: '喜欢聊硬件和开源项目',
+      updatedAtMs: nowMs
+    })
+
+    const recallInput = {
+      request: { createdAt: new Date(nowMs).toISOString(), sessionAddress: { botId: '10000' } },
+      event: {
+        isGroup: true,
+        group_id: '98001',
+        user_id: '70001',
+        self_id: '10000',
+        group_name: '测试群',
+        sender: { user_id: '70001', card: '新名片', nickname: '原昵称' }
+      },
+      queryText: '聊点什么',
+      messageEvidence: { currentRequestText: '聊点什么' }
+    }
+    const recalled = parseMemoryRetrievalResultV2(await runtime.recallSource.recall(recallInput))
+    assert.equal(recalled.status, 'completed')
+    const memberCandidate = recalled.candidates.find(c => c.text.includes('当前发言成员画像'))
+    assert.ok(memberCandidate !== undefined)
+    assert.match(memberCandidate.text, /当前名片：新名片，曾用名片：旧名片/)
+
+    const refs = recalled.candidates.map(c => ({
+      namespaceRef: c.namespaceRef,
+      memoryId: c.memoryId,
+      revision: c.revision,
+      revisionHash: c.revisionHash
+    }))
+    const stampWithCard = await runtime.recallSource.authority(recallInput, refs, new AbortController().signal)
+    assert.ok(stampWithCard !== null && /^[a-f0-9]{64}$/.test(stampWithCard))
+
+    // Recovery strips sender to { user_id } with no card/nickname
+    const recoveryInput = {
+      ...recallInput,
+      event: {
+        isGroup: true,
+        group_id: '98001',
+        user_id: '70001',
+        self_id: '10000',
+        sender: { user_id: '70001' }
+      }
+    }
+    const stampRecovery = await runtime.recallSource.authority(recoveryInput, refs, new AbortController().signal)
+    assert.equal(stampRecovery, stampWithCard)
+
+    // Updating persisted member_profile invalidates authority immediately
+    nowMs += 1_000
+    runtime.store.upsertMemberProfile({
+      groupId: '98001',
+      userId: '70001',
+      displayName: '旧名片',
+      summary: '最近改聊游戏和摄影',
+      updatedAtMs: nowMs
+    })
+    assert.equal(await runtime.recallSource.authority(recallInput, refs, new AbortController().signal), null)
+
+    // Re-capture after update, then opt-out invalidates authority immediately
+    const recalled2 = parseMemoryRetrievalResultV2(await runtime.recallSource.recall(recallInput))
+    assert.equal(recalled2.status, 'completed')
+    const refs2 = recalled2.candidates.map(c => ({
+      namespaceRef: c.namespaceRef,
+      memoryId: c.memoryId,
+      revision: c.revision,
+      revisionHash: c.revisionHash
+    }))
+    assert.ok(await runtime.recallSource.authority(recallInput, refs2, new AbortController().signal))
+    nowMs += 1_000
+    runtime.store.setMemoryPreference({ scopeKind: 'personal', scopeId: '70001', enabled: false, mode: 'off', updatedAtMs: nowMs })
+    assert.equal(await runtime.recallSource.authority(recallInput, refs2, new AbortController().signal), null)
+
+    // Re-enable, re-capture, then delete member_profile (via clearUser) invalidates authority
+    nowMs += 1_000
+    runtime.store.setMemoryPreference({ scopeKind: 'personal', scopeId: '70001', enabled: true, mode: 'auto', updatedAtMs: nowMs })
+    const recalled3 = parseMemoryRetrievalResultV2(await runtime.recallSource.recall(recallInput))
+    assert.equal(recalled3.status, 'completed')
+    const refs3 = recalled3.candidates.map(c => ({
+      namespaceRef: c.namespaceRef,
+      memoryId: c.memoryId,
+      revision: c.revision,
+      revisionHash: c.revisionHash
+    }))
+    assert.ok(await runtime.recallSource.authority(recallInput, refs3, new AbortController().signal))
+    runtime.cognition.clearUser('70001')
+    assert.equal(await runtime.recallSource.authority(recallInput, refs3, new AbortController().signal), null)
+  } finally {
+    await runtime.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
