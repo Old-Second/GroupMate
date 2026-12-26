@@ -23,7 +23,7 @@ export interface StickerTagModelPort {
 }
 
 const MAX_INLINE_BLOB_BYTES = 4 * 1_024 * 1_024
-const MAX_CHUNK_INLINE_BYTES = 6 * 1_024 * 1_024
+const MAX_CHUNK_INLINE_BYTES = 3 * 1_024 * 1_024
 const INLINE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
 interface PreparedStickerMedia {
@@ -118,28 +118,33 @@ function prepareStickerMedia (
   if (typeof blobPath === 'string' && blobPath !== '' && existsSync(blobPath)) {
     try {
       const stat = statSync(blobPath)
-      if (stat.isFile() && stat.size > 0 && stat.size <= MAX_INLINE_BLOB_BYTES) {
-        const bytes = readFileSync(blobPath)
-        const detected = detectImageMagic(bytes)
-        const mime = detected?.mimeType ?? record.mimeType
-        const dims = inspectImageDimensions(bytes)
-        const rawMaxDim = port.maxVisionImageDimension?.()
-        const maxDim = typeof rawMaxDim === 'number' && Number.isFinite(rawMaxDim)
-          ? Math.min(4_096, Math.max(512, Math.floor(rawMaxDim)))
-          : 2_048
-        if (dims !== null && dims.format !== 'gif' && (dims.width > maxDim || dims.height > maxDim)) {
-          // Skip excessively large static images in inline tagging to protect vision budgets.
-        } else if (INLINE_MIME_TYPES.has(mime)) {
-          return Object.freeze({
-            record,
-            transport: 'data_url' as const,
-            payload: `data:${mime};base64,${bytes.toString('base64')}`,
-            rawBytes: bytes.byteLength
-          })
-        }
+      if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_INLINE_BLOB_BYTES) {
+        // Local blob exists but exceeds inline vision cap; do not fall back to likely-expired rkey URLs.
+        return null
       }
+      const bytes = readFileSync(blobPath)
+      const detected = detectImageMagic(bytes)
+      const mime = detected?.mimeType ?? record.mimeType
+      const dims = inspectImageDimensions(bytes)
+      const rawMaxDim = port.maxVisionImageDimension?.()
+      const maxDim = typeof rawMaxDim === 'number' && Number.isFinite(rawMaxDim)
+        ? Math.min(4_096, Math.max(512, Math.floor(rawMaxDim)))
+        : 2_048
+      if (dims !== null && dims.format !== 'gif' && (dims.width > maxDim || dims.height > maxDim)) {
+        // Oversized static image would fail or blow vision budgets; do not fall back to expired URLs.
+        return null
+      }
+      if (INLINE_MIME_TYPES.has(mime)) {
+        return Object.freeze({
+          record,
+          transport: 'data_url' as const,
+          payload: `data:${mime};base64,${bytes.toString('base64')}`,
+          rawBytes: bytes.byteLength
+        })
+      }
+      return null
     } catch {
-      // Fall through to source URL fallback when local read fails
+      return null
     }
   }
   const url = record.lastSourceUrl.trim()
@@ -154,22 +159,36 @@ function prepareStickerMedia (
   return null
 }
 
+function isTransientTagError (error: unknown): boolean {
+  if (error === null || typeof error !== 'object') return false
+  const rec = error as Record<string, unknown>
+  const status = Number(rec.statusCode ?? rec.status)
+  if (status === 429 || (Number.isFinite(status) && status >= 500)) return true
+  const code = String(rec.code ?? '')
+  const name = String(rec.name ?? '')
+  return /rate_limit|timeout|network|unavailable|overloaded/i.test(`${code} ${name}`)
+}
+
 async function runSingleVisionCall (
   prepared: readonly PreparedStickerMedia[],
   port: StickerTagModelPort
-): Promise<readonly StickerBatchTagItemResult[] | null> {
+): Promise<{ readonly kind: 'ok'; readonly results: readonly StickerBatchTagItemResult[] } | { readonly kind: 'transient' } | { readonly kind: 'failed' }> {
   const model = port.model().trim()
-  if (model === '') return null
+  if (model === '') return { kind: 'failed' }
 
   const deduped: PreparedStickerMedia[] = []
-  const seenPayloads = new Set<string>()
+  const payloadToItems = new Map<string, PreparedStickerMedia[]>()
   for (const item of prepared) {
-    if (seenPayloads.has(item.payload)) continue
-    seenPayloads.add(item.payload)
+    const existingGroup = payloadToItems.get(item.payload)
+    if (existingGroup !== undefined) {
+      existingGroup.push(item)
+      continue
+    }
+    if (deduped.length >= MAX_MODEL_IMAGE_URLS) continue
+    payloadToItems.set(item.payload, [item])
     deduped.push(item)
-    if (deduped.length >= MAX_MODEL_IMAGE_URLS) break
   }
-  if (deduped.length === 0) return null
+  if (deduped.length === 0) return { kind: 'failed' }
 
   const transport = deduped[0]!.transport
   const payloads = Object.freeze(deduped.map(item => item.payload))
@@ -216,10 +235,10 @@ async function runSingleVisionCall (
     const turn = await port.adapter.complete(request, controller.signal)
     port.onUsage?.(turn.usage, deduped.length)
     if (typeof turn.text !== 'string' || turn.text.trim() === '') {
-      return null
+      return { kind: 'failed' }
     }
     const parsedArray = extractJsonArray(turn.text)
-    if (parsedArray === null) return null
+    if (parsedArray === null) return { kind: 'failed' }
 
     const byIndex = new Map<number, StickerTagUpdate>()
     for (const raw of parsedArray) {
@@ -228,15 +247,20 @@ async function runSingleVisionCall (
         byIndex.set(parsed.index, parsed.update)
       }
     }
-    return Object.freeze(deduped.map((item, idx) => {
+    const expanded: StickerBatchTagItemResult[] = []
+    deduped.forEach((primary, idx) => {
       const update = byIndex.get(idx + 1)
-      return update !== undefined
-        ? Object.freeze({ stickerId: item.record.id, ok: true, update })
-        : Object.freeze({ stickerId: item.record.id, ok: false })
-    }))
+      const group = payloadToItems.get(primary.payload) ?? [primary]
+      for (const member of group) {
+        expanded.push(update !== undefined
+          ? Object.freeze({ stickerId: member.record.id, ok: true, update })
+          : Object.freeze({ stickerId: member.record.id, ok: false }))
+      }
+    })
+    return { kind: 'ok', results: Object.freeze(expanded) }
   } catch (error) {
     port.onError?.(error, deduped.length)
-    return null
+    return { kind: isTransientTagError(error) ? 'transient' : 'failed' }
   } finally {
     clearTimeout(timer)
   }
@@ -289,10 +313,17 @@ export async function tagStickerBatch (
   }
 
   for (const chunk of packMediaChunks(prepared)) {
-    const chunkResult = await runSingleVisionCall(chunk, port)
-    if (chunkResult !== null) {
-      allResults.push(...chunkResult)
+    const chunkOutcome = await runSingleVisionCall(chunk, port)
+    if (chunkOutcome.kind === 'ok') {
+      allResults.push(...chunkOutcome.results)
       continue
+    }
+    if (chunkOutcome.kind === 'transient') {
+      // Stop early on rate-limit/5xx/timeout outages to avoid a 9x single-item retry storm.
+      for (const item of chunk) {
+        allResults.push(Object.freeze({ stickerId: item.record.id, ok: false }))
+      }
+      break
     }
 
     if (chunk.length === 1) {
@@ -303,10 +334,11 @@ export async function tagStickerBatch (
     // Fallback: isolate per-item so one bad image does not fail sibling stickers
     for (const item of chunk) {
       const single = await runSingleVisionCall([item], port)
-      if (single !== null && single.length === 1) {
-        allResults.push(single[0]!)
+      if (single.kind === 'ok' && single.results.length === 1) {
+        allResults.push(single.results[0]!)
       } else {
         allResults.push(Object.freeze({ stickerId: item.record.id, ok: false }))
+        if (single.kind === 'transient') break
       }
     }
   }

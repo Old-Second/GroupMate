@@ -94,6 +94,8 @@ export const RESTART_REQUIRED_CONFIG_FIELDS: ReadonlySet<string> = new Set([
   'openAiBaseUrl',
   'openAiCompatibilityProfile',
   'apiContextWindowTokens',
+  'apiMaxToken',
+  'defaultTimeoutMs',
   'proxy',
   'headless',
   'chromePath',
@@ -495,6 +497,64 @@ export function normalizeGuobaConfigValue (key: string, value: unknown): unknown
   if (key === 'openAiCompatibilityProfile') {
     if (typeof value !== 'string' || !OPENAI_COMPATIBILITY_PROFILES.has(value)) {
       throw new TypeError('OpenAI API 兼容配置无效。')
+    }
+    return value
+  }
+
+  const enumBounds: Readonly<Record<string, readonly [readonly string[], string]>> = {
+    toggleMode: [['at', 'prefix'], '触发方式'],
+    serpSource: [['deepseek', 'tavily', 'azure', 'ikechan8370'], '网页搜索来源'],
+    imageSearchSource: [['auto', 'tavily', 'brave', 'ikechan8370'], '图片搜索来源'],
+    ttsMode: [['deepseek', 'vits-uma-genshin-honkai', 'azure', 'voicevox'], '语音来源'],
+    cloudMode: [['url', 'file'], '云端转码传输模式']
+  }
+  const enumBound = enumBounds[key]
+  if (enumBound !== undefined) {
+    const [allowed, label] = enumBound
+    if (typeof value !== 'string' || !allowed.includes(value)) {
+      throw new TypeError(`${label}配置无效。`)
+    }
+    return value
+  }
+
+  const schemaIntBounds: Readonly<Record<string, readonly [number, number, string]>> = {
+    defaultTimeoutMs: [1, 300_000, '默认请求超时毫秒'],
+    apiMaxToken: [1, 393_216, '最大输出 Token'],
+    groupContextLength: [0, 1_000, '群聊上下文条数'],
+    conversationPreserveTime: [0, Number.MAX_SAFE_INTEGER, '会话保留秒数'],
+    helloProbability: [0, 100, '主动聊天触发概率'],
+    helloInterval: [1, 24, '主动聊天间隔小时'],
+    greetingDailyPerGroup: [0, 8, '定时问候每群每日上限'],
+    proactiveHourlyGlobal: [0, 30, '主动聊天每小时全局上限'],
+    bymRate: [0, 100, '随机参与触发概率'],
+    bymFuckRecallTime: [1, 3_600, '反击回复撤回秒数'],
+    toolVideoMaxMB: [1, 8, '视频下载上限 MB'],
+    autoUsePictureThreshold: [1, 1_000_000, '图片回复字数阈值'],
+    chatViewWidth: [320, 4_096, '图片回复宽度'],
+    chromeTimeoutMS: [1, 300_000, 'Chromium 超时毫秒'],
+    ttsAutoFallbackThreshold: [1, 1_000_000, '语音转文字阈值']
+  }
+  const schemaIntBound = schemaIntBounds[key]
+  if (schemaIntBound !== undefined) {
+    const [min, max, label] = schemaIntBound
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) {
+      throw new TypeError(`${label}配置无效。`)
+    }
+    return value
+  }
+
+  const schemaFloatBounds: Readonly<Record<string, readonly [number, number, string]>> = {
+    temperature: [0, 2, '生成温度'],
+    cloudDPR: [0.5, 4, '图片渲染 DPR'],
+    noiseScale: [0, 1, 'VITS 情感变化'],
+    noiseScaleW: [0, 1, 'VITS 音素长度变化'],
+    lengthScale: [0.1, 2, 'VITS 语速']
+  }
+  const schemaFloatBound = schemaFloatBounds[key]
+  if (schemaFloatBound !== undefined) {
+    const [min, max, label] = schemaFloatBound
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+      throw new TypeError(`${label}配置无效。`)
     }
     return value
   }

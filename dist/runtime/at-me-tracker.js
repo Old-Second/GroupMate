@@ -161,7 +161,9 @@ export function createAtMeTracker(options) {
             const sender = ev.sender !== null && typeof ev.sender === 'object'
                 ? ev.sender
                 : {};
-            const senderName = sanitizePreview(String(sender.card ?? sender.nickname ?? '群友')).slice(0, 24) || '群友';
+            const rawSenderName = [sender.card, sender.nickname]
+                .find((v) => typeof v === 'string' && v.trim() !== '') ?? '群友';
+            const senderName = sanitizePreview(rawSenderName).slice(0, 24) || '群友';
             const timestampMs = now();
             const entry = Object.freeze({
                 senderId,

@@ -71,7 +71,7 @@
   },
   "src/runtime/production-yunzai-agent.ts": {
     "no-empty": {
-      "count": 11
+      "count": 9
     }
   },
   "src/runtime/provider-isolation-id.ts": {
@@ -84,11 +84,6 @@
       "count": 2
     }
   },
-  "src/runtime/run-presentation-lifecycle.ts": {
-    "no-empty": {
-      "count": 3
-    }
-  },
   "src/runtime/tools/policy-fetch.ts": {
     "no-empty": {
       "count": 1
@@ -96,7 +91,7 @@
   },
   "src/runtime/tools/yunzai-tool-runtime.ts": {
     "no-empty": {
-      "count": 3
+      "count": 2
     }
   },
   "src/runtime/translation-service.ts": {

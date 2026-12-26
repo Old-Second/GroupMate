@@ -1,6 +1,6 @@
 import { aggregatePresentationResults } from './presentation/presentation-result.js';
 import { normalizeCitationForwards, normalizeReasoningView } from './presentation/reply-content.js';
-import { citationForwardPart, plainTextPart, reasoningForwardPart } from './presentation/text-presentation.js';
+import { citationForwardPart, plainTextPart, reasoningForwardPart, splitLongQqText, textPart } from './presentation/text-presentation.js';
 import { deliverWithDefiniteRetry } from './presentation/yunzai-outbound-port.js';
 function frozenResult(outcome, deliveries) {
     return Object.freeze({ schemaVersion: 1, outcome, deliveries: Object.freeze([...deliveries]) });
@@ -30,7 +30,13 @@ async function presentTextFallback(port, input) {
     if (citations.length > 0) {
         children.push(await deliverPart(port, citationForwardPart(citations), input));
     }
-    children.push(await deliverPart(port, plainTextPart(input.text), input, true));
+    const textChunks = splitLongQqText(input.text, 3_500);
+    for (const chunk of textChunks) {
+        const part = input.convertText === undefined
+            ? plainTextPart(chunk)
+            : textPart(await input.convertText(chunk));
+        children.push(await deliverPart(port, part, input, true));
+    }
     const reasoning = input.reasoningView === null
         ? undefined
         : normalizeReasoningView(input.reasoningView);

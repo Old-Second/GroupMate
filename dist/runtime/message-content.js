@@ -44,7 +44,7 @@ function getMediaReference(value) {
 }
 function getFirstScalar(record, fields) {
     for (const field of fields) {
-        const value = getBoundedMetadataScalar(record[field]);
+        const value = getBoundedMetadataScalar(segmentField(record, field));
         if (value)
             return value;
     }
@@ -271,7 +271,7 @@ function normalizeSegment(value, imageSlots) {
             return getContentText(segmentField(segment, 'text'));
         case 'at': {
             const name = getFirstScalar(segment, ['name', 'text']);
-            const qq = getBoundedMetadataScalar(segment.qq);
+            const qq = getBoundedMetadataScalar(segmentField(segment, 'qq'));
             if (name && qq)
                 return `@${name}(${qq})`;
             return `@${name || qq || '未知用户'}`;

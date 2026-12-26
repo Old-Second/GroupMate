@@ -34,7 +34,7 @@ import { StickerService } from '../stickers/sticker-service.js'
 import { StickerStore } from '../stickers/sticker-store.js'
 import { resolveToolVoice } from '../tools/tool-voice-selection.js'
 import { createDeepSeekToolClient, type DeepSeekToolClient } from '../tools/deepseek-tool-client.js'
-import { PolicyFetch } from '../tools/policy-fetch.js'
+import { PolicyFetch, type PolicyNetworkDiagnostic } from '../tools/policy-fetch.js'
 import { configureTranslationService, translate } from '../translation-service.js'
 import { createHostBilling, type HostBillingDependencies } from './host-billing.js'
 import { createHostBotRegistry } from './host-bot-registry.js'
@@ -243,7 +243,10 @@ export async function bootstrapGroupMateHost (
 
   const chatPreferences = createHostChatPreferences({ redis: redisClient, config })
 
-  const policyFetch = new PolicyFetch()
+  let networkDiagnosticSink: ((event: PolicyNetworkDiagnostic) => void) | undefined
+  const policyFetch = new PolicyFetch({
+    onDiagnostic: event => networkDiagnosticSink?.(event)
+  })
   const deepseekClient = createDeepSeekToolClient({
     policyFetch,
     config: () => config
@@ -393,14 +396,40 @@ export async function bootstrapGroupMateHost (
   }
 
   let stickerService: StickerService | null = null
+  let stickerStore: StickerStore | null = null
   try {
-    const stickerStore = new StickerStore(
+    stickerStore = new StickerStore(
       resolvePluginPath('data', 'stickers', 'stickers.sqlite'),
       resolvePluginPath('data', 'stickers', 'blobs')
     )
     stickerService = new StickerService({
       store: stickerStore,
       config: () => config,
+      fetchFn: async (url, init) => {
+        const rawCap = Number(config.stickerMaxFileSizeMiB)
+        const maxMiB = Number.isFinite(rawCap) ? Math.min(Math.max(Math.trunc(rawCap), 1), 16) : 16
+        const headers: Record<string, string> = {}
+        if (init?.headers !== undefined) {
+          for (const [k, v] of new Headers(init.headers).entries()) headers[k] = v
+        }
+        const resp = await policyFetch.request({
+          url,
+          method: init?.method ?? 'GET',
+          headers,
+          signal: init?.signal ?? undefined,
+          timeoutMs: 15_000,
+          policy: {
+            kind: 'open_http',
+            maxBytes: maxMiB * 1024 * 1024,
+            allowedContentTypes: ['image/*', 'application/octet-stream']
+          }
+        })
+        return new Response(Buffer.from(resp.body), {
+          status: resp.status,
+          statusText: resp.statusText,
+          headers: resp.contentType ? { 'content-type': resp.contentType } : {}
+        })
+      },
       getMasterIds: async () => (await masterIds()).map(id => String(id)),
       tagModel: {
         adapter: modelPort,
@@ -425,69 +454,90 @@ export async function bootstrapGroupMateHost (
     })
   } catch {
     const failedStickers = stickerService
+    const failedStore = stickerStore
     stickerService = null
-    try { failedStickers?.close() } catch { /* ignore cleanup error after sticker init failure */ }
+    stickerStore = null
+    try {
+      if (failedStickers !== null) failedStickers.close()
+      else failedStore?.close()
+    } catch { /* ignore cleanup error after sticker init failure */ }
     runtimeLogger.error(Object.freeze({
       event: 'groupmate.stickers.initialization_failure',
       code: 'construction_failed'
     }))
   }
 
-  const productionAgent = initializeProductionYunzaiAgent({
-    bridge: {
-      config,
-      redis: redisClient as never,
-      policyFetch,
-      deepseekClient,
-      ...(stickerService === null ? {} : { stickerService }),
-      ...(cognitionMemoryRuntime === null ? {} : { cognitionService: cognitionMemoryRuntime.cognition }),
-      getMasterIds: masterIds,
-      getBotId: configuredBotId,
-      getImages: async event => collectEventImageUrls(event),
-      synthesizeAudio: async (event, text, voice, signal) => {
-        const mode = ttsMode()
-        const selectedVoice = await resolveToolVoice({
-          requested: voice,
-          mode,
-          actorId: eventActorId(event),
-          settings: presentationSettings,
-          vits: dependencies.vitsSpeakers,
-          azure: dependencies.azureVoices,
-          voicevox: dependencies.voiceVoxVoices
-        })
-        if (selectedVoice === null) throw new Error('unsupported tool voice')
-        const result = await tts.synthesize({
-          target: eventTarget(event),
-          text,
-          mode,
-          voice: selectedVoice
-        }, signal)
-        if (result.kind !== 'ready') throw new Error(`tool audio unavailable: ${result.code}`)
-        return result.audio
+  let groupReportService: GroupReportService | undefined
+  let productionAgent: ReturnType<typeof initializeProductionYunzaiAgent>
+  try {
+    productionAgent = initializeProductionYunzaiAgent({
+      bridge: {
+        config,
+        redis: redisClient as never,
+        policyFetch,
+        deepseekClient,
+        ...(stickerService === null ? {} : { stickerService }),
+        ...(cognitionMemoryRuntime === null ? {} : { cognitionService: cognitionMemoryRuntime.cognition }),
+        getMasterIds: masterIds,
+        getBotId: configuredBotId,
+        getImages: async event => collectEventImageUrls(event),
+        synthesizeAudio: async (event, text, voice, signal) => {
+          const mode = ttsMode()
+          const selectedVoice = await resolveToolVoice({
+            requested: voice,
+            mode,
+            actorId: eventActorId(event),
+            settings: presentationSettings,
+            vits: dependencies.vitsSpeakers,
+            azure: dependencies.azureVoices,
+            voicevox: dependencies.voiceVoxVoices
+          })
+          if (selectedVoice === null) throw new Error('unsupported tool voice')
+          const result = await tts.synthesize({
+            target: eventTarget(event),
+            text,
+            mode,
+            voice: selectedVoice
+          }, signal)
+          if (result.kind !== 'ready') throw new Error(`tool audio unavailable: ${result.code}`)
+          return result.audio
+        },
+        loadGroupHistory: loadHostGroupHistory,
+        segment: dependencies.segment as never,
+        logger: runtimeLogger
       },
-      loadGroupHistory: loadHostGroupHistory,
-      segment: dependencies.segment as never,
-      logger: runtimeLogger
-    },
-    botPicker,
-    outboundHost,
-    presentationSettings,
-    pendingConfig,
-    hooks,
-    chatPolicy,
-    chatPreferences,
-    ttsAdministration,
-    billing,
-    bymPolicy,
-    buttonPolicy,
-    pictureRenderer,
-    tts,
-    modelFactory: () => modelPort,
-    ...(cognitionMemoryRuntime === null ? {} : {
-      personalMemoryRuntime: cognitionMemoryRuntime,
-      memoryActivity: cognitionMemoryRuntime.memoryActivity
+      botPicker,
+      outboundHost,
+      presentationSettings,
+      pendingConfig,
+      hooks,
+      chatPolicy,
+      chatPreferences,
+      ttsAdministration,
+      billing,
+      bymPolicy,
+      buttonPolicy,
+      pictureRenderer,
+      tts,
+      modelFactory: () => modelPort,
+      onShutdown: () => {
+        try { groupReportService?.close() } catch { /* best-effort shutdown cleanup */ }
+      },
+      ...(cognitionMemoryRuntime === null ? {} : {
+        personalMemoryRuntime: cognitionMemoryRuntime,
+        memoryActivity: cognitionMemoryRuntime.memoryActivity
+      })
     })
-  })
+  } catch (error) {
+    try { await cognitionMemoryRuntime?.close() } catch { /* best-effort startup rollback cleanup */ }
+    try { stickerService?.close() } catch { /* best-effort startup rollback cleanup */ }
+    throw error
+  }
+  networkDiagnosticSink = event => {
+    try {
+      productionAgent.recordNetworkDiagnostic?.(event)
+    } catch { /* best-effort network diagnostic forwarding */ }
+  }
 
   const startupInventory = await productionAgent.inspectStartupInventory()
   runtimeLogger.info(Object.freeze({ event: 'groupmate.run.startup_inventory', ...startupInventory }))
@@ -505,7 +555,6 @@ export async function bootstrapGroupMateHost (
     }))
   }
 
-  let groupReportService: GroupReportService | undefined
   try {
     groupReportService = new GroupReportService({
       redis: redisClient,
@@ -530,10 +579,13 @@ export async function bootstrapGroupMateHost (
       loadScheduledTarget: async (groupId, targetDay, opts) => {
         type ScheduledGroupLike = {
           name?: string
+          group_name?: string
+          info?: { group_name?: string; name?: string }
           getChatHistory?: (cursor: string | number | undefined, count: number) => Promise<unknown>
           sendMsg?: (msg: unknown) => Promise<unknown>
         }
         type ScheduledBotLike = {
+          gl?: Map<unknown, { group_name?: string; name?: string }>
           pickGroup?: (gid: number | string) => ScheduledGroupLike | Promise<ScheduledGroupLike | null | undefined>
         }
         const gidArg = Number(groupId) || groupId
@@ -550,12 +602,14 @@ export async function bootstrapGroupMateHost (
           }
         }
         let group: ScheduledGroupLike | null | undefined
+        let pickedBot: ScheduledBotLike | null | undefined
         for (const accountId of candidateAccounts) {
           const bot = await botPicker.pick(accountId) as ScheduledBotLike | null | undefined
           if (typeof bot?.pickGroup !== 'function') continue
           const picked = await bot.pickGroup(gidArg)
           if (picked !== null && picked !== undefined && typeof picked.sendMsg === 'function') {
             group = picked
+            pickedBot = bot
             break
           }
         }
@@ -567,8 +621,20 @@ export async function bootstrapGroupMateHost (
             }).catch(() => Object.freeze([]))
           : Object.freeze([])
         const seg = dependencies.segment() as { image?: (buf: Buffer) => unknown } | undefined
+        const glEntry = pickedBot?.gl instanceof Map
+          ? (pickedBot.gl.get(gidArg) ?? pickedBot.gl.get(groupId))
+          : undefined
+        const fallbackGroupName = `群${groupId}`
+        const resolvedGroupName = [
+          group.group_name,
+          group.name,
+          group.info?.group_name,
+          group.info?.name,
+          glEntry?.group_name,
+          glEntry?.name
+        ].find((v): v is string => typeof v === 'string' && v.trim() !== '' && v.trim() !== fallbackGroupName)?.trim() ?? fallbackGroupName
         return {
-          groupName: typeof group.name === 'string' && group.name.trim() !== '' ? group.name.trim() : `群${groupId}`,
+          groupName: resolvedGroupName,
           history,
           sendImage: async buf => {
             if (typeof seg?.image !== 'function') throw new Error('segment.image unavailable')
@@ -586,7 +652,13 @@ export async function bootstrapGroupMateHost (
       analyzer: {
         adapter: modelPort,
         model: () => normalizedText(config.model, 128),
-        reasoning: () => resolveTierReasoningOptions(config, 'digest')
+        reasoning: () => resolveTierReasoningOptions(config, 'digest'),
+        onUsage: (usage, messageCount) => runtimeLogger.info(Object.freeze({
+          event: 'groupmate.report.usage',
+          messageCount,
+          inputTokens: usage?.inputTokens ?? null,
+          outputTokens: usage?.outputTokens ?? null
+        }))
       },
       renderImage: async html => await renderGroupReportImage(html, {
         manager: dependencies.loadBrowserManager,

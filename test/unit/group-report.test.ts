@@ -563,3 +563,140 @@ test('scheduled report below MIN_SCHEDULED_MESSAGES skips AI, Chromium render, a
     service.close()
   }
 })
+
+test('GroupReportService resolves empty card fallback, upgrades 群友 placeholders, backfills cognition display names, and rejects schemaVersion 1 caches', async t => {
+  const cacheDir = mkdtempSync(path.join(tmpdir(), 'groupmate-report-names-'))
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
+  const redis = new MemoryRedis()
+  const nowMs = Date.parse('2026-12-21T16:10:00.000Z') // Beijing 2026-12-22 00:10
+  const yMs = Date.parse('2026-12-21T06:00:00.000Z')
+  const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+  // Empty card falls back to nickname; placeholder "群友" never overwrites a real name.
+  const deduped = dedupeReportMessages([
+    { userId: '101', speakerName: '群友', text: '第一句', timestampMs: yMs },
+    { userId: '101', speakerName: '小明', text: '第二句', timestampMs: yMs + 1_000 },
+    { userId: '101', speakerName: '群友', text: '第三句', timestampMs: yMs + 2_000 },
+    { userId: '102', speakerName: '群友', text: '回填测试', timestampMs: yMs + 3_000 }
+  ])
+  const stats = computeGroupReportStats('2026-12-21', deduped)
+  assert.equal(stats.topSpeakers.find(s => s.userId === '101')?.name, '小明')
+
+  // Write a legacy schemaVersion 1 cache entry and verify cache.read() ignores it.
+  const { mkdirSync, writeFileSync } = await import('node:fs')
+  const legacyDir = path.join(cacheDir, '90001')
+  mkdirSync(legacyDir, { recursive: true })
+  writeFileSync(path.join(legacyDir, '2026-12-21.json'), JSON.stringify({
+    schemaVersion: 1,
+    groupId: '90001',
+    targetDay: '2026-12-21',
+    groupName: '群90001',
+    stats,
+    analysis: null,
+    html: '',
+    text: 'old-v1',
+    generatedAtMs: nowMs
+  }))
+  writeFileSync(path.join(legacyDir, '2026-12-21.png'), fakePng)
+  const cache = createGroupReportCache(cacheDir)
+  assert.equal(cache.read('90001', '2026-12-21'), null)
+
+  let loadHistoryCalls = 0
+  let releaseHistory: (() => void) | undefined
+  const historyGate = new Promise<void>(resolve => { releaseHistory = resolve })
+  const service = new GroupReportService({
+    redis,
+    cacheDir,
+    config: () => ({ groupReportEnabled: true }),
+    now: () => nowMs,
+    cooldownMs: 0,
+    enableScheduler: false,
+    cognitionStore: {
+      listGroupsWithBuffer: () => [],
+      takeBufferedMessages: () => [],
+      listMemberDisplayNames: () => new Map([['102', '阿华']])
+    },
+    renderImage: async () => fakePng,
+    loadHistory: async () => {
+      loadHistoryCalls += 1
+      if (loadHistoryCalls === 1) await historyGate
+      return [
+        // card is "" (empty string) -> must fall through to nickname "小红"
+        { user_id: 101, sender: { card: '', nickname: '小红' }, raw_message: '你好呀', time: Math.floor(yMs / 1000) },
+        // no card/nickname -> backfilled from cognitionStore as "阿华"
+        { user_id: 102, sender: { card: '', nickname: '' }, raw_message: '晚上好', time: Math.floor((yMs + 1_000) / 1000) },
+        // timeless record -> excluded
+        { user_id: 103, sender: { card: '幽灵' }, raw_message: '无时间戳', time: 0 }
+      ]
+    }
+  })
+  try {
+    const firstPromise = service.runManual({ event: {}, groupId: '90001', groupName: '实测群', targetDay: '2026-12-21' })
+    const secondRes = await service.runManual({ event: {}, groupId: '90001', groupName: '实测群', targetDay: '2026-12-21' })
+    assert.equal(secondRes.kind, 'busy')
+    releaseHistory?.()
+    const firstRes = await firstPromise
+    assert.equal(firstRes.kind, 'ok')
+    if (firstRes.kind === 'ok') {
+      assert.equal(firstRes.report.stats.totalMessages, 2)
+      assert.equal(firstRes.report.stats.topSpeakers.find(s => s.userId === '101')?.name, '小红')
+      assert.equal(firstRes.report.stats.topSpeakers.find(s => s.userId === '102')?.name, '阿华')
+    }
+    assert.equal(loadHistoryCalls, 1)
+
+    // Controller resolves group_name / info.group_name / bot.gl.get(gid).group_name and fails closed on admin check
+    const controller = createYunzaiReportController(service)
+    const deniedReplies: string[] = []
+    await controller.handle({
+      event: {
+        isGroup: true,
+        group_id: '90001',
+        user_id: '301',
+        sender: { role: 'member' },
+        group: { getMemberMap: async () => { throw new Error('lookup failed') } }
+      },
+      text: '#群聊日报 关闭',
+      replyText: async text => { deniedReplies.push(text) },
+      replyImage: async () => undefined
+    })
+    assert.match(deniedReplies[0] ?? '', /仅群管理员/)
+    assert.equal(await service.isGroupEnabled('90001'), true)
+
+    let capturedName = ''
+    const nameService = new GroupReportService({
+      redis,
+      cacheDir,
+      config: () => ({ groupReportEnabled: true }),
+      now: () => nowMs,
+      cooldownMs: 0,
+      enableScheduler: false,
+      loadHistory: async () => [
+        { user_id: 101, sender: { nickname: '小红' }, raw_message: 'hi', time: Math.floor(yMs / 1000) }
+      ],
+      renderImage: async html => {
+        capturedName = html
+        return fakePng
+      }
+    })
+    try {
+      const nameController = createYunzaiReportController(nameService)
+      await nameController.handle({
+        event: {
+          isGroup: true,
+          group_id: '90009',
+          user_id: '100',
+          isMaster: true,
+          bot: { gl: new Map([[90009, { group_name: 'GL真实群名' }]]) }
+        },
+        text: '#群聊日报 昨天',
+        replyText: async () => undefined,
+        replyImage: async () => undefined
+      })
+      assert.match(capturedName, /GL真实群名/)
+    } finally {
+      nameService.close()
+    }
+  } finally {
+    service.close()
+  }
+})

@@ -1,4 +1,5 @@
 import fs from 'fs'
+import crypto from 'crypto'
 import { resolvePluginPath } from '../dist/runtime/plugin-context.js'
 import {
   resolveForwardToolDetailsSetting,
@@ -245,6 +246,28 @@ const configJsonPath = resolvePluginPath('config', 'config.json')
 const legacyConfigPath = resolvePluginPath('config', 'config.js')
 const legacyIndexPath = resolvePluginPath('config', 'index.js')
 let config = {}
+let configLoadFailed = false
+
+function writeConfigAtomic (filePath, payload) {
+  const tempPath = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`
+  let fd
+  try {
+    fd = fs.openSync(tempPath, 'w', 0o600)
+    fs.writeFileSync(fd, payload, 'utf8')
+    try { fs.fsyncSync(fd) } catch { /* ignore fsync errors on virtual filesystems */ }
+    fs.closeSync(fd)
+    fd = undefined
+    fs.renameSync(tempPath, filePath)
+    try { fs.chmodSync(filePath, 0o600) } catch { /* ignore chmod errors */ }
+  } catch (err) {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd) } catch { /* ignore close error */ }
+    }
+    try { if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath) } catch { /* ignore cleanup error */ }
+    throw err
+  }
+}
+
 if (fs.existsSync(configJsonPath)) {
   const fullPath = fs.realpathSync(configJsonPath)
   const data = fs.readFileSync(fullPath)
@@ -252,7 +275,8 @@ if (fs.existsSync(configJsonPath)) {
     try {
       config = JSON.parse(data)
     } catch (e) {
-      logger.error('chatgpt插件读取配置文件出错，请检查config/config.json格式，将忽略用户配置转为使用默认配置', e)
+      configLoadFailed = true
+      logger.error('chatgpt插件读取配置文件出错，请检查config/config.json格式，将忽略用户配置转为使用默认配置（拒绝自动覆盖原文件）', e)
       logger.warn('chatgpt插件即将使用默认配置')
     }
   }
@@ -263,7 +287,7 @@ if (fs.existsSync(configJsonPath)) {
   try {
     logger.warn('[ChatGPT-Plugin]发现旧版本config.js文件，正在读取其内容并转换为新版本config.json文件')
     // 读取其内容，生成config.json
-    fs.writeFileSync(configJsonPath, JSON.stringify(config, null, 2))
+    writeConfigAtomic(configJsonPath, JSON.stringify(config, null, 2))
     // 删掉config.js
     fs.unlinkSync(legacyConfigPath)
     logger.info('[ChatGPT-Plugin]配置文件转换处理完成')
@@ -277,7 +301,7 @@ if (fs.existsSync(configJsonPath)) {
   try {
     logger.warn('[ChatGPT-Plugin]发现旧版本config.js文件，正在读取其内容并转换为新版本config.json文件')
     // 读取其内容，生成config.json
-    fs.writeFileSync(configJsonPath, JSON.stringify(config, null, 2))
+    writeConfigAtomic(configJsonPath, JSON.stringify(config, null, 2))
     // index.js
     fs.unlinkSync(legacyIndexPath)
     logger.info('[ChatGPT-Plugin]配置文件转换处理完成')
@@ -299,19 +323,49 @@ config.version = defaultConfig.version
 // const latestTag = execSync(`git -C ${resolvePluginPath()} describe --tags --abbrev=0`).toString().trim()
 // config.version = latestTag
 
+export function applyConfigPatch (patch) {
+  if (patch === null || typeof patch !== 'object') return false
+  if (configLoadFailed) {
+    logger.error('GroupMate 拒绝写盘：启动时 config/config.json 解析失败，请先修复配置文件格式后重启。')
+    return false
+  }
+  const entries = Object.entries(patch)
+  if (entries.length === 0) return true
+  const candidate = { ...config }
+  for (const [key, value] of entries) {
+    candidate[key] = value
+  }
+  const change = selectPersistedConfig(candidate, defaultConfig)
+  try {
+    writeConfigAtomic(configJsonPath, JSON.stringify(change, null, 2))
+  } catch (err) {
+    logger.error(err)
+    return false
+  }
+  for (const [key, value] of entries) {
+    config[key] = value
+  }
+  return true
+}
+
 export const Config = new Proxy(config, {
   get (target, property) {
     return target[property]
   },
   set (target, property, value) {
-    target[property] = value
-    const change = selectPersistedConfig(target, defaultConfig)
+    if (configLoadFailed) {
+      logger.error('GroupMate 拒绝写盘：启动时 config/config.json 解析失败，请先修复配置文件格式后重启。')
+      return false
+    }
+    const candidate = { ...target, [property]: value }
+    const change = selectPersistedConfig(candidate, defaultConfig)
     try {
-      fs.writeFileSync(configJsonPath, JSON.stringify(change, null, 2), { flag: 'w' })
+      writeConfigAtomic(configJsonPath, JSON.stringify(change, null, 2))
     } catch (err) {
       logger.error(err)
       return false
     }
+    target[property] = value
     return true
   }
 })

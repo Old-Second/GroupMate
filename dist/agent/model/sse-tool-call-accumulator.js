@@ -6,10 +6,15 @@ const CALL_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 const TOOL_NAME = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_TOOL_CALL_INDEX = 255;
 function mergeStableValue(current, next, reason) {
-    if (next === undefined)
+    if (next === undefined || next === null)
         return current;
-    if (typeof next !== 'string' || next.length === 0)
+    if (typeof next !== 'string')
         throw modelProtocolError(reason);
+    if (next.length === 0) {
+        if (current !== undefined)
+            return current;
+        throw modelProtocolError(reason);
+    }
     if (current !== undefined && current !== next)
         throw modelProtocolError(reason);
     return next;
@@ -98,7 +103,7 @@ export class SseToolCallAccumulator {
     }
 }
 export function normalizeCompleteToolCalls(value) {
-    if (value === undefined)
+    if (value === undefined || value === null)
         return Object.freeze([]);
     if (!Array.isArray(value))
         throw modelProtocolError('invalid_tool_calls');

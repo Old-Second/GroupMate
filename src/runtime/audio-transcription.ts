@@ -81,11 +81,27 @@ export function detectDeepSeekAudioFormat (bytes: Uint8Array): {
 
 async function defaultReadLocalFile (localPath: string): Promise<Uint8Array> {
   const cleaned = localPath.replace(/^file:\/\//, '')
-  const stat = await fs.stat(cleaned)
+  if (cleaned === '' || cleaned.includes('\0')) {
+    throw new Error('audio file path invalid')
+  }
+  const resolved = await fs.realpath(cleaned)
+  const tmpReal = await fs.realpath(os.tmpdir()).catch(() => os.tmpdir())
+  const cwdReal = await fs.realpath(process.cwd()).catch(() => process.cwd())
+  const allowedRoots = [
+    tmpReal,
+    path.join(cwdReal, 'data'),
+    path.join(cwdReal, 'plugins', 'GroupMate', 'data')
+  ]
+  const inAllowed = allowedRoots.some(root => resolved === root || resolved.startsWith(root + path.sep)) ||
+    /\/(?:nt_data|ntqq|llbot|Napcat|QQ)\//i.test(resolved)
+  if (!inAllowed) {
+    throw new Error('audio file path outside allowed directories')
+  }
+  const stat = await fs.stat(resolved)
   if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_DEEPSEEK_AUDIO_BYTES) {
     throw new Error('audio file size invalid')
   }
-  return new Uint8Array(await fs.readFile(cleaned))
+  return new Uint8Array(await fs.readFile(resolved))
 }
 
 async function defaultTranscodeToWav (inputBytes: Uint8Array, signal?: AbortSignal): Promise<Uint8Array | null> {
@@ -97,7 +113,11 @@ async function defaultTranscodeToWav (inputBytes: Uint8Array, signal?: AbortSign
     await fs.writeFile(inPath, inputBytes)
     await execFileAsync(
       'ffmpeg',
-      ['-hide_banner', '-loglevel', 'error', '-y', '-i', inPath, '-ac', '1', '-ar', '16000', '-f', 'wav', outPath],
+      [
+        '-hide_banner', '-loglevel', 'error', '-y', '-i', inPath,
+        '-vn', '-sn', '-dn', '-t', '300', '-fs', String(MAX_DEEPSEEK_AUDIO_BYTES),
+        '-ac', '1', '-ar', '16000', '-f', 'wav', outPath
+      ],
       { timeout: FFMPEG_TIMEOUT_MS, ...(signal === undefined ? {} : { signal }) }
     )
     const stat = await fs.stat(outPath)
@@ -118,7 +138,12 @@ async function loadAudioBytes (
 ): Promise<Uint8Array | null> {
   const readLocal = deps.readLocalFile ?? defaultReadLocalFile
   if (source.startsWith('base64://')) {
-    const buf = Buffer.from(source.slice('base64://'.length), 'base64')
+    const raw = source.slice('base64://'.length)
+    // Reject oversized base64 payloads before allocating the decoded Buffer.
+    if (raw.length === 0 || raw.length > Math.ceil(MAX_DEEPSEEK_AUDIO_BYTES * 4 / 3) + 64) {
+      return null
+    }
+    const buf = Buffer.from(raw, 'base64')
     return buf.byteLength > 0 && buf.byteLength <= MAX_DEEPSEEK_AUDIO_BYTES ? new Uint8Array(buf) : null
   }
   if (/^https?:\/\//i.test(source)) {
@@ -158,7 +183,15 @@ async function resolveRecordBytes (
 
   if (sendApi !== undefined && segment.file !== undefined && segment.file !== '') {
     try {
-      const response = await sendApi.call(bot, 'get_record', { file: segment.file, out_format: 'wav' })
+      const timeout = AbortSignal.timeout(10_000)
+      const combined = signal !== undefined ? AbortSignal.any([signal, timeout]) : timeout
+      const response = await Promise.race([
+        sendApi.call(bot, 'get_record', { file: segment.file, out_format: 'wav' }),
+        new Promise<null>(resolve => {
+          if (combined.aborted) { resolve(null); return }
+          combined.addEventListener('abort', () => resolve(null), { once: true })
+        })
+      ])
       const data = isRecord(response) && isRecord(response.data) ? response.data : (isRecord(response) ? response : {})
       const candidates = [data.base64, data.file, data.url].filter((v): v is string => typeof v === 'string' && v.trim() !== '')
       for (const candidate of candidates) {

@@ -51,7 +51,7 @@ export function assessDisk (free: number | null, yesterday: number | null, budge
   const stop = free < 3 * GiB || (valid(cost) && free < cost)
   const forecast = valid(yesterday) && yesterday > free && free - (yesterday - free) * 3 <= 3 * GiB
   return {
-    state: stop ? 'stop' : free < 6 * GiB || forecast ? 'warn' : 'ok',
+    state: stop ? 'stop' : free < 5 * GiB || forecast ? 'warn' : 'ok',
     deployment: stop || (budget && !valid(cost)) ? 'hold' : valid(cost) ? 'allow' : 'unassessed'
   } as const
 }

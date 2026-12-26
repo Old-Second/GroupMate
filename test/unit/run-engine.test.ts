@@ -4815,6 +4815,27 @@ test('response authority denial preserves provider usage and blocks derived tool
   assert.equal(h.adapter.requests.length, 1)
 })
 
+test('tool boundary authorization_changed aborts run without dispatching the tool', async () => {
+  const h = harness([modelTools([toolCall(0, 'tool-denied', 'sideEffect')])], {
+    checkBoundary: async boundary => {
+      if (boundary === 'tool') {
+        throw new AgentError({
+          code: 'authorization_changed',
+          stage: 'test.authority',
+          retryable: false,
+          userMessage: '权限变化'
+        })
+      }
+    }
+  })
+  const result = await h.engine.start(h.input)
+  assert.equal(result.kind, 'failed')
+  if (result.kind === 'failed') {
+    assert.equal(result.error.code, 'authorization_changed')
+  }
+  assert.deepEqual(h.tools.startedCalls, [])
+})
+
 
 test('semantic summary reserves before dispatch, shares run usage and cannot call twice', async () => {
   let attempts = 0

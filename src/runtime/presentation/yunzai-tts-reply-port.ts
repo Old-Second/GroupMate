@@ -164,7 +164,7 @@ function normalizedText (value: unknown, maximum?: number): string | null {
 }
 
 function normalizedMode (value: unknown): TtsMode | null {
-  return value === 'vits-uma-genshin-honkai' || value === 'azure' || value === 'voicevox'
+  return value === 'vits-uma-genshin-honkai' || value === 'azure' || value === 'voicevox' || value === 'deepseek'
     ? value
     : null
 }
@@ -227,10 +227,11 @@ function projectedBackendResult (value: unknown): TtsSynthesisResult | null {
 }
 
 function raceBackend (
-  invoke: () => Promise<TtsSynthesisResult>,
+  invoke: (dispatchSignal: AbortSignal) => Promise<TtsSynthesisResult>,
   signal: AbortSignal | undefined
 ): Promise<BackendRace> {
   return new Promise(resolve => {
+    const controller = new AbortController()
     let settled = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const finish = (result: BackendRace): void => {
@@ -240,14 +241,18 @@ function raceBackend (
       signal?.removeEventListener('abort', onAbort)
       resolve(result)
     }
-    const onAbort = (): void => finish(Object.freeze({ kind: 'abort' }))
+    const onAbort = (): void => {
+      controller.abort(signal?.reason)
+      finish(Object.freeze({ kind: 'abort' }))
+    }
     signal?.addEventListener('abort', onAbort, { once: true })
-    timer = setTimeout(
-      () => finish(Object.freeze({ kind: 'timeout' })),
-      TTS_SYNTHESIS_TIMEOUT_MS
-    )
+    timer = setTimeout(() => {
+      controller.abort(new DOMException('tts synthesis timed out', 'TimeoutError'))
+      finish(Object.freeze({ kind: 'timeout' }))
+    }, TTS_SYNTHESIS_TIMEOUT_MS)
+    timer.unref?.()
     try {
-      void invoke().then(
+      void invoke(controller.signal).then(
         value => finish(Object.freeze({ kind: 'fulfilled', value })),
         () => finish(Object.freeze({ kind: 'exception' }))
       )
@@ -322,9 +327,9 @@ export function createYunzaiTtsReplyPort (input: {
           recordEncoding
         })
         const raced = await raceBackend(
-          async () => {
+          async dispatchSignal => {
             backendDispatched = true
-            return await input.backend.synthesize(safeInput, signal)
+            return await input.backend.synthesize(safeInput, dispatchSignal)
           },
           signal
         )

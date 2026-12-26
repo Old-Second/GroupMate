@@ -104,6 +104,7 @@ export async function resolveToolRuntimeFacts(source, target, signal = new Abort
     const actorGroupRole = role(source.actorGroupRole, 'actor group role');
     let targetExists = normalizedTarget.kind === 'none';
     let targetRole = 'none';
+    let resolvedTargetUserId = null;
     if (normalizedTarget.kind !== 'none') {
         if (source.lookupTarget === undefined)
             throw new TypeError('target lookup is unavailable');
@@ -113,8 +114,12 @@ export async function resolveToolRuntimeFacts(source, target, signal = new Abort
             throw new TypeError('target existence is invalid');
         targetExists = resolved.exists;
         targetRole = role(resolved.role, 'target role');
+        if (typeof resolved.userId === 'string' && resolved.userId.length > 0 &&
+            resolved.userId.length <= 128 && !/[\u0000-\u001f\u007f]/.test(resolved.userId)) {
+            resolvedTargetUserId = resolved.userId;
+        }
     }
-    const userId = targetUserId(normalizedTarget);
+    const userId = targetUserId(normalizedTarget) ?? resolvedTargetUserId;
     return Object.freeze({
         botId,
         actor: actorWithMaster,
@@ -124,6 +129,9 @@ export async function resolveToolRuntimeFacts(source, target, signal = new Abort
         actorGroupRole,
         targetRole,
         targetIsBotMaster: userId === null ? false : masters.has(userId),
-        targetExists
+        targetExists,
+        ...(normalizedTarget.kind === 'message' && resolvedTargetUserId !== null
+            ? { targetUserId: resolvedTargetUserId }
+            : {})
     });
 }

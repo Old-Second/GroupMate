@@ -1,9 +1,11 @@
 import { MODEL_TASK_POLICIES, resolveTaskOutputLimit } from '../reasoning-tier.js';
 import { isSensitiveCognitionText } from '../cognition/cognition-digester.js';
+import { isPlaceholderSpeakerName } from '../common-text-helpers.js';
 import { beijingParts } from './group-report-stats.js';
 const DEFAULT_TIMEOUT_MS = 45_000;
 const MIN_MESSAGES_FOR_LLM = 8;
 const MAX_PROMPT_MESSAGES = 360;
+const MAX_PROMPT_CHARS = 18_000;
 function sampleMessagesAcrossDay(messages, maxCount) {
     if (messages.length <= maxCount)
         return messages;
@@ -75,23 +77,36 @@ export async function analyzeGroupReport(messages, options) {
     const aliasToName = new Map();
     let nextAlias = 1;
     for (const msg of sampled) {
+        const cleanName = clampChars(msg.speakerName, 20);
         if (!userToAlias.has(msg.userId)) {
             const alias = `u${nextAlias++}`;
             userToAlias.set(msg.userId, alias);
-            aliasToName.set(alias, clampChars(msg.speakerName, 20) || alias);
+            aliasToName.set(alias, isPlaceholderSpeakerName(cleanName) ? '群友' : cleanName);
         }
-        else if (msg.speakerName.trim() !== '') {
-            aliasToName.set(userToAlias.get(msg.userId), clampChars(msg.speakerName, 20));
+        else if (!isPlaceholderSpeakerName(cleanName)) {
+            aliasToName.set(userToAlias.get(msg.userId), cleanName);
         }
     }
-    const lines = sampled.map(msg => {
+    const nameToAlias = new Map();
+    for (const [alias, name] of aliasToName.entries()) {
+        if (!isPlaceholderSpeakerName(name) && !nameToAlias.has(name)) {
+            nameToAlias.set(name, alias);
+        }
+    }
+    const lines = [];
+    let promptChars = 0;
+    for (const msg of sampled) {
         const alias = userToAlias.get(msg.userId);
         const name = aliasToName.get(alias);
         const parts = beijingParts(msg.timestampMs);
         const hh = String(parts.hour).padStart(2, '0');
         const mi = String(parts.minute).padStart(2, '0');
-        return `[${hh}:${mi}] ${name}(${alias}): ${clampChars(msg.text, 120)}`;
-    });
+        const line = `[${hh}:${mi}] ${name}(${alias}): ${clampChars(msg.text, 120)}`;
+        if (lines.length > 0 && promptChars + line.length + 1 > MAX_PROMPT_CHARS)
+            break;
+        lines.push(line);
+        promptChars += line.length + 1;
+    }
     const reasoning = options.reasoning?.() ?? Object.freeze({ enabled: false });
     const outputLimit = resolveTaskOutputLimit('group_report', reasoning);
     const request = Object.freeze({
@@ -115,6 +130,7 @@ export async function analyzeGroupReport(messages, options) {
     timer.unref?.();
     try {
         const turn = await options.adapter.complete(request, controller.signal);
+        options.onUsage?.(turn.usage, lines.length);
         if (turn.refusal !== undefined || typeof turn.text !== 'string' || turn.text.trim() === '') {
             return null;
         }
@@ -144,7 +160,9 @@ export async function analyzeGroupReport(messages, options) {
                     continue;
                 const rec = raw;
                 const alias = typeof rec.alias === 'string' ? rec.alias.trim() : '';
-                const speaker = aliasToName.get(alias) ?? safeField(rec.speaker, 24);
+                const rawSpeaker = safeField(rec.speaker, 24);
+                const speaker = aliasToName.get(alias) ??
+                    (rawSpeaker !== '' && !/^u\d+$/.test(rawSpeaker) ? rawSpeaker : '');
                 const quote = safeField(rec.quote, 120);
                 if (speaker !== '' && quote !== '') {
                     quotes.push(Object.freeze({ speaker, quote }));
@@ -160,12 +178,16 @@ export async function analyzeGroupReport(messages, options) {
                 if (raw === null || typeof raw !== 'object' || Array.isArray(raw))
                     continue;
                 const rec = raw;
-                const alias = typeof rec.alias === 'string' ? rec.alias.trim() : '';
-                const name = aliasToName.get(alias) ?? '';
+                const rawAlias = typeof rec.alias === 'string' ? rec.alias.trim() : '';
+                const rawName = safeField(rec.name, 24);
+                const matchedAlias = aliasToName.has(rawAlias)
+                    ? rawAlias
+                    : (nameToAlias.get(rawAlias) ?? nameToAlias.get(rawName) ?? '');
+                const name = matchedAlias !== '' ? aliasToName.get(matchedAlias) : '';
                 const title = safeField(rec.title, 16);
                 const reason = safeField(rec.reason, 48);
-                if (name !== '' && title !== '' && !seenTitleUsers.has(alias)) {
-                    seenTitleUsers.add(alias);
+                if (name !== '' && title !== '' && !seenTitleUsers.has(matchedAlias)) {
+                    seenTitleUsers.add(matchedAlias);
                     titles.push(Object.freeze({ name, title, reason }));
                     if (titles.length >= 4)
                         break;

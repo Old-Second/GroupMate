@@ -7,7 +7,7 @@ import { PolicyFetch, type PolicyResponse } from '../runtime/tools/policy-fetch.
 
 export const jsonContentTypes = ['application/json'] as const
 export const webContentTypes = [
-  'text/html', 'text/plain', 'application/json', 'application/xml', 'text/xml'
+  'text/html', 'application/xhtml+xml', 'text/plain', 'application/json', 'application/xml', 'text/xml'
 ] as const
 
 export function clampInteger (value: unknown, minimum: number, maximum: number, fallback: number): number {

@@ -519,3 +519,37 @@ test('isolates write failures and reports fixed metadata no more than once per m
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('prunes oldest files even when operationRoot changes across symlinked or reopened dirs', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'groupmate-disk-log-root-'))
+  const directory = path.join(root, 'logs')
+  try {
+    await mkdir(directory)
+    await writeFile(path.join(directory, 'groupmate-2026-07-15.0001.jsonl'), 'a'.repeat(220))
+    await writeFile(path.join(directory, 'groupmate-2026-07-16.0001.jsonl'), 'b'.repeat(220))
+    const failures: unknown[] = []
+    const log = new GroupMateDiskLog({
+      directory,
+      trustedRoot: root,
+      now: () => new Date(FIXED_TIMESTAMP),
+      limits: {
+        retentionMs: 10 * 24 * 60 * 60 * 1_000,
+        maxDirectoryBytes: 500
+      },
+      onFailure: failure => { failures.push(failure) }
+    })
+    log.record({ type: 'fixture', payload: { text: 'first' } })
+    await log.drain()
+    // Simulate a second flush where the directory is re-opened on a fresh handle.
+    log.record({ type: 'fixture', payload: { text: 'c'.repeat(160) } })
+    await log.drain()
+    assert.deepEqual(failures, [])
+    const files = await logFiles(directory)
+    const bytes = (await Promise.all(files.map(async file => (
+      await stat(path.join(directory, file))).size))).reduce((total, size) => total + size, 0)
+    assert.ok(bytes <= 500)
+    assert.ok(!files.includes('groupmate-2026-07-15.0001.jsonl'))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

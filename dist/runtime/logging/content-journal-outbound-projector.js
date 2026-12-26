@@ -11,7 +11,7 @@ const MEDIA = new Set([
     'text', 'picture', 'voice', 'forward', 'video', 'music', 'dice', 'rps'
 ]);
 const DELIVERY_CODES = new Set([
-    'invalid_target', 'invalid_part', 'aborted_before_dispatch', 'host_rejected',
+    'invalid_target', 'invalid_part', 'authorization_changed', 'aborted_before_dispatch', 'host_rejected',
     'host_exception_after_dispatch', 'host_timeout_after_dispatch',
     'host_abort_after_dispatch', 'unknown_host_result'
 ]);
@@ -80,12 +80,16 @@ function projectResource(value, budget) {
         return { kind: input.kind, mimeType, byteLength };
     }
     if (input.kind === 'local_path') {
-        exactKeys(input, [...commonKeys, 'path'], [...commonKeys, 'path'], 'outbound local resource');
+        exactKeys(input, [...commonKeys, 'path', 'asface'], [...commonKeys, 'path'], 'outbound local resource');
+        if (input.asface !== undefined && typeof input.asface !== 'boolean') {
+            throw new TypeError('outbound local resource asface is invalid');
+        }
         return {
             kind: input.kind,
             path: projectedText(input.path, 'outbound resource path', budget),
             mimeType,
-            byteLength
+            byteLength,
+            ...(input.asface === undefined ? {} : { asface: input.asface })
         };
     }
     if (input.kind !== 'remote_url')

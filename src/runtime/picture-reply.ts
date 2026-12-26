@@ -16,11 +16,14 @@ import type { GroupMatePictureRenderer } from './presentation/groupmate-picture-
 import {
   citationForwardPart,
   plainTextPart,
-  reasoningForwardPart
+  reasoningForwardPart,
+  splitLongQqText,
+  textPart
 } from './presentation/text-presentation.js'
 import {
   deliverWithDefiniteRetry,
   type OutboundPart,
+  type SafeTextAtom,
   type YunzaiOutboundPort,
   type YunzaiOutboundPortFactory
 } from './presentation/yunzai-outbound-port.js'
@@ -33,6 +36,7 @@ export interface PictureReplyPresentationInput {
   readonly settings: PicturePresentationSettings
   readonly quoteMessageId?: string
   readonly signal?: AbortSignal
+  readonly convertText?: (text: string) => Promise<readonly SafeTextAtom[]>
 }
 
 function frozenResult (
@@ -82,7 +86,13 @@ async function presentTextFallback (
   if (citations.length > 0) {
     children.push(await deliverPart(port, citationForwardPart(citations), input))
   }
-  children.push(await deliverPart(port, plainTextPart(input.text), input, true))
+  const textChunks = splitLongQqText(input.text, 3_500)
+  for (const chunk of textChunks) {
+    const part = input.convertText === undefined
+      ? plainTextPart(chunk)
+      : textPart(await input.convertText(chunk))
+    children.push(await deliverPart(port, part, input, true))
+  }
   const reasoning = input.reasoningView === null
     ? undefined
     : normalizeReasoningView(input.reasoningView)

@@ -117,7 +117,7 @@ test('JSONL projections exclude content, targets, identifiers, retries, partial 
 test('disk thresholds, three-day forecast and deployment reserve use exact byte boundaries', () => {
   const cost = { staging: GiB, runtimeCopy: 2 * GiB, rollback: 4 * GiB }
   for (const d of [-1, 0, 1]) {
-    assert.equal(assessDisk(6 * GiB + d, null).state, d < 0 ? 'warn' : 'ok')
+    assert.equal(assessDisk(5 * GiB + d, null).state, d < 0 ? 'warn' : 'ok')
     assert.equal(assessDisk(3 * GiB + d, null).state, d < 0 ? 'stop' : 'warn')
     assert.equal(assessDisk(7 * GiB + d, null, cost).deployment, d < 0 ? 'hold' : 'allow')
     assert.equal(assessDisk(9 * GiB + d, 11 * GiB + d).state, d <= 0 ? 'warn' : 'ok')

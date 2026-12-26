@@ -71,9 +71,16 @@ export function deleteOnePrompt (name) {
   const stem = promptFileStem(name)
   mkdirs(promptsDirectory)
   let filePath = path.join(promptsDirectory, `${stem}.txt`)
-  fs.unlinkSync(filePath)
+  let deleted = false
+  try {
+    fs.unlinkSync(filePath)
+    deleted = true
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err
+  }
   try {
     let examplePath = path.join(promptsDirectory, `${stem}_example.json`)
     fs.unlinkSync(examplePath)
   } catch (err) {}
+  return deleted
 }

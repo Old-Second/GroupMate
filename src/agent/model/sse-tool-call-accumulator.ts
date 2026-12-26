@@ -23,8 +23,12 @@ function mergeStableValue (
   next: unknown,
   reason: string
 ): string | undefined {
-  if (next === undefined) return current
-  if (typeof next !== 'string' || next.length === 0) throw modelProtocolError(reason)
+  if (next === undefined || next === null) return current
+  if (typeof next !== 'string') throw modelProtocolError(reason)
+  if (next.length === 0) {
+    if (current !== undefined) return current
+    throw modelProtocolError(reason)
+  }
   if (current !== undefined && current !== next) throw modelProtocolError(reason)
   return next
 }
@@ -113,7 +117,7 @@ export class SseToolCallAccumulator {
 }
 
 export function normalizeCompleteToolCalls (value: unknown): readonly NormalizedToolCall[] {
-  if (value === undefined) return Object.freeze([])
+  if (value === undefined || value === null) return Object.freeze([])
   if (!Array.isArray(value)) throw modelProtocolError('invalid_tool_calls')
   const accumulator = new SseToolCallAccumulator()
   value.forEach((item, index) => {

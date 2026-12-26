@@ -1,3 +1,4 @@
+import { clipCodePoints, firstNonEmptyText, isPlaceholderSpeakerName } from '../common-text-helpers.js';
 import { isSensitiveCognitionText } from '../cognition/cognition-digester.js';
 import { analyzeGroupReport } from './group-report-analyzer.js';
 import { buildGroupReportHtml, formatGroupReportText } from './group-report-renderer.js';
@@ -11,6 +12,7 @@ const SCHEDULER_INTERVAL_MS = 5 * 60_000;
 const MIN_SCHEDULED_MESSAGES = 15;
 const MAX_BUFFERED_READ = 5_000;
 const MAX_TRACKED_GROUPS = 128;
+const MAX_MANUAL_REPORT_AGE_DAYS = 30;
 const DAY_MS = 86_400_000;
 const MAX_CACHE_REPLAY_COOLDOWN_MS = 5_000;
 const MIN_ANALYZER_MESSAGES = 8;
@@ -63,7 +65,7 @@ function extractRawHistoryText(item) {
         return item.msg.replace(/\s+/gu, ' ').trim();
     return '';
 }
-function normalizeOneBotHistory(history, fallbackNowMs) {
+function normalizeOneBotHistory(history) {
     const out = [];
     for (const raw of history) {
         if (raw === null || typeof raw !== 'object')
@@ -79,10 +81,10 @@ function normalizeOneBotHistory(history, fallbackNowMs) {
         if (text === '' || text.startsWith('#') || isSensitiveCognitionText(text))
             continue;
         const rawTime = Number(rec.time);
-        const timestampMs = Number.isFinite(rawTime) && rawTime > 0
-            ? (rawTime < 1e12 ? Math.floor(rawTime * 1_000) : Math.floor(rawTime))
-            : fallbackNowMs;
-        const speakerName = String(sender.card ?? sender.nickname ?? rec.nickname ?? '').trim().slice(0, 24) || '群友';
+        if (!Number.isFinite(rawTime) || rawTime <= 0)
+            continue;
+        const timestampMs = rawTime < 1e12 ? Math.floor(rawTime * 1_000) : Math.floor(rawTime);
+        const speakerName = clipCodePoints(firstNonEmptyText(sender.card, sender.nickname, rec.nickname), 24) || '群友';
         out.push(Object.freeze({
             userId,
             speakerName,
@@ -244,46 +246,72 @@ export class GroupReportService {
         }
         return { ok: true, waitSeconds: 0 };
     }
+    async #generateReportUnlocked(input) {
+        const g = normalizeId(input.groupId);
+        if (input.markManualCooldown === true) {
+            setBoundedTimestamp(this.#lastManualMs, g, this.#now());
+        }
+        const nowMs = this.#now();
+        const buffered = this.#cognitionStore?.takeBufferedMessages(g, MAX_BUFFERED_READ) ?? [];
+        const bufferedNormalized = buffered
+            .filter(m => !isSensitiveCognitionText(m.text))
+            .map(m => Object.freeze({
+            userId: m.userId,
+            speakerName: clipCodePoints(firstNonEmptyText(m.speakerName), 24) || '群友',
+            text: m.text,
+            timestampMs: m.observedAtMs
+        }));
+        const historyNormalized = normalizeOneBotHistory(input.history);
+        const merged = dedupeReportMessages([...bufferedNormalized, ...historyNormalized]);
+        const rawDayMessages = filterMessagesForBeijingDay(input.targetDay, merged);
+        // Prefer any real speaker name seen across the day, then backfill remaining placeholders from cognition profiles.
+        const bestNameByUser = new Map();
+        for (const msg of rawDayMessages) {
+            if (!isPlaceholderSpeakerName(msg.speakerName)) {
+                bestNameByUser.set(msg.userId, msg.speakerName);
+            }
+        }
+        const hasMissing = rawDayMessages.some(m => !bestNameByUser.has(m.userId));
+        if (hasMissing && typeof this.#cognitionStore?.listMemberDisplayNames === 'function') {
+            const profileNames = this.#cognitionStore.listMemberDisplayNames(g);
+            for (const [uid, displayName] of profileNames.entries()) {
+                if (!bestNameByUser.has(uid) && !isPlaceholderSpeakerName(displayName)) {
+                    bestNameByUser.set(uid, clipCodePoints(displayName, 24));
+                }
+            }
+        }
+        const dayMessages = Object.freeze(rawDayMessages.map(msg => {
+            const resolved = bestNameByUser.get(msg.userId);
+            return resolved !== undefined && resolved !== msg.speakerName
+                ? Object.freeze({ ...msg, speakerName: resolved })
+                : msg;
+        }));
+        const stats = computeGroupReportStats(input.targetDay, dayMessages);
+        if (input.minMessages !== undefined && stats.totalMessages < input.minMessages) {
+            return Object.freeze({ stats, analysis: null, html: '', text: '', image: null });
+        }
+        const analysis = this.#analyzer !== undefined && dayMessages.length > 0
+            ? await analyzeGroupReport(dayMessages, this.#analyzer)
+            : null;
+        const html = buildGroupReportHtml({ groupName: input.groupName, stats, analysis });
+        const text = formatGroupReportText({ groupName: input.groupName, stats, analysis });
+        const image = this.#renderImage !== undefined
+            ? await this.#renderImage(html).catch(() => null)
+            : null;
+        const report = Object.freeze({ stats, analysis, html, text, image });
+        if (input.persistFinalCache === true && dayMessages.length > 0 && this.#cache !== undefined &&
+            this.#isCacheableFinalReport(input.targetDay, report)) {
+            this.#cache.write(g, input.targetDay, input.groupName, report, nowMs);
+        }
+        return report;
+    }
     async generateReport(input) {
         const g = normalizeId(input.groupId);
         if (g === '' || this.#inFlight.has(g))
             return null;
         this.#inFlight.add(g);
         try {
-            if (input.markManualCooldown === true) {
-                setBoundedTimestamp(this.#lastManualMs, g, this.#now());
-            }
-            const nowMs = this.#now();
-            const buffered = this.#cognitionStore?.takeBufferedMessages(g, MAX_BUFFERED_READ) ?? [];
-            const bufferedNormalized = buffered
-                .filter(m => !isSensitiveCognitionText(m.text))
-                .map(m => Object.freeze({
-                userId: m.userId,
-                speakerName: m.speakerName || '群友',
-                text: m.text,
-                timestampMs: m.observedAtMs
-            }));
-            const historyNormalized = normalizeOneBotHistory(input.history, nowMs);
-            const merged = dedupeReportMessages([...bufferedNormalized, ...historyNormalized]);
-            const dayMessages = filterMessagesForBeijingDay(input.targetDay, merged);
-            const stats = computeGroupReportStats(input.targetDay, dayMessages);
-            if (input.minMessages !== undefined && stats.totalMessages < input.minMessages) {
-                return Object.freeze({ stats, analysis: null, html: '', text: '', image: null });
-            }
-            const analysis = this.#analyzer !== undefined && dayMessages.length > 0
-                ? await analyzeGroupReport(dayMessages, this.#analyzer)
-                : null;
-            const html = buildGroupReportHtml({ groupName: input.groupName, stats, analysis });
-            const text = formatGroupReportText({ groupName: input.groupName, stats, analysis });
-            const image = this.#renderImage !== undefined
-                ? await this.#renderImage(html).catch(() => null)
-                : null;
-            const report = Object.freeze({ stats, analysis, html, text, image });
-            if (input.persistFinalCache === true && input.history.length > 0 && this.#cache !== undefined &&
-                this.#isCacheableFinalReport(input.targetDay, report)) {
-                this.#cache.write(g, input.targetDay, input.groupName, report, nowMs);
-            }
-            return report;
+            return await this.#generateReportUnlocked(input);
         }
         finally {
             this.#inFlight.delete(g);
@@ -310,24 +338,35 @@ export class GroupReportService {
                 return { kind: 'ok', report: cached, fromCache: true };
             }
         }
+        const oldestAllowedDay = beijingDayString(this.#now() - MAX_MANUAL_REPORT_AGE_DAYS * DAY_MS);
+        if (input.targetDay < oldestAllowedDay) {
+            return { kind: 'too_old' };
+        }
         const gate = this.canRunManual(g);
         if (!gate.ok)
             return { kind: 'cooldown', waitSeconds: gate.waitSeconds };
-        await this.#trackGroup(g);
-        const history = this.#loadHistory !== undefined
-            ? await this.#loadHistory(input.event, input.targetDay).catch(() => [])
-            : [];
-        const report = await this.generateReport({
-            groupId: g,
-            groupName: input.groupName,
-            targetDay: input.targetDay,
-            history,
-            markManualCooldown: true,
-            persistFinalCache: isFinalizedDay
-        });
-        if (report === null)
+        // Lock BEFORE loadHistory to prevent concurrent RPC/RAM stampedes.
+        if (this.#inFlight.has(g))
             return { kind: 'busy' };
-        return { kind: 'ok', report, fromCache: false };
+        this.#inFlight.add(g);
+        try {
+            await this.#trackGroup(g);
+            const history = this.#loadHistory !== undefined
+                ? await this.#loadHistory(input.event, input.targetDay).catch(() => [])
+                : [];
+            const report = await this.#generateReportUnlocked({
+                groupId: g,
+                groupName: input.groupName,
+                targetDay: input.targetDay,
+                history,
+                markManualCooldown: true,
+                persistFinalCache: isFinalizedDay && history.length > 0
+            });
+            return { kind: 'ok', report, fromCache: false };
+        }
+        finally {
+            this.#inFlight.delete(g);
+        }
     }
     async #listCandidateGroups() {
         const defaults = this.#globalDefaults();
@@ -364,7 +403,9 @@ export class GroupReportService {
         const nowMs = this.#now();
         const bj = beijingParts(nowMs);
         const defaults = this.#globalDefaults();
-        if (bj.hour !== defaults.autoHour || bj.minute < 5)
+        const inPrimarySlot = bj.hour === defaults.autoHour && bj.minute >= 5;
+        const inCatchupSlot = defaults.autoHour < 23 && bj.hour === defaults.autoHour + 1;
+        if (!inPrimarySlot && !inCatchupSlot)
             return 0;
         const targetDay = beijingDayString(nowMs - DAY_MS);
         this.#schedulingInFlight = true;
@@ -374,59 +415,67 @@ export class GroupReportService {
             for (const groupId of groups) {
                 if (this.#closed)
                     break;
+                if (this.#inFlight.has(groupId))
+                    continue;
                 if (!(await this.isGroupEnabled(groupId)))
                     continue;
                 const sentKey = `${REPORT_SENT_PREFIX}${groupId}:${targetDay}`;
                 if (await this.#redis.get(sentKey) === '1')
                     continue;
-                const cached = this.#cache?.read(groupId, targetDay) ?? null;
-                const target = await this.#loadScheduledTarget(groupId, targetDay, cached !== null ? { skipHistory: true } : undefined).catch(() => null);
-                if (target === null) {
-                    this.#onDiagnostic?.(Object.freeze({
-                        action: 'scheduled_no_target',
+                this.#inFlight.add(groupId);
+                try {
+                    const cached = this.#cache?.read(groupId, targetDay) ?? null;
+                    const target = await this.#loadScheduledTarget(groupId, targetDay, cached !== null ? { skipHistory: true } : undefined).catch(() => null);
+                    if (target === null) {
+                        this.#onDiagnostic?.(Object.freeze({
+                            action: 'scheduled_no_target',
+                            targetDay,
+                            fromCache: cached !== null
+                        }));
+                        continue;
+                    }
+                    const report = cached ?? await this.#generateReportUnlocked({
+                        groupId,
+                        groupName: target.groupName,
                         targetDay,
-                        fromCache: cached !== null
-                    }));
-                    continue;
-                }
-                const report = cached ?? await this.generateReport({
-                    groupId,
-                    groupName: target.groupName,
-                    targetDay,
-                    history: target.history,
-                    persistFinalCache: true,
-                    minMessages: MIN_SCHEDULED_MESSAGES
-                });
-                if (report === null || report.stats.totalMessages < MIN_SCHEDULED_MESSAGES) {
+                        history: target.history,
+                        persistFinalCache: true,
+                        minMessages: MIN_SCHEDULED_MESSAGES
+                    });
+                    if (report.stats.totalMessages < MIN_SCHEDULED_MESSAGES) {
+                        this.#onDiagnostic?.(Object.freeze({
+                            action: 'scheduled_below_min',
+                            targetDay,
+                            fromCache: cached !== null,
+                            totalMessages: report.stats.totalMessages
+                        }));
+                        continue;
+                    }
+                    let delivered = false;
+                    if (report.image !== null) {
+                        delivered = await target.sendImage(report.image).then(() => true).catch(async () => {
+                            return await target.sendText(report.text).then(() => true).catch(() => false);
+                        });
+                    }
+                    else {
+                        delivered = await target.sendText(report.text).then(() => true).catch(() => false);
+                    }
+                    if (delivered) {
+                        await this.#redis.set(sentKey, '1', { EX: SENT_TTL_SECONDS });
+                        sentCount += 1;
+                    }
                     this.#onDiagnostic?.(Object.freeze({
-                        action: 'scheduled_below_min',
+                        action: delivered ? 'scheduled_sent' : 'scheduled_send_failed',
                         targetDay,
                         fromCache: cached !== null,
-                        totalMessages: report?.stats.totalMessages ?? 0
+                        totalMessages: report.stats.totalMessages,
+                        hasImage: report.image !== null,
+                        hasAnalysis: report.analysis !== null
                     }));
-                    continue;
                 }
-                let delivered = false;
-                if (report.image !== null) {
-                    delivered = await target.sendImage(report.image).then(() => true).catch(async () => {
-                        return await target.sendText(report.text).then(() => true).catch(() => false);
-                    });
+                finally {
+                    this.#inFlight.delete(groupId);
                 }
-                else {
-                    delivered = await target.sendText(report.text).then(() => true).catch(() => false);
-                }
-                if (delivered) {
-                    await this.#redis.set(sentKey, '1', { EX: SENT_TTL_SECONDS });
-                    sentCount += 1;
-                }
-                this.#onDiagnostic?.(Object.freeze({
-                    action: delivered ? 'scheduled_sent' : 'scheduled_send_failed',
-                    targetDay,
-                    fromCache: cached !== null,
-                    totalMessages: report.stats.totalMessages,
-                    hasImage: report.image !== null,
-                    hasAnalysis: report.analysis !== null
-                }));
             }
             return sentCount;
         }

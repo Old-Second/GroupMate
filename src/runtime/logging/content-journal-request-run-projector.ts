@@ -193,20 +193,32 @@ function parseModelMessage (value: JsonValue): UnknownRecord {
   if (input.role === 'system' || input.role === 'developer' || input.role === 'user') {
     exactKeys(
       input,
-      input.role === 'user' ? ['role', 'content', 'imageUrls'] : ['role', 'content'],
+      input.role === 'user' ? ['role', 'content', 'imageUrls', 'imageDataUrls'] : ['role', 'content'],
       ['role', 'content'],
       'model message'
     )
     text(input.content, 'model message content', true)
-    if (input.role === 'user' && input.imageUrls !== undefined) {
-      const sanitizedUrls: string[] = []
-      for (const imageUrl of jsonArray(input.imageUrls, 8, 'model image URLs')) {
-        const raw = text(imageUrl, 'model image URL')
-        const sanitized = safeHttpUrl(raw)
-        if (sanitized === undefined) throw new TypeError('model image URL is invalid')
-        sanitizedUrls.push(sanitized)
+    if (input.role === 'user' && (input.imageUrls !== undefined || input.imageDataUrls !== undefined)) {
+      const next: Record<string, unknown> = { ...input }
+      if (input.imageUrls !== undefined) {
+        const sanitizedUrls: string[] = []
+        for (const imageUrl of jsonArray(input.imageUrls, 8, 'model image URLs')) {
+          const raw = text(imageUrl, 'model image URL')
+          const sanitized = safeHttpUrl(raw)
+          if (sanitized === undefined) throw new TypeError('model image URL is invalid')
+          sanitizedUrls.push(sanitized)
+        }
+        next.imageUrls = Object.freeze(sanitizedUrls)
       }
-      return Object.freeze({ ...input, imageUrls: Object.freeze(sanitizedUrls) })
+      if (input.imageDataUrls !== undefined) {
+        const dataUrls = jsonArray(input.imageDataUrls, 8, 'model image data URLs')
+        next.imageDataUrls = Object.freeze(dataUrls.map(item => {
+          const raw = typeof item === 'string' ? item : ''
+          const mimeMatch = /^data:(image\/[a-z0-9.+-]+);base64,/i.exec(raw)
+          return `[omitted-inline-image:${mimeMatch?.[1] ?? 'unknown'}:${Buffer.byteLength(raw, 'utf8')}B]`
+        }))
+      }
+      return Object.freeze(next) as UnknownRecord
     }
     return input
   }
@@ -428,8 +440,27 @@ function projectTerminalCheckpointResources (checkpoint: RunCheckpoint): RunChec
             : call
         )))
       })
+  const messages = Object.freeze(checkpoint.messages.map(message => {
+    if (message.role !== 'user') return message
+    const userMsg = message as { readonly role: 'user'; readonly content: string; readonly imageUrls?: readonly string[]; readonly imageDataUrls?: readonly string[] }
+    if (userMsg.imageUrls === undefined && userMsg.imageDataUrls === undefined) return message
+    const next: Record<string, unknown> = { ...userMsg }
+    if (userMsg.imageUrls !== undefined) {
+      const sanitized: string[] = []
+      for (const rawUrl of userMsg.imageUrls) {
+        const clean = safeHttpUrl(rawUrl)
+        if (clean !== undefined) sanitized.push(clean)
+      }
+      next.imageUrls = Object.freeze(sanitized)
+    }
+    if (userMsg.imageDataUrls !== undefined) {
+      delete next.imageDataUrls
+    }
+    return Object.freeze(next) as typeof message
+  }))
   return Object.freeze({
     ...checkpoint,
+    messages,
     output,
     toolLedgers,
     preparedBatch

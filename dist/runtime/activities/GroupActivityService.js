@@ -150,11 +150,40 @@ export class GroupActivityService {
                 const existing = data.records.find(r => r.requestKey === requestKey);
                 if (existing !== undefined)
                     return activitySummary(existing, now);
-                const ownGroup = data.records.filter(r => activeActivity(r) && r.botId === facts.botId && r.groupId === groupId);
-                if (data.records.length >= ACTIVITY_LIMITS.records || ownGroup.length >= ACTIVITY_LIMITS.perGroup ||
+                const activeRecords = data.records.filter(activeActivity);
+                const ownGroup = activeRecords.filter(r => r.botId === facts.botId && r.groupId === groupId);
+                if (activeRecords.length >= ACTIVITY_LIMITS.records || ownGroup.length >= ACTIVITY_LIMITS.perGroup ||
                     ownGroup.filter(r => r.ownerId === facts.actor.userId).length >= ACTIVITY_LIMITS.perActor ||
                     (kind === 'poll' && ownGroup.filter(r => r.kind === 'poll').length >= ACTIVITY_LIMITS.pollsPerGroup))
                     throw new TypeError('任务或投票容量已满，请先取消旧任务。');
+                // Evict oldest terminal records first so cancelled/completed history can never DoS new tasks for 7 days.
+                const evictOldestTerminal = () => {
+                    const priority = (state) => state === 'cancelled' || state === 'expired' || state === 'failed' ? 0 : 1;
+                    let victimIdx = -1;
+                    for (let i = 0; i < data.records.length; i++) {
+                        const candidate = data.records[i];
+                        if (activeActivity(candidate))
+                            continue;
+                        if (victimIdx < 0) {
+                            victimIdx = i;
+                            continue;
+                        }
+                        const cur = data.records[victimIdx];
+                        const pDiff = priority(candidate.state) - priority(cur.state);
+                        if (pDiff < 0 || (pDiff === 0 && candidate.updatedAt < cur.updatedAt)) {
+                            victimIdx = i;
+                        }
+                    }
+                    if (victimIdx < 0)
+                        return false;
+                    data.records.splice(victimIdx, 1);
+                    return true;
+                };
+                while (data.records.length >= ACTIVITY_LIMITS.records) {
+                    if (!evictOldestTerminal()) {
+                        throw new TypeError('任务或投票容量已满，请先取消旧任务。');
+                    }
+                }
                 const zone = validateTimeZone(input.timeZone);
                 let dueAt;
                 let content;

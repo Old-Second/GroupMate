@@ -126,6 +126,15 @@ export function createBrowserRenderPorts(host) {
                 });
                 const outcome = await bounded(operation, 'failed');
                 waiting = false;
+                if (outcome === 'failed') {
+                    // Avoid permanent local_renderer_unavailable deadlock when browser close hangs past timeout.
+                    if (manager.browser === browser)
+                        manager.browser = null;
+                    try {
+                        browser.process?.()?.kill?.('SIGKILL');
+                    }
+                    catch { /* best-effort force termination */ }
+                }
                 try {
                     host.onRelease(createBrowserReleaseLog(outcome));
                 }

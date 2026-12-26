@@ -1,5 +1,6 @@
 export function createRunPresentationLifecycle(input) {
     let startedRunId;
+    let settledStatus = null;
     let indicator = null;
     let settlePromise;
     return Object.freeze({
@@ -8,12 +9,22 @@ export function createRunPresentationLifecycle(input) {
                 return;
             startedRunId = started.runId;
             const outbound = await input.outboundFactory.forTarget(input.route.sessionAddress);
-            indicator = await input.pending.show({
+            if (settledStatus !== null)
+                return;
+            const shown = await input.pending.show({
                 runRef: started.runRef,
                 outbound,
                 profile: input.profile,
                 enabled: input.pendingEnabled
             });
+            if (settledStatus !== null) {
+                try {
+                    await shown?.dismiss(settledStatus);
+                }
+                catch { /* best-effort dismiss after race */ }
+                return;
+            }
+            indicator = shown;
             input.progress.attach(Object.freeze({
                 runId: started.runId,
                 runRef: started.runRef,
@@ -32,20 +43,22 @@ export function createRunPresentationLifecycle(input) {
         async onRunSettled(settled) {
             if (startedRunId === undefined || settled.runId !== startedRunId)
                 return;
+            if (settledStatus === null)
+                settledStatus = settled.status === 'paused' ? 'paused' : 'terminal';
             if (settlePromise === undefined) {
                 settlePromise = (async () => {
                     try {
-                        await indicator?.dismiss(settled.status === 'paused' ? 'paused' : 'terminal');
+                        await indicator?.dismiss(settledStatus ?? 'terminal');
                     }
-                    catch { }
+                    catch { /* best-effort dismiss */ }
                     try {
                         await input.progress.drain(settled.runId);
                     }
-                    catch { }
+                    catch { /* best-effort drain */ }
                     try {
                         input.progress.detach(settled.runId);
                     }
-                    catch { }
+                    catch { /* best-effort detach */ }
                 })();
             }
             await settlePromise;

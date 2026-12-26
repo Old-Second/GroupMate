@@ -35,6 +35,7 @@ export function createRunPresentationLifecycle (input: {
   readonly progress: RunProgressPresenter
 }): RunPresentationLifecycle {
   let startedRunId: string | undefined
+  let settledStatus: 'paused' | 'terminal' | null = null
   let indicator: PendingIndicatorHandle | null = null
   let settlePromise: Promise<void> | undefined
 
@@ -45,12 +46,18 @@ export function createRunPresentationLifecycle (input: {
       if (startedRunId !== undefined) return
       startedRunId = started.runId
       const outbound = await input.outboundFactory.forTarget(input.route.sessionAddress)
-      indicator = await input.pending.show({
+      if (settledStatus !== null) return
+      const shown = await input.pending.show({
         runRef: started.runRef,
         outbound,
         profile: input.profile,
         enabled: input.pendingEnabled
       })
+      if (settledStatus !== null) {
+        try { await shown?.dismiss(settledStatus) } catch { /* best-effort dismiss after race */ }
+        return
+      }
+      indicator = shown
       input.progress.attach(Object.freeze({
         runId: started.runId,
         runRef: started.runRef,
@@ -71,17 +78,18 @@ export function createRunPresentationLifecycle (input: {
       settled: Parameters<RunPresentationLifecycle['onRunSettled']>[0]
     ): Promise<void> {
       if (startedRunId === undefined || settled.runId !== startedRunId) return
+      if (settledStatus === null) settledStatus = settled.status === 'paused' ? 'paused' : 'terminal'
       if (settlePromise === undefined) {
         settlePromise = (async () => {
           try {
-            await indicator?.dismiss(settled.status === 'paused' ? 'paused' : 'terminal')
-          } catch {}
+            await indicator?.dismiss(settledStatus ?? 'terminal')
+          } catch { /* best-effort dismiss */ }
           try {
             await input.progress.drain(settled.runId)
-          } catch {}
+          } catch { /* best-effort drain */ }
           try {
             input.progress.detach(settled.runId)
-          } catch {}
+          } catch { /* best-effort detach */ }
         })()
       }
       await settlePromise

@@ -244,9 +244,18 @@ export class CognitionService {
   #nightlyTimer: ReturnType<typeof setInterval> | null = null
   #quietTimers = new Map<string, ReturnType<typeof setTimeout>>()
   #inFlightGroups = new Set<string>()
+  #scopeEpoch = new Map<string, number>()
   #activeTasks = new Set<Promise<void>>()
   #lastAccountId = ''
   #closed = false
+
+  #epochOf (scopeKey: string): number {
+    return this.#scopeEpoch.get(scopeKey) ?? 0
+  }
+
+  #bumpEpoch (scopeKey: string): void {
+    this.#scopeEpoch.set(scopeKey, this.#epochOf(scopeKey) + 1)
+  }
 
   constructor (options: CognitionServiceOptions) {
     this.#store = options.store
@@ -443,6 +452,8 @@ export class CognitionService {
 
     this.#clearQuietTimer(scopeKey)
     this.#inFlightGroups.add(scopeKey)
+    const startEpoch = this.#epochOf(scopeKey)
+    const userEpoch = this.#epochOf(`user:${userId}`)
     try {
       const overlap = Math.min(this.#overlapMessages, PRIVATE_OVERLAP)
       const chunkLimit = Math.min(cfg.maxMessages, PRIVATE_MAX_BUFFER) + PRIVATE_HARD_EXTRA
@@ -490,14 +501,16 @@ export class CognitionService {
           }
         })
       })
-      if (result === null || this.#closed) {
+      if (result === null || this.#closed ||
+        this.#epochOf(scopeKey) !== startEpoch || this.#epochOf(`user:${userId}`) !== userEpoch) {
         this.#onDiagnostic?.(Object.freeze({
           action: 'private_digest_failed',
           messageCount: messages.length,
-          failureReason: failureReason ?? (this.#closed ? 'closed' : 'unknown'),
+          failureReason: failureReason ?? (this.#closed ? 'closed' : (this.#epochOf(scopeKey) !== startEpoch || this.#epochOf(`user:${userId}`) !== userEpoch ? 'scope_cleared' : 'unknown')),
           ...(failureDetail ?? {})
         }))
-        if (!this.#closed && failureDetail?.finishReason === 'content_filter') {
+        if (!this.#closed && failureDetail?.finishReason === 'content_filter' &&
+          this.#epochOf(scopeKey) === startEpoch && this.#epochOf(`user:${userId}`) === userEpoch) {
           const nowMs = this.#now()
           const lastId = messages.at(-1)!.id
           this.#store.markDigested(scopeKey, beijingParts(nowMs).day, nowMs, lastId)
@@ -587,6 +600,8 @@ export class CognitionService {
     readonly hasMorePending: boolean
     readonly markNightlyDay: boolean
     readonly prevDigestDay: string
+    readonly startEpoch: number
+    readonly userEpochs: ReadonlyMap<string, number>
   }>): Promise<'completed' | 'content_filter' | 'failed'> {
     const excludedUserIds = new Set<string>()
     if (this.#isUserOptedOut !== undefined || this.#isUserAutoDigestDisabled !== undefined) {
@@ -628,16 +643,17 @@ export class CognitionService {
         }
       })
     })
-    if (result === null || this.#closed) {
+    if (result === null || this.#closed || this.#epochOf(input.groupId) !== input.startEpoch) {
       this.#onDiagnostic?.(Object.freeze({
         action: 'digest_failed',
         chunkIndex: input.chunkIndex,
         hasMorePending: input.hasMorePending,
         messageCount: input.messages.length,
-        failureReason: failureReason ?? (this.#closed ? 'closed' : 'unknown'),
+        failureReason: failureReason ?? (this.#closed ? 'closed' : (this.#epochOf(input.groupId) !== input.startEpoch ? 'scope_cleared' : 'unknown')),
         ...(failureDetail ?? {})
       }))
-      return !this.#closed && failureDetail?.finishReason === 'content_filter'
+      return !this.#closed && this.#epochOf(input.groupId) === input.startEpoch &&
+        failureDetail?.finishReason === 'content_filter'
         ? 'content_filter'
         : 'failed'
     }
@@ -656,6 +672,7 @@ export class CognitionService {
     }
     for (const mp of result.memberProfiles) {
       if (excludedUserIds.has(mp.userId)) continue
+      if (this.#epochOf(`user:${mp.userId}`) !== (input.userEpochs.get(mp.userId) ?? 0)) continue
       this.#store.upsertMemberProfile({
         groupId: input.groupId,
         userId: mp.userId,
@@ -704,6 +721,7 @@ export class CognitionService {
 
     this.#clearQuietTimer(groupId)
     this.#inFlightGroups.add(groupId)
+    const startEpoch = this.#epochOf(groupId)
     try {
       let anyDigested = false
       for (let chunkIndex = 0; chunkIndex < MAX_CHUNKS_PER_DIGEST; chunkIndex += 1) {
@@ -742,6 +760,10 @@ export class CognitionService {
           }))
         }
 
+        const userEpochs = new Map<string, number>()
+        for (const msg of [...contextMessages, ...messages]) {
+          userEpochs.set(msg.userId, this.#epochOf(`user:${msg.userId}`))
+        }
         const outcome = await this.#runSingleGroupSlice({
           groupId,
           accountId,
@@ -751,7 +773,9 @@ export class CognitionService {
           chunkIndex,
           hasMorePending,
           markNightlyDay,
-          prevDigestDay
+          prevDigestDay,
+          startEpoch,
+          userEpochs
         })
         if (outcome === 'failed') return false
         if (outcome === 'completed') {
@@ -775,7 +799,9 @@ export class CognitionService {
               chunkIndex,
               hasMorePending: hasMorePending || !isFinalSlice,
               markNightlyDay,
-              prevDigestDay: currentDigestDay
+              prevDigestDay: currentDigestDay,
+              startEpoch,
+              userEpochs
             })
             if (halfOutcome === 'failed') return false
             if (halfOutcome === 'completed') {
@@ -870,8 +896,8 @@ export class CognitionService {
     if (!cfg.enabled) return Object.freeze({ ok: false, message: '认知与笔记功能当前已关闭。' })
     const cleaned = input.content.replace(/\s+/gu, ' ').trim()
     if (cleaned === '') return Object.freeze({ ok: false, message: '要记住的内容不能为空。' })
-    if ([...cleaned].length > 200) {
-      return Object.freeze({ ok: false, message: '单条笔记不能超过 200 字，请精简后再保存。' })
+    if ([...cleaned].length > 200 || Buffer.byteLength(cleaned, 'utf8') > 800) {
+      return Object.freeze({ ok: false, message: '单条笔记不能超过 200 字（或 800 字节），请精简后再保存。' })
     }
     if (isSensitiveCognitionText(cleaned)) {
       return Object.freeze({ ok: false, message: '包含密钥、密码或验证码等敏感凭据，已拒绝保存。' })
@@ -951,6 +977,22 @@ export class CognitionService {
     const candidates: MemoryRetrievalCandidateV2[] = []
     let rank = 1
 
+    const sanitizeCandidateText = (value: string): string => {
+      const normalized = value.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/gu, '')
+        .normalize('NFC')
+        .trim()
+      if (Buffer.byteLength(normalized, 'utf8') <= 4_000) return normalized
+      let out = ''
+      let bytes = 0
+      for (const ch of normalized) {
+        const b = Buffer.byteLength(ch, 'utf8')
+        if (bytes + b > 4_000) break
+        out += ch
+        bytes += b
+      }
+      return out.trim()
+    }
+
     const pushCandidate = (spec: Readonly<{
       readonly idSeed: string
       readonly namespaceSeed: string
@@ -963,7 +1005,7 @@ export class CognitionService {
       readonly sourceKind: 'group_history' | 'manual_user_input'
       readonly confidence?: number
     }>): void => {
-      const cleaned = spec.text.trim()
+      const cleaned = sanitizeCandidateText(spec.text)
       if (cleaned === '') return
       // Anchor timestamps solely to spec.updatedAtMs (never per-turn nowMs) so the
       // rendered memory JSON stays byte-identical across turns and preserves prompt prefix cache.
@@ -975,9 +1017,12 @@ export class CognitionService {
         : Math.ceil((nowMs + 1) / CANDIDATE_TTL_MS) * CANDIDATE_TTL_MS
       const validUntilIso = new Date(stableValidUntilMs).toISOString()
       const revisionHash = sha256Hex(`${spec.idSeed}\0${spec.revisionSeed ?? cleaned}\0${tsMs}`)
+      const cleanDisplayName = input.displayName === null
+        ? null
+        : (input.displayName.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/gu, '').normalize('NFC').trim() || null)
       const candidateActor = spec.sensitivity === 'group' && validGroupId !== ''
         ? Object.freeze({ userId: validGroupId, displayName: null })
-        : Object.freeze({ userId: actorUserId, displayName: input.displayName })
+        : Object.freeze({ userId: actorUserId, displayName: cleanDisplayName })
       candidates.push(Object.freeze({
         schemaVersion: 2 as const,
         memoryId: `memory:${sha256Hex(spec.idSeed)}`,
@@ -1162,9 +1207,10 @@ export class CognitionService {
     const stats = this.#store.getGroupStats(groupId)
     const gp: GroupProfileRecord | null = this.#store.getGroupProfile(groupId)
     const normalizedViewer = normalizeId(viewerUserId)
-    const listedMembers = this.#store.listMemberProfiles(groupId, 16)
-    let members: MemberProfileRecord[] = [...listedMembers]
-    if (normalizedViewer !== '') {
+    const listedMembers = this.#store.listMemberProfiles(groupId, 32)
+      .filter(m => this.#isUserOptedOut === undefined || !this.#isUserOptedOut('', m.userId))
+    let members: MemberProfileRecord[] = listedMembers.slice(0, 16)
+    if (normalizedViewer !== '' && (this.#isUserOptedOut === undefined || !this.#isUserOptedOut('', normalizedViewer))) {
       const existingIdx = members.findIndex(m => m.userId === normalizedViewer)
       if (existingIdx > 0) {
         const [viewerRec] = members.splice(existingIdx, 1)
@@ -1213,7 +1259,9 @@ export class CognitionService {
   }
 
   formatPersonalProfileSummary (groupId: string, userId: string): string {
-    const privateProfile: MemberProfileRecord | null = this.#store.getMemberProfile(PRIVATE_PROFILE_GROUP_KEY, userId)
+    const privateProfile: MemberProfileRecord | null = groupId === ''
+      ? this.#store.getMemberProfile(PRIVATE_PROFILE_GROUP_KEY, userId)
+      : null
     const mp: MemberProfileRecord | null = groupId !== '' ? this.#store.getMemberProfile(groupId, userId) : null
     const notes = this.#store.listExplicitNotes({
       scopeKind: 'personal',
@@ -1223,7 +1271,9 @@ export class CognitionService {
       nowMs: this.#now()
     })
     const lines = ['你的个人认知画像与笔记（均由对话自动归纳，无需手动添加）：']
-    if (privateProfile !== null && privateProfile.summary !== '') {
+    if (groupId !== '') {
+      lines.push('- 跨群个人画像：（为保护隐私，请私聊发送「#长期记忆 档案」查看）')
+    } else if (privateProfile !== null && privateProfile.summary !== '') {
       lines.push(`- 跨群个人画像：${privateProfile.summary}`)
     } else {
       lines.push('- 跨群个人画像：暂无（私聊积累后自动生成）')
@@ -1233,9 +1283,11 @@ export class CognitionService {
     } else {
       lines.push('- 本群画像：暂无')
     }
-    if (notes.length > 0) {
+    if (notes.length > 0 && groupId === '') {
       lines.push('- 明确记事：')
       for (const n of notes) lines.push(`  #${n.id} ${n.content}`)
+    } else if (groupId !== '') {
+      lines.push('- 明确记事：（为保护隐私，请私聊发送「#长期记忆 档案」或「#长期记忆 列表」查看）')
     } else {
       lines.push('- 明确记事：暂无')
     }
@@ -1244,6 +1296,7 @@ export class CognitionService {
 
   clearGroup (groupId: string): void {
     if (groupId !== '') {
+      this.#bumpEpoch(groupId)
       this.#clearQuietTimer(groupId)
       this.#store.deleteGroupData(groupId)
     }
@@ -1251,6 +1304,8 @@ export class CognitionService {
 
   clearUser (userId: string): void {
     if (userId !== '') {
+      this.#bumpEpoch(`user:${userId}`)
+      this.#bumpEpoch(privateBufferKey(userId))
       this.#clearQuietTimer(privateBufferKey(userId))
       this.#store.deleteAllUserData(userId)
     }

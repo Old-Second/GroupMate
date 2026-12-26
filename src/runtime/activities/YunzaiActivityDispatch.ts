@@ -30,26 +30,22 @@ export function createActivityDispatch (options: {
         const policy = await options.chatPolicy.snapshot(event)
         if (!chatEntryAuthorized(policy, event)) return 'revoked'
         if (await options.chatPolicy.isMuted(address)) return 'unavailable'
-        const ownerLookup = await currentGroupMemberResult(bot, record.groupId, record.ownerId, freshSignal)
-        if (ownerLookup.kind === 'not_found') return 'revoked'
-        if (ownerLookup.kind !== 'found') return 'unavailable'
+        const uniqueNotifyIds = (record.notifyUserIds ?? []).filter(id => id !== record.ownerId)
+        const [ownerLookup, botLookup, ...recipientLookups] = await Promise.all([
+          currentGroupMemberResult(bot, record.groupId, record.ownerId, freshSignal),
+          currentGroupMemberResult(bot, record.groupId, record.botId, freshSignal),
+          ...uniqueNotifyIds.map(userId => currentGroupMemberResult(bot, record.groupId, userId, freshSignal))
+        ])
+        if (ownerLookup.kind === 'not_found' || botLookup.kind === 'not_found') return 'revoked'
+        if (ownerLookup.kind !== 'found' || botLookup.kind !== 'found') return 'unavailable'
         const owner = ownerLookup.member
-        const botLookup = await currentGroupMemberResult(bot, record.groupId, record.botId, freshSignal)
-        if (botLookup.kind === 'not_found') return 'revoked'
-        if (botLookup.kind !== 'found') return 'unavailable'
         const member = botLookup.member
-        if (owner.joinedAt === 0 || member.joinedAt === 0) return 'unavailable'
-        if (owner.joinedAt * 1000 > record.createdAt || member.joinedAt * 1000 > record.createdAt) return 'revoked'
-        for (const userId of record.notifyUserIds ?? []) {
-          const recipient = userId === record.ownerId
-            ? owner
-            : await (async () => {
-                const lookup = await currentGroupMemberResult(bot, record.groupId, userId, freshSignal)
-                return lookup.kind === 'found' ? lookup.member : lookup.kind
-              })()
-          if (recipient === 'not_found') return 'revoked'
-          if (recipient === 'unavailable' || recipient.joinedAt === 0) return 'unavailable'
-          if (recipient.joinedAt * 1000 > record.createdAt) return 'revoked'
+        if ((owner.joinedAt > 0 && owner.joinedAt * 1000 > record.createdAt) ||
+          (member.joinedAt > 0 && member.joinedAt * 1000 > record.createdAt)) return 'revoked'
+        for (const lookup of recipientLookups) {
+          if (lookup.kind === 'not_found') return 'revoked'
+          if (lookup.kind !== 'found') return 'unavailable'
+          if (lookup.member.joinedAt > 0 && lookup.member.joinedAt * 1000 > record.createdAt) return 'revoked'
         }
         authorized = true
         return 'allowed'

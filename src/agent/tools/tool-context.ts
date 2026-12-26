@@ -23,6 +23,7 @@ export interface ToolRuntimeFacts {
   readonly botGroupRole: 'owner' | 'admin' | 'member' | 'none'
   readonly actorGroupRole: 'owner' | 'admin' | 'member' | 'none'
   readonly targetRole: 'owner' | 'admin' | 'member' | 'none'
+  readonly targetUserId?: string
   readonly targetIsBotMaster: boolean
   readonly targetExists: boolean
 }

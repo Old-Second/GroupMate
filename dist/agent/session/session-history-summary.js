@@ -114,7 +114,8 @@ export function parseSessionHistorySummary(value) {
     });
 }
 function normalize(value) {
-    return value.replace(/\s+/g, ' ').trim();
+    // Strip control characters rejected by boundedText so folded messages cannot fail session validation.
+    return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 function excerpt(value, limit) {
     const text = normalize(value);
@@ -221,6 +222,10 @@ function fitLines(input, omittedLines, maxChars) {
         lines = shrunk;
     }
     let omitted = omittedLines;
+    while (lines.length > HISTORY_SUMMARY_MAX_LINES) {
+        lines.shift();
+        omitted += 1;
+    }
     while (lines.length > 1 && totalChars(lines) > maxChars) {
         lines.shift();
         omitted += 1;
@@ -236,7 +241,7 @@ export function createSessionHistorySummary(previous, folded, updatedAt, maxChar
         ? maxChars
         : HISTORY_SUMMARY_MAX_CHARS;
     const fitted = fitLines([...(previous?.lines ?? []), ...folded.map(summaryLineFor)], previous?.omittedLines ?? 0, limit);
-    return Object.freeze({
+    return parseSessionHistorySummary({
         schemaVersion: 1,
         generator: Object.freeze({ kind: 'deterministic', version: SUMMARY_VERSION }),
         updatedAt,

@@ -1,4 +1,5 @@
-import { Config, supportedConfigKeys } from './utils/config.js'
+import { isDeepStrictEqual } from 'node:util'
+import { applyConfigPatch, Config, supportedConfigKeys } from './utils/config.js'
 import { speakers } from './utils/tts.js'
 import { supportConfigurations as azureRoleList } from './utils/tts/microsoft-azure.js'
 import { supportConfigurations as voxRoleList } from './utils/tts/voicevox.js'
@@ -62,6 +63,7 @@ export function supportGuoba () {
           virtualKeys: ['turnConfirm']
         }))
         const changedFields = []
+        const patch = {}
         let observabilityResult = null
         for (const [keyPath, value] of normalized) {
           if (keyPath === 'turnConfirm') {
@@ -70,27 +72,32 @@ export function supportGuoba () {
           }
           if (keyPath === 'observabilityLevel') {
             if (value === 'off') {
-              Config.observabilityLevel = 'off'
+              patch.observabilityLevel = 'off'
+              applyConfigPatch({ observabilityLevel: 'off' })
               observabilityResult = await updateProductionObservabilityLevel('off')
             } else {
               observabilityResult = await updateProductionObservabilityLevel(value)
               if (observabilityResult.kind === 'applied') {
-                Config.observabilityLevel = value
+                patch.observabilityLevel = value
               }
             }
             continue
           }
-          if (Config[keyPath] !== value) {
+          if (!isDeepStrictEqual(Config[keyPath], value)) {
             changedFields.push(keyPath)
-            Config[keyPath] = value
+            patch[keyPath] = value
           }
         }
 
         const azureSpeaker = azureRoleList.find(item =>
           item.code === data.azureTTSSpeaker || (item.roleInfo || item.code) === data.azureTTSSpeaker
         )
-        if (azureSpeaker) {
-          Config.azureTTSSpeaker = azureSpeaker.code
+        if (azureSpeaker && Config.azureTTSSpeaker !== azureSpeaker.code) {
+          patch.azureTTSSpeaker = azureSpeaker.code
+          if (!changedFields.includes('azureTTSSpeaker')) changedFields.push('azureTTSSpeaker')
+        }
+        if (Object.keys(patch).length > 0) {
+          applyConfigPatch(patch)
         }
         const observabilityMessage = observabilityResult?.kind === 'barrier_pending'
           ? '可观测性已保持关闭；轨迹清理仍在进行，完成前无法重新开启。'

@@ -87,14 +87,17 @@ function eventId (value: unknown): string {
   return ''
 }
 
+function normalizeNonEmptyText (value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const cleaned = value
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/gu, '')
+    .normalize('NFC')
+    .trim()
+  return cleaned === '' ? null : cleaned
+}
+
 function resolveDisplayName (ev: Record<string, any>): string | null {
-  if (typeof ev.sender?.card === 'string' && ev.sender.card.trim() !== '') {
-    return ev.sender.card.trim()
-  }
-  if (typeof ev.sender?.nickname === 'string' && ev.sender.nickname.trim() !== '') {
-    return ev.sender.nickname.trim()
-  }
-  return null
+  return normalizeNonEmptyText(ev.sender?.card) ?? normalizeNonEmptyText(ev.sender?.nickname)
 }
 
 function isExplicitNoteCandidate (candidate: MemoryRetrievalCandidateV2): boolean {
@@ -173,7 +176,7 @@ export function createCognitionMemoryRuntime (
       const hasLiveLookup = bot !== null && typeof bot === 'object' && (
         typeof bot.sendApi === 'function' ||
         typeof bot.getGroupMemberInfo === 'function' ||
-        typeof bot.pickGroup === 'function'
+        typeof bot.pickMember === 'function'
       )
       if (!hasLiveLookup) {
         const fallback = ev.sender?.role
@@ -253,7 +256,9 @@ export function createCognitionMemoryRuntime (
     },
     formatGroupProfile: (groupId, viewerUserId) => cognition.formatGroupProfileSummary(groupId, viewerUserId),
     formatPersonalProfile: (groupId, userId) => cognition.formatPersonalProfileSummary(groupId, userId),
-    maxNotesPerScope: cognition.currentConfig().maxNotesPerScope
+    clearUser: userId => cognition.clearUser(userId),
+    clearGroup: groupId => cognition.clearGroup(groupId),
+    maxNotesPerScope: () => cognition.currentConfig().maxNotesPerScope
   })
 
   let closed = false
@@ -278,19 +283,26 @@ export function createCognitionMemoryRuntime (
           accountId,
           isGroup,
           groupId,
-          groupName: typeof ev.group_name === 'string' ? ev.group_name : null,
+          groupName: normalizeNonEmptyText(ev.group_name),
           userId,
           displayName: resolveDisplayName(ev),
           queryText: typeof typed.queryText === 'string' ? typed.queryText : '',
           groupEnabled,
           groupCultureEnabled,
           personalOptedOut,
-          maxExplicitNotesPerScope: cognition.currentConfig().maxNotesPerScope
+          maxExplicitNotesPerScope: 200
         })
-        const liveById = new Map(liveCandidates.map(c => [`${c.namespaceRef}:${c.memoryId}`, c.revisionHash]))
+        const liveById = new Map(liveCandidates.map(c => [`${c.namespaceRef}:${c.memoryId}`, c]))
         const matchedRefs: string[] = []
+        let referencesPersonal = false
+        let referencesGroup = false
+        let referencesGroupCulture = false
         for (const ref of refs) {
-          if (liveById.get(`${ref.namespaceRef}:${ref.memoryId}`) !== ref.revisionHash) return null
+          const live = liveById.get(`${ref.namespaceRef}:${ref.memoryId}`)
+          if (live === undefined || live.revisionHash !== ref.revisionHash) return null
+          if (live.sensitivity === 'personal') referencesPersonal = true
+          if (live.sensitivity === 'group') referencesGroup = true
+          if (live.kind === 'group_culture') referencesGroupCulture = true
           matchedRefs.push(`${ref.namespaceRef}:${ref.memoryId}:${ref.revisionHash}`)
         }
         matchedRefs.sort()
@@ -299,9 +311,9 @@ export function createCognitionMemoryRuntime (
           .update(JSON.stringify({
             refs: matchedRefs,
             prefs: {
-              personal: store.getMemoryPreference('personal', userId)?.updatedAtMs ?? 0,
-              group: isGroup ? (store.getMemoryPreference('group', groupId)?.updatedAtMs ?? 0) : 0,
-              groupCulture: isGroup ? (store.getMemoryPreference('group_culture', groupId)?.updatedAtMs ?? 0) : 0
+              personal: referencesPersonal ? (store.getMemoryPreference('personal', userId)?.updatedAtMs ?? 0) : 0,
+              group: isGroup && referencesGroup ? (store.getMemoryPreference('group', groupId)?.updatedAtMs ?? 0) : 0,
+              groupCulture: isGroup && referencesGroupCulture ? (store.getMemoryPreference('group_culture', groupId)?.updatedAtMs ?? 0) : 0
             }
           }))
           .digest('hex')
@@ -344,7 +356,7 @@ export function createCognitionMemoryRuntime (
         accountId,
         isGroup,
         groupId,
-        groupName: typeof ev.group_name === 'string' ? ev.group_name : null,
+        groupName: normalizeNonEmptyText(ev.group_name),
         userId,
         displayName,
         queryText: typeof typed.queryText === 'string' ? typed.queryText : '',
@@ -357,17 +369,29 @@ export function createCognitionMemoryRuntime (
       const candidates: MemoryRetrievalCandidateV2[] = []
       const seenTexts = new Set<string>()
       let tokens = 0
+      let profileTokens = 0
       let bytes = 0
-      const tryAdd = (candidate: MemoryRetrievalCandidateV2, tokenCap: number): boolean => {
+      const tryAdd = (candidate: MemoryRetrievalCandidateV2, isProfile: boolean, profileCap: number): boolean => {
         const normalizedText = candidate.text.replace(/\s+/gu, ' ').trim()
         if (normalizedText === '' || seenTexts.has(normalizedText)) return false
         const size = Buffer.byteLength(JSON.stringify(candidate))
-        if (candidates.length >= maxItems || tokens + candidate.estimatedTokens > tokenCap || bytes + size > MAX_RECALL_BYTES) {
+        if (candidates.length >= maxItems ||
+          tokens + candidate.estimatedTokens > maxTokens ||
+          (isProfile && profileTokens + candidate.estimatedTokens > profileCap) ||
+          bytes + size > MAX_RECALL_BYTES) {
           return false
         }
         seenTexts.add(normalizedText)
-        candidates.push(candidate)
+        const renumbered: MemoryRetrievalCandidateV2 = Object.freeze({
+          ...candidate,
+          ranking: Object.freeze({
+            ...candidate.ranking,
+            fusedRank: candidates.length + 1
+          })
+        })
+        candidates.push(renumbered)
         tokens += candidate.estimatedTokens
+        if (isProfile) profileTokens += candidate.estimatedTokens
         bytes += size
         return true
       }
@@ -376,8 +400,8 @@ export function createCognitionMemoryRuntime (
       const profiles = rawCandidates.filter(c => !isExplicitNoteCandidate(c))
       const hasNotes = explicitNotes.length > 0
       const profileTokenCap = hasNotes ? Math.floor(maxTokens * 0.6) : maxTokens
-      for (const note of explicitNotes) tryAdd(note, maxTokens)
-      for (const profile of profiles) tryAdd(profile, hasNotes ? Math.max(tokens, profileTokenCap) : maxTokens)
+      for (const note of explicitNotes) tryAdd(note, false, maxTokens)
+      for (const profile of profiles) tryAdd(profile, true, profileTokenCap)
 
       if (sink !== undefined) {
         const hadPersonal = rawCandidates.some(c => c.sensitivity === 'personal')

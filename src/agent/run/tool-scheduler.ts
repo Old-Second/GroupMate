@@ -1,4 +1,5 @@
 import { performance } from 'node:perf_hooks'
+import { AgentError } from '../contracts/error.js'
 import type { ToolCall } from '../tools/tool-call.js'
 import type { ToolExecutionContext, ToolPreparationContext } from '../tools/tool-context.js'
 import type {
@@ -361,7 +362,8 @@ export class ToolScheduler {
           attempt.result,
           frozenAttemptObservations(observations)
         )
-      } catch {
+      } catch (error) {
+        if (error instanceof AgentError && error.code === 'authorization_changed') throw error
         return scheduled(
           capability,
           capability.executionClass === 'read_only'
@@ -425,7 +427,8 @@ export class ToolScheduler {
     let fresh: ToolExecutionContext
     try {
       fresh = await context.contextFor(capability)
-    } catch {
+    } catch (error) {
+      if (error instanceof AgentError && error.code === 'authorization_changed') throw error
       return Object.freeze({
         result: failedResult(context.signal.aborted ? 'tool_cancelled' : 'tool_execution_failed'),
         observation: null

@@ -95,7 +95,7 @@ function normalizedText(value, maximum) {
     }
 }
 function normalizedMode(value) {
-    return value === 'vits-uma-genshin-honkai' || value === 'azure' || value === 'voicevox'
+    return value === 'vits-uma-genshin-honkai' || value === 'azure' || value === 'voicevox' || value === 'deepseek'
         ? value
         : null;
 }
@@ -160,6 +160,7 @@ function projectedBackendResult(value) {
 }
 function raceBackend(invoke, signal) {
     return new Promise(resolve => {
+        const controller = new AbortController();
         let settled = false;
         let timer;
         const finish = (result) => {
@@ -171,11 +172,18 @@ function raceBackend(invoke, signal) {
             signal?.removeEventListener('abort', onAbort);
             resolve(result);
         };
-        const onAbort = () => finish(Object.freeze({ kind: 'abort' }));
+        const onAbort = () => {
+            controller.abort(signal?.reason);
+            finish(Object.freeze({ kind: 'abort' }));
+        };
         signal?.addEventListener('abort', onAbort, { once: true });
-        timer = setTimeout(() => finish(Object.freeze({ kind: 'timeout' })), TTS_SYNTHESIS_TIMEOUT_MS);
+        timer = setTimeout(() => {
+            controller.abort(new DOMException('tts synthesis timed out', 'TimeoutError'));
+            finish(Object.freeze({ kind: 'timeout' }));
+        }, TTS_SYNTHESIS_TIMEOUT_MS);
+        timer.unref?.();
         try {
-            void invoke().then(value => finish(Object.freeze({ kind: 'fulfilled', value })), () => finish(Object.freeze({ kind: 'exception' })));
+            void invoke(controller.signal).then(value => finish(Object.freeze({ kind: 'fulfilled', value })), () => finish(Object.freeze({ kind: 'exception' })));
         }
         catch {
             finish(Object.freeze({ kind: 'exception' }));
@@ -243,9 +251,9 @@ export function createYunzaiTtsReplyPort(input) {
                     ...(emotionDegree === undefined ? {} : { emotionDegree }),
                     recordEncoding
                 });
-                const raced = await raceBackend(async () => {
+                const raced = await raceBackend(async (dispatchSignal) => {
                     backendDispatched = true;
-                    return await input.backend.synthesize(safeInput, signal);
+                    return await input.backend.synthesize(safeInput, dispatchSignal);
                 }, signal);
                 if (raced.kind === 'abort') {
                     return Object.freeze({

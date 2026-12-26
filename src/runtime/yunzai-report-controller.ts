@@ -1,3 +1,5 @@
+import { currentGroupMember } from './CurrentGroupMember.js'
+import { firstNonEmptyText } from './common-text-helpers.js'
 import { beijingDayString, parseReportTargetDay } from './report/group-report-stats.js'
 import type { GroupReportService } from './report/group-report-service.js'
 import type { GroupReportCommandInput } from './report/report-ports.js'
@@ -11,17 +13,40 @@ function normalizeId (value: unknown): string {
   return ''
 }
 
+function resolveReportGroupName (ev: Record<string, unknown>, groupId: string): string {
+  const group = ev.group !== null && typeof ev.group === 'object' ? ev.group as Record<string, unknown> : {}
+  const info = group.info !== null && typeof group.info === 'object' ? group.info as Record<string, unknown> : {}
+  const bot = ev.bot !== null && typeof ev.bot === 'object' ? ev.bot as Record<string, unknown> : {}
+  const gl = bot.gl
+  let glName = ''
+  if (gl instanceof Map) {
+    const entry = (gl.get(Number(groupId)) ?? gl.get(groupId)) as Record<string, unknown> | undefined
+    glName = firstNonEmptyText(entry?.group_name, entry?.name)
+  }
+  const fallback = `群${groupId}`
+  for (const candidate of [ev.group_name, group.group_name, group.name, info.group_name, glName]) {
+    const text = firstNonEmptyText(candidate)
+    if (text !== '' && text !== fallback) return text
+  }
+  return fallback
+}
+
 async function isAdminOrOwnerOrMaster (event: Record<string, unknown>, groupId: string, userId: string): Promise<boolean> {
   if (event.isMaster === true) return true
   const bot = event.bot !== null && typeof event.bot === 'object' ? event.bot as Record<string, unknown> : undefined
-  if (typeof bot?.getGroupMemberInfo === 'function') {
+  const hasLiveLookup = bot !== undefined && (
+    typeof bot.sendApi === 'function' ||
+    typeof bot.getGroupMemberInfo === 'function' ||
+    typeof bot.pickMember === 'function'
+  )
+  if (hasLiveLookup) {
     try {
-      const info = await (bot.getGroupMemberInfo as (g: number | string, u: number | string, noCache?: boolean) => Promise<unknown>)
-        .call(bot, Number(groupId) || groupId, Number(userId) || userId, true) as Record<string, unknown> | null
-      const role = typeof info?.role === 'string' ? info.role : ''
-      if (role === 'admin' || role === 'owner') return true
-      if (role !== '') return false
-    } catch { /* fall through to sender role */ }
+      const member = await currentGroupMember(bot, groupId, userId, AbortSignal.timeout(5_000))
+      if (member === null) return false
+      return member.role === 'admin' || member.role === 'owner'
+    } catch {
+      return false
+    }
   }
   const sender = event.sender !== null && typeof event.sender === 'object'
     ? event.sender as Record<string, unknown>
@@ -99,12 +124,7 @@ export function createYunzaiReportController (service: GroupReportService) {
         return true
       }
 
-      const group = ev.group !== null && typeof ev.group === 'object'
-        ? ev.group as Record<string, unknown>
-        : {}
-      const groupName = typeof ev.group_name === 'string' && ev.group_name.trim() !== ''
-        ? ev.group_name.trim()
-        : (typeof group.name === 'string' && group.name.trim() !== '' ? group.name.trim() : `群${groupId}`)
+      const groupName = resolveReportGroupName(ev, groupId)
 
       const outcome = await service.runManual({
         event: ev,
@@ -113,6 +133,10 @@ export function createYunzaiReportController (service: GroupReportService) {
         targetDay,
         ...(forceRefresh ? { forceRefresh: true } : {})
       })
+      if (outcome.kind === 'too_old') {
+        await input.replyText('未找到该日期的缓存日报，暂仅支持回查最近 30 天内的历史日报。')
+        return true
+      }
       if (outcome.kind === 'cooldown') {
         await input.replyText(`群聊日报生成冷却中，请 ${outcome.waitSeconds} 秒后再试。`)
         return true

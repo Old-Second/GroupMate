@@ -32,6 +32,8 @@ export interface GroupReportStats {
   readonly topKeywords: readonly ReportKeywordStat[]
 }
 
+import { clipCodePoints, isPlaceholderSpeakerName } from '../common-text-helpers.js'
+
 const BEIJING_OFFSET_MS = 8 * 3_600_000
 const DAY_MS = 86_400_000
 const STOPWORDS = new Set([
@@ -42,7 +44,9 @@ const STOPWORDS = new Set([
   '就是', '然后', '或者', '不过', '虽然', '但是', '应该', '可能', '大概', '其实', '反正', '直接', '出来',
   '进去', '起来', '下去', '上去', '这么', '那么', '有点', '一点', '一些', '一样', '一直', '一起', '不会',
   '不能', '不要', '不用', '知道', '看到', '时候', '问题', '东西', '事情', '地方', '大家', '我们', '你们',
-  '他们', '自己', '这样', '那样', '还有', '还是', '是不是', '有没有', 'the', 'and', 'for', 'that', 'this',
+  '他们', '自己', '这样', '那样', '还有', '还是', '是不是', '有没有',
+  '群友', '图片', '表情', '语音', '转发', '视频', '文件', '链接', '合并转发', '卡片', '引用',
+  'the', 'and', 'for', 'that', 'this',
   'with', 'from', 'have', 'http', 'https', 'com', 'cn', 'www', 'img', 'png', 'jpg', 'gif', 'webp'
 ])
 
@@ -104,25 +108,33 @@ export function filterMessagesForBeijingDay (
 }
 
 export function dedupeReportMessages (messages: readonly ReportMessage[]): readonly ReportMessage[] {
-  const seen = new Set<string>()
-  const out: ReportMessage[] = []
+  const seenIndex = new Map<string, number>()
+  const out: Array<{ userId: string; speakerName: string; text: string; timestampMs: number }> = []
   const sorted = [...messages].sort((a, b) => a.timestampMs - b.timestampMs)
   for (const msg of sorted) {
     const cleaned = msg.text.replace(/\s+/gu, ' ').trim()
     if (cleaned === '' || cleaned.startsWith('#')) continue
+    const candidateName = clipCodePoints(msg.speakerName.trim(), 24)
     // Bucket timestamp to 10s so cognition buffer vs OneBot history overlap deduplicates reliably.
     const bucket = Math.floor(msg.timestampMs / 10_000)
     const key = `${msg.userId}\u0000${bucket}\u0000${cleaned.slice(0, 64)}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(Object.freeze({
+    const existingIdx = seenIndex.get(key)
+    if (existingIdx !== undefined) {
+      const existing = out[existingIdx]!
+      if (isPlaceholderSpeakerName(existing.speakerName) && !isPlaceholderSpeakerName(candidateName)) {
+        existing.speakerName = candidateName
+      }
+      continue
+    }
+    seenIndex.set(key, out.length)
+    out.push({
       userId: msg.userId,
-      speakerName: msg.speakerName.trim().slice(0, 24) || msg.userId,
+      speakerName: isPlaceholderSpeakerName(candidateName) ? '群友' : candidateName,
       text: cleaned.slice(0, 240),
       timestampMs: msg.timestampMs
-    }))
+    })
   }
-  return Object.freeze(out)
+  return Object.freeze(out.map(item => Object.freeze(item)))
 }
 
 export function extractReportKeywords (
@@ -171,12 +183,20 @@ export function extractReportKeywords (
     }
   }
 
+  const ranked = [...freq.entries()]
+    .filter(([, count]) => count >= 2)
+    .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length || a[0].localeCompare(b[0]))
+  const kept: Array<readonly [string, number]> = []
+  for (const [word, count] of ranked) {
+    // Suppress redundant 2-char sub-bigrams wholly covered by a longer keyword with >= count.
+    if (word.length === 2 && kept.some(([other, otherCount]) => other.length > 2 && otherCount >= count && other.includes(word))) {
+      continue
+    }
+    kept.push([word, count])
+    if (kept.length >= limit) break
+  }
   return Object.freeze(
-    [...freq.entries()]
-      .filter(([, count]) => count >= 2)
-      .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length || a[0].localeCompare(b[0]))
-      .slice(0, limit)
-      .map(([word, count]) => Object.freeze({ word, count }))
+    kept.map(([word, count]) => Object.freeze({ word, count }))
   )
 }
 
@@ -197,14 +217,15 @@ export function computeGroupReportStats (
     hourly[hour] = (hourly[hour] ?? 0) + 1
     if (hour >= 0 && hour < 6) nightOwlCount += 1
 
+    const candidateName = clipCodePoints(msg.speakerName.trim(), 24)
     const existing = speakers.get(msg.userId)
     if (existing !== undefined) {
       existing.count += 1
       existing.chars += chars
-      if (msg.speakerName.trim() !== '') existing.name = msg.speakerName.trim().slice(0, 24)
+      if (!isPlaceholderSpeakerName(candidateName)) existing.name = candidateName
     } else {
       speakers.set(msg.userId, {
-        name: msg.speakerName.trim().slice(0, 24) || '群友',
+        name: isPlaceholderSpeakerName(candidateName) ? '群友' : candidateName,
         count: 1,
         chars
       })

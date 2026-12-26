@@ -29,6 +29,7 @@ import {
   codePointLength,
   plainTextPart,
   repairCodeFences,
+  splitLongQqText,
   splitNaturalBubbles,
   splitProactiveText,
   textPart
@@ -284,6 +285,11 @@ async function presentOrdinary (
       citations,
       reasoningView: null,
       settings: input.settings.picture,
+      convertText: chunk => input.hooks.convertText({
+        text: chunk,
+        enableRobotAt: input.settings.enableRobotAt,
+        enableMarkdown: input.settings.enableMarkdown
+      }),
       ...(quote === undefined ? {} : { quoteMessageId: quote }),
       ...(input.signal === undefined ? {} : { signal: input.signal })
     }, {
@@ -299,8 +305,9 @@ async function presentOrdinary (
     const bubbles = input.settings.naturalBubbleSplit === true
       ? splitNaturalBubbles(text, { maxParts: 3, maxTotalChars: 240 })
       : Object.freeze([text])
-    for (let index = 0; index < bubbles.length; index += 1) {
-      const bubble = bubbles[index]!
+    const chunks = bubbles.flatMap(bubble => splitLongQqText(bubble, 3_500))
+    for (let index = 0; index < chunks.length; index += 1) {
+      const bubble = chunks[index]!
       const atoms = await input.hooks.convertText({
         text: bubble,
         enableRobotAt: input.settings.enableRobotAt,
@@ -310,7 +317,7 @@ async function presentOrdinary (
         ...(index === 0 && quote !== undefined ? { quoteMessageId: quote } : {}),
         ...(input.signal === undefined ? {} : { signal: input.signal })
       }))
-      if (index + 1 < bubbles.length && !input.signal?.aborted) {
+      if (index + 1 < chunks.length && !input.signal?.aborted) {
         const delayMs = 350 + Math.floor(Math.min(Math.max(dependencies.random(), 0), 0.999) * 400)
         await dependencies.sleep(delayMs, input.signal)
       }

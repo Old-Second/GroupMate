@@ -659,7 +659,7 @@ test('cross-channel send permissions use independent fail-closed selects', async
     'raw persisted configuration must migrate before defaults merge'
   )
   const managementSource = await readSource('src/runtime/yunzai-management-controller.ts')
-  const importStart = managementSource.indexOf('const chatdata = selectImportableConfig(')
+  const importStart = managementSource.indexOf('const rawChatData = selectImportableConfig(')
   const importEnd = managementSource.indexOf('for (let [keyPath, value]', importStart)
   const importBlock = managementSource.slice(importStart, importEnd)
   assert.match(importBlock, /migrateLegacyCrossChannelPolicies\(data\.chatConfig \|\| \{\}\)/)

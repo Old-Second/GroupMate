@@ -55,6 +55,38 @@ function splitOutsideDelimiters(value, maximum, delimiters) {
     chunks.push(Object.freeze({ text: value.slice(start), delimiter: '' }));
     return chunks;
 }
+export function splitLongQqText(text, maxCodePoints = 3_500) {
+    const limit = Math.max(200, Math.trunc(maxCodePoints));
+    const points = [...text];
+    if (points.length <= limit)
+        return Object.freeze([text]);
+    const out = [];
+    let start = 0;
+    while (start < points.length) {
+        let end = Math.min(start + limit, points.length);
+        if (end < points.length) {
+            const slice = points.slice(start, end).join('');
+            const minCut = Math.floor(limit * 0.5);
+            let cut = -1;
+            for (const sep of ['\n\n', '\n', '。', '！', '？', '；', '. ', '! ', '? ']) {
+                const idx = slice.lastIndexOf(sep);
+                if (idx >= minCut) {
+                    cut = [...slice.slice(0, idx + sep.length)].length;
+                    break;
+                }
+            }
+            if (cut > 0)
+                end = start + cut;
+        }
+        const piece = points.slice(start, end).join('').trimEnd();
+        if (piece !== '')
+            out.push(piece);
+        start = end;
+        while (start < points.length && points[start] === '\n')
+            start += 1;
+    }
+    return out.length === 0 ? Object.freeze([text]) : Object.freeze(out);
+}
 export function splitNaturalBubbles(value, options = {}) {
     const trimmed = value.trim();
     const maxParts = Math.min(Math.max(Math.trunc(options.maxParts ?? 3), 1), 5);

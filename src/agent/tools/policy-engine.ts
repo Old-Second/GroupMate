@@ -128,6 +128,7 @@ export function intentActionForToolCapability (
     if (input.type === 'unessence') return 'unset_essence'
     return 'recall'
   }
+  if (toolName === 'saveNote') return 'save_note'
   return mediaActions[toolName] ?? null
 }
 
@@ -143,6 +144,10 @@ function actorCanManageMember (facts: ToolRuntimeFacts, targetRoleKnown: boolean
   return false
 }
 
+function canonicalMessageId (value: string): string {
+  return /^\d+$/.test(value) ? value.replace(/^0+(?=\d)/, '') : value
+}
+
 function hardManagementGate (input: ToolPolicyInput): ToolPolicyDecision | null {
   const { definition, facts, target, intent } = input
   const targetRoleKnown = input.targetFacts !== 'unresolved'
@@ -150,7 +155,9 @@ function hardManagementGate (input: ToolPolicyInput): ToolPolicyDecision | null 
   if (target.kind !== expectedTargetKind) return deny('target_invalid')
   if (facts.channel.kind !== 'group' || target.groupId !== facts.channel.groupId) return deny('target_invalid')
   if (!facts.targetExists) return deny('target_not_found')
-  if (definition.name === 'handleMsg' && target.kind === 'message' && intent.currentMessageId === target.messageId) {
+  if (definition.name === 'handleMsg' && target.kind === 'message' &&
+    intent.currentMessageId !== null &&
+    canonicalMessageId(intent.currentMessageId) === canonicalMessageId(target.messageId)) {
     return deny('current_message_protected')
   }
   if (!explicitTarget(target, facts, intent)) return deny('explicit_intent_required')
@@ -166,14 +173,25 @@ function hardManagementGate (input: ToolPolicyInput): ToolPolicyDecision | null 
       if (!Number.isInteger(seconds) || typeof seconds !== 'number' || seconds < 0) return deny('invalid_arguments')
       if (seconds === 0) return deny('self_unmute_denied')
       if (seconds > 60) return deny('self_mute_duration_exceeded')
+      if (targetRoleKnown && ((facts.botGroupRole === 'admin' && facts.targetRole !== 'member') || facts.targetRole === 'owner')) {
+        return deny('bot_permission_denied')
+      }
       return null
     }
-    if (isSelf && definition.name === 'editCard') return null
+    if (isSelf && definition.name === 'editCard') {
+      if (targetRoleKnown && ((facts.botGroupRole === 'admin' && facts.targetRole !== 'member') || facts.targetRole === 'owner')) {
+        return deny('bot_permission_denied')
+      }
+      return null
+    }
     if (!actorCanManageMember(facts, targetRoleKnown)) return deny(
       facts.actorGroupRole === 'member' && !facts.actor.isBotMaster ? 'permission_denied' : 'role_hierarchy_denied'
     )
     if (targetRoleKnown && definition.name === 'kickOut' && facts.targetRole !== 'member') {
       return deny('role_hierarchy_denied')
+    }
+    if (targetRoleKnown && ((facts.botGroupRole === 'admin' && facts.targetRole !== 'member') || facts.targetRole === 'owner')) {
+      return deny('bot_permission_denied')
     }
   }
 
@@ -190,6 +208,13 @@ function hardManagementGate (input: ToolPolicyInput): ToolPolicyDecision | null 
     if (target.kind !== 'message') return deny('target_invalid')
     if (!facts.actor.isBotMaster && facts.actorGroupRole !== 'owner' && facts.actorGroupRole !== 'admin') {
       return deny('permission_denied')
+    }
+    if (targetRoleKnown && (facts.targetUserId === facts.botId || facts.targetIsBotMaster)) {
+      return deny('target_protected')
+    }
+    if (targetRoleKnown && action === 'recall' && facts.targetRole !== 'none' &&
+      facts.targetUserId !== facts.actor.userId && !actorCanManageMember(facts, true)) {
+      return deny('role_hierarchy_denied')
     }
   }
   return null
@@ -267,7 +292,15 @@ export class ToolPolicyEngine {
     }
     if (input.definition.name === 'saveNote') {
       if (!currentTarget(input.target, input.facts) || !input.facts.targetExists) return deny('target_invalid')
+      if (input.input.scope === 'group') {
+        if (input.facts.channel.kind !== 'group') return deny('target_invalid')
+        if (!input.facts.actor.isBotMaster && input.facts.actorGroupRole !== 'owner' && input.facts.actorGroupRole !== 'admin') {
+          return deny('permission_denied')
+        }
+        if (!input.intent.actions.includes('save_note')) return deny('explicit_intent_required')
+      }
       if (input.profile === 'strict') return approval(input.definition.name)
+      if (!input.intent.actions.includes('save_note')) return deny('explicit_intent_required')
       return allowed()
     }
     if (input.definition.permission === 'current_channel') {

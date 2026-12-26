@@ -1462,8 +1462,10 @@ export function createYunzaiAgentServiceBridge (
   })
   const { outboundFactory, settings, pendingConfig, pendingIndicator } = presentation
   const toolRuntime = createYunzaiToolRuntimeBridge({
-    policyFetch: new PolicyFetch({ onDiagnostic: event => dependencies.contentJournal?.recordNetworkDiagnostic?.(event) }),
     ...options,
+    policyFetch: options.policyFetch ?? new PolicyFetch({
+      onDiagnostic: event => dependencies.contentJournal?.recordNetworkDiagnostic?.(event)
+    }),
     config: options.config,
     redis: options.redis,
     outboundFactory,

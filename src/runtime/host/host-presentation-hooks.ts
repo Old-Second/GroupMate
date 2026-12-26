@@ -111,20 +111,23 @@ export function createHostPresentationHooks (
       return createRuntimePresentationHooks({
         loadPostprocessors: async () => await dependencies.loadPostprocessors() as never,
         async convertText ({ text, enableRobotAt, enableMarkdown }) {
-          let converted = await dependencies.convertFaces(text, enableRobotAt, event)
           const handler = eventHandler(event)
           if (enableMarkdown && handler?.has?.('chatgpt.markdown.convert') &&
             typeof handler.call === 'function') {
             try {
-              converted = await handler.call('chatgpt.markdown.convert', event, {
-                content: converted,
+              const mdResult = await handler.call('chatgpt.markdown.convert', event, {
+                content: text,
                 use: 'api',
                 prompt: ''
               })
+              if (mdResult !== undefined && mdResult !== null) {
+                return safeTextAtoms(mdResult, text)
+              }
             } catch {
-              // Fall back to the pre-markdown conversion result.
+              // Fall back to the face/at conversion result.
             }
           }
+          const converted = await dependencies.convertFaces(text, enableRobotAt, event)
           return safeTextAtoms(converted, text)
         },
         notifyResponsePost (input) {

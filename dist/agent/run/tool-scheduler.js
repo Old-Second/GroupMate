@@ -1,4 +1,5 @@
 import { performance } from 'node:perf_hooks';
+import { AgentError } from '../contracts/error.js';
 import { completedPreparedCall } from '../tools/prepared-capability.js';
 import { parseToolResult } from '../tools/tool-result.js';
 import { boundedMonotonicDurationMs } from './run-budget.js';
@@ -224,7 +225,9 @@ export class ToolScheduler {
                 }
                 return scheduled(capability, attempt.result, frozenAttemptObservations(observations));
             }
-            catch {
+            catch (error) {
+                if (error instanceof AgentError && error.code === 'authorization_changed')
+                    throw error;
                 return scheduled(capability, capability.executionClass === 'read_only'
                     ? failedResult(context.signal.aborted ? 'tool_cancelled' : 'tool_execution_failed')
                     : indeterminateResult(), frozenAttemptObservations(observations));
@@ -282,7 +285,9 @@ export class ToolScheduler {
         try {
             fresh = await context.contextFor(capability);
         }
-        catch {
+        catch (error) {
+            if (error instanceof AgentError && error.code === 'authorization_changed')
+                throw error;
             return Object.freeze({
                 result: failedResult(context.signal.aborted ? 'tool_cancelled' : 'tool_execution_failed'),
                 observation: null

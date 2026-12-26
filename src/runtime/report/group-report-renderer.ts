@@ -137,12 +137,12 @@ export function buildGroupReportHtml (input: GroupReportRenderInput): string {
   }
   .card h2 { font-size: 16px; font-weight: 700; color: #312e81; margin-bottom: 12px; }
   .summary { font-size: 14.5px; color: #334155; }
-  .speaker-row { display: grid; grid-template-columns: 28px 140px 1fr 110px; align-items: center; gap: 10px; margin-bottom: 8px; font-size: 13px; }
+  .speaker-row { display: grid; grid-template-columns: 28px 140px 1fr minmax(110px, auto); align-items: center; gap: 10px; margin-bottom: 8px; font-size: 13px; }
   .rank { width: 22px; height: 22px; border-radius: 50%; background: #eef2ff; color: #4338ca; font-weight: 700; font-size: 12px; display: flex; align-items: center; justify-content: center; }
   .speaker-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
   .bar-wrap { height: 10px; background: #f1f5f9; border-radius: 999px; overflow: hidden; }
   .bar { height: 100%; background: linear-gradient(90deg, #6366f1, #818cf8); border-radius: 999px; }
-  .speaker-meta { text-align: right; color: #64748b; font-size: 12px; }
+  .speaker-meta { text-align: right; color: #64748b; font-size: 12px; white-space: nowrap; }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; }
   .chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; background: #eef2ff; color: #3730a3; border-radius: 999px; font-size: 13px; font-weight: 600; }
   .chip em { font-style: normal; font-size: 11px; color: #6366f1; }
@@ -153,7 +153,7 @@ export function buildGroupReportHtml (input: GroupReportRenderInput): string {
   .quotes blockquote { border-left: 3px solid #6366f1; padding: 6px 12px; margin-bottom: 8px; background: #f8fafc; border-radius: 0 10px 10px 0; font-size: 13.5px; color: #334155; }
   .quotes cite { display: block; margin-top: 3px; font-size: 12px; color: #64748b; font-style: normal; }
   .titles { display: flex; flex-direction: column; gap: 8px; }
-  .title-item { display: flex; align-items: center; gap: 10px; font-size: 13.5px; }
+  .title-item { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 13.5px; }
   .badge { background: #fef3c7; color: #92400e; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
   .muted { color: #64748b; font-size: 12.5px; }
   footer { text-align: center; font-size: 12px; color: #94a3b8; margin-top: 8px; }
@@ -240,9 +240,13 @@ export async function renderGroupReportImage (
   options: ReportImageRendererOptions
 ): Promise<Buffer | null> {
   const closeAfter = options.closeBrowserAfterRender ?? (() => true)
+  const rawTimeout = options.timeoutMs?.()
+  const timeoutMs = typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout >= 1_000
+    ? Math.min(Math.trunc(rawTimeout), 120_000)
+    : 120_000
   const localPort = options.sharedLocalPort ?? createBrowserRenderPorts({
     manager: options.manager,
-    timeout: options.timeoutMs ?? (() => 20_000),
+    timeout: () => timeoutMs,
     closeRemoteBrowser: closeAfter,
     onRelease: event => options.onRelease?.(event)
   }).local
@@ -252,7 +256,7 @@ export async function renderGroupReportImage (
       viewport: { width: 860, deviceScaleFactor: options.dpr?.() ?? 1.5 },
       live2d: null,
       live2dReadinessFlag: '__GROUPMATE_LIVE2D_READY__',
-      timeoutMs: 120_000,
+      timeoutMs: timeoutMs as 120_000,
       maxContentHeightCssPx: 4_096,
       closeBrowserAfterRender: closeAfter()
     })

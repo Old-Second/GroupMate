@@ -202,7 +202,9 @@ export function createAtMeTracker (options: AtMeTrackerOptions): AtMeTracker {
       const sender = ev.sender !== null && typeof ev.sender === 'object'
         ? ev.sender as Record<string, unknown>
         : {}
-      const senderName = sanitizePreview(String(sender.card ?? sender.nickname ?? '群友')).slice(0, 24) || '群友'
+      const rawSenderName = [sender.card, sender.nickname]
+        .find((v): v is string => typeof v === 'string' && v.trim() !== '') ?? '群友'
+      const senderName = sanitizePreview(rawSenderName).slice(0, 24) || '群友'
       const timestampMs = now()
       const entry: AtMeRecord = Object.freeze({
         senderId,

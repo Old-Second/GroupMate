@@ -374,7 +374,7 @@ export function buildImmutableDeepSeekResponsesRequest (
     ...(toolsEnabled ? { tools, tool_choice: request.toolMode } : {})
   }
   try {
-    const parsed = parseJsonValue(candidate, { maxBytes: RUN_RESOURCE_LIMITS.requestBytes })
+    const parsed = parseJsonValue(candidate, { maxBytes: RUN_RESOURCE_LIMITS.requestBytes, maxNodes: 1_048_576 })
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new TypeError('request is not an object')
     }

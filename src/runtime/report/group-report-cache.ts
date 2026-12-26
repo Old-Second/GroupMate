@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -26,8 +27,8 @@ export interface GroupReportCache {
   prune(nowMs: number): void
 }
 
-interface StoredGroupReportV1 {
-  readonly schemaVersion: 1
+interface StoredGroupReportV2 {
+  readonly schemaVersion: 2
   readonly groupId: string
   readonly groupName: string
   readonly day: string
@@ -50,9 +51,9 @@ function isSafeKey (groupId: string, day: string): boolean {
 }
 
 function writeFileAtomic (targetPath: string, content: string | Buffer): void {
-  const tempPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`
+  const tempPath = `${targetPath}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`
   try {
-    writeFileSync(tempPath, content)
+    writeFileSync(tempPath, content, { mode: 0o600 })
     renameSync(tempPath, targetPath)
   } catch (error) {
     try { unlinkSync(tempPath) } catch { /* ignore cleanup failure */ }
@@ -66,10 +67,10 @@ function safeUnlink (filePath: string): void {
   } catch { /* ignore */ }
 }
 
-function isValidStoredRecord (value: unknown, groupId: string, day: string): value is StoredGroupReportV1 {
+function isValidStoredRecord (value: unknown, groupId: string, day: string): value is StoredGroupReportV2 {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
   const rec = value as Record<string, unknown>
-  if (rec.schemaVersion !== 1 || rec.groupId !== groupId || rec.day !== day) return false
+  if (rec.schemaVersion !== 2 || rec.groupId !== groupId || rec.day !== day) return false
   if (typeof rec.text !== 'string' || typeof rec.hasImage !== 'boolean') return false
   if (rec.stats === null || typeof rec.stats !== 'object' || Array.isArray(rec.stats)) return false
   const stats = rec.stats as Record<string, unknown>
@@ -234,8 +235,8 @@ export function createGroupReportCache (
         } else {
           safeUnlink(paths.pngPath)
         }
-        const stored: StoredGroupReportV1 = {
-          schemaVersion: 1,
+        const stored: StoredGroupReportV2 = {
+          schemaVersion: 2,
           groupId,
           groupName,
           day,

@@ -115,3 +115,26 @@ export function maskEmail (email: string): string {
   if (!match) throw new Error('Invalid email format')
   return `${maskSegment(match[1]!)}@${maskSegment(match[2]!)}`
 }
+
+export function stripLoneSurrogates (text: string): string {
+  return text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/gu, '')
+}
+
+export function clipCodePoints (text: string, maxChars: number): string {
+  const points = [...text]
+  return points.length <= maxChars ? text : points.slice(0, maxChars).join('')
+}
+
+export function firstNonEmptyText (...values: readonly unknown[]): string {
+  for (const value of values) {
+    if (typeof value !== 'string') continue
+    const cleaned = stripLoneSurrogates(value).trim()
+    if (cleaned !== '') return cleaned
+  }
+  return ''
+}
+
+export function isPlaceholderSpeakerName (name: string): boolean {
+  const trimmed = name.trim()
+  return trimmed === '' || trimmed === '群友'
+}

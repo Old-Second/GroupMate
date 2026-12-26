@@ -79,13 +79,17 @@ function isoOrNull (valueMs: number): string | null {
   }
 }
 
+const MAX_LIVENESS_ENTRIES = 1_024
+const LIVENESS_ALIVE_TTL_MS = 45 * 60_000
+const LIVENESS_GONE_TTL_MS = 6 * 60 * 60_000
+
 export class HostImageLinkService {
   readonly #keySource: HostImageLinkKeySource
   readonly #probe?: HostImageLinkProbe
   readonly #now: () => number
   readonly #probeBudgetMs: number
   readonly #maxProbes: number
-  readonly #liveness = new Map<string, 'alive' | 'gone'>()
+  readonly #liveness = new Map<string, { readonly state: 'alive' | 'gone'; readonly expiresAtMs: number }>()
 
   constructor (options: HostImageLinkServiceOptions) {
     this.#keySource = options.keySource
@@ -186,7 +190,18 @@ export class HostImageLinkService {
       if (!decisions.has(resourceId)) continue
       const link = parseHostImageLink(resourceId)
       if (link === null) continue
-      const known = this.#liveness.get(link.fileKey)
+      const nowMs = this.#now()
+      const cached = this.#liveness.get(link.fileKey)
+      let known: 'alive' | 'gone' | undefined
+      if (cached !== undefined) {
+        if (cached.expiresAtMs > nowMs) {
+          known = cached.state
+          this.#liveness.delete(link.fileKey)
+          this.#liveness.set(link.fileKey, cached)
+        } else {
+          this.#liveness.delete(link.fileKey)
+        }
+      }
       if (known === 'gone') {
         expire(resourceId)
         continue
@@ -219,7 +234,15 @@ export class HostImageLinkService {
         liveness = 'unknown'
       }
       if (liveness === 'unknown') continue
-      this.#liveness.set(entry.fileKey, liveness)
+      if (this.#liveness.has(entry.fileKey)) this.#liveness.delete(entry.fileKey)
+      else if (this.#liveness.size >= MAX_LIVENESS_ENTRIES) {
+        const oldest = this.#liveness.keys().next().value
+        if (oldest !== undefined) this.#liveness.delete(oldest)
+      }
+      this.#liveness.set(entry.fileKey, {
+        state: liveness,
+        expiresAtMs: this.#now() + (liveness === 'alive' ? LIVENESS_ALIVE_TTL_MS : LIVENESS_GONE_TTL_MS)
+      })
       if (liveness === 'gone') expire(entry.resourceId)
     }
   }

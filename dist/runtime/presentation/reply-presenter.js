@@ -4,7 +4,7 @@ import { EMPTY_PRESENTATION_TRACE } from '../../agent/contracts/presentation-tra
 import { aggregatePresentationResults } from './presentation-result.js';
 import { buildChatSuggestionButtonRequest, normalizeCitationForwards, normalizeReasoningView, normalizeSuggestions } from './reply-content.js';
 import { BLOCKED_RESPONSE_MESSAGE, CANCELLED_MESSAGE, POSTPROCESS_EMPTY_MESSAGE, responseIsBlocked, SESSION_PERSISTENCE_FAILED_MESSAGE } from './response-presentation-safety.js';
-import { citationForwardPart, codePointLength, plainTextPart, repairCodeFences, splitNaturalBubbles, splitProactiveText, textPart } from './text-presentation.js';
+import { citationForwardPart, codePointLength, plainTextPart, repairCodeFences, splitLongQqText, splitNaturalBubbles, splitProactiveText, textPart } from './text-presentation.js';
 import { executionTraceForwardPart, selectExecutionTrace } from './execution-trace-presentation.js';
 import { deliverWithDefiniteRetry } from './yunzai-outbound-port.js';
 import { presentTtsReply } from './tts-reply-presentation.js';
@@ -162,6 +162,11 @@ async function presentOrdinary(dependencies, input, text, executionTrace) {
             citations,
             reasoningView: null,
             settings: input.settings.picture,
+            convertText: chunk => input.hooks.convertText({
+                text: chunk,
+                enableRobotAt: input.settings.enableRobotAt,
+                enableMarkdown: input.settings.enableMarkdown
+            }),
             ...(quote === undefined ? {} : { quoteMessageId: quote }),
             ...(input.signal === undefined ? {} : { signal: input.signal })
         }, {
@@ -178,8 +183,9 @@ async function presentOrdinary(dependencies, input, text, executionTrace) {
         const bubbles = input.settings.naturalBubbleSplit === true
             ? splitNaturalBubbles(text, { maxParts: 3, maxTotalChars: 240 })
             : Object.freeze([text]);
-        for (let index = 0; index < bubbles.length; index += 1) {
-            const bubble = bubbles[index];
+        const chunks = bubbles.flatMap(bubble => splitLongQqText(bubble, 3_500));
+        for (let index = 0; index < chunks.length; index += 1) {
+            const bubble = chunks[index];
             const atoms = await input.hooks.convertText({
                 text: bubble,
                 enableRobotAt: input.settings.enableRobotAt,
@@ -189,7 +195,7 @@ async function presentOrdinary(dependencies, input, text, executionTrace) {
                 ...(index === 0 && quote !== undefined ? { quoteMessageId: quote } : {}),
                 ...(input.signal === undefined ? {} : { signal: input.signal })
             }));
-            if (index + 1 < bubbles.length && !input.signal?.aborted) {
+            if (index + 1 < chunks.length && !input.signal?.aborted) {
                 const delayMs = 350 + Math.floor(Math.min(Math.max(dependencies.random(), 0), 0.999) * 400);
                 await dependencies.sleep(delayMs, input.signal);
             }

@@ -641,9 +641,26 @@ export class ToolExecutor implements ToolRuntime {
       })
     }
 
+    if (signal.aborted) {
+      if (definition.idempotency !== 'none') {
+        try {
+          await this.#options.idempotencyStore.complete(key, {
+            status: 'failed', effect: 'none', errorCode: 'tool_cancelled',
+            completedAt: this.#options.now().toISOString()
+          }, idempotencyTtlSeconds)
+        } catch (error) {
+          this.#noteControlFailure(
+            'idempotency_complete', 'failed', definition, auditRequest, error
+          )
+        }
+      }
+      return failedResult('tool_cancelled')
+    }
+
     const controller = new AbortController()
     const externalAbort = (): void => controller.abort()
     signal.addEventListener('abort', externalAbort, { once: true })
+    if (signal.aborted) controller.abort()
     const timer = setTimeout(() => controller.abort(), definition.timeoutMs)
     const handlerPromise = Promise.resolve().then(async () => definition.execute(
       prepared.canonicalArguments,

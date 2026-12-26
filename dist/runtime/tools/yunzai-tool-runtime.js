@@ -177,7 +177,74 @@ async function sourceFor(options, event, masters, trustedIdentity, boundarySigna
             if (target.kind === 'none')
                 return { exists: true, role: 'none' };
             if (target.kind === 'message') {
-                return { exists: target.groupId === groupId && target.messageId !== '', role: 'none' };
+                if (target.groupId !== groupId || target.messageId === '') {
+                    return { exists: false, role: 'none' };
+                }
+                const messageIdArg = hostIdentifier(target.messageId);
+                const hasGetMsg = typeof event.bot?.sendApi === 'function' || typeof event.bot?.getMsg === 'function';
+                if (!hasGetMsg) {
+                    return { exists: false, role: 'none' };
+                }
+                try {
+                    const timeoutSignal = AbortSignal.timeout(5_000);
+                    const combined = AbortSignal.any([signal, timeoutSignal]);
+                    const rawMsg = await Promise.race([
+                        (async () => {
+                            if (typeof event.bot?.sendApi === 'function') {
+                                return await event.bot.sendApi('get_msg', { message_id: messageIdArg });
+                            }
+                            return await event.bot.getMsg(messageIdArg);
+                        })().catch(() => null),
+                        new Promise(resolve => {
+                            if (combined.aborted) {
+                                resolve(null);
+                                return;
+                            }
+                            combined.addEventListener('abort', () => resolve(null), { once: true });
+                        })
+                    ]);
+                    if (signal.aborted)
+                        throw new DOMException('operation was aborted', 'AbortError');
+                    if (rawMsg === null || typeof rawMsg !== 'object')
+                        return { exists: false, role: 'none' };
+                    if ((rawMsg.retcode !== undefined && rawMsg.retcode !== 0) ||
+                        (rawMsg.status !== undefined && rawMsg.status !== 'ok')) {
+                        return { exists: false, role: 'none' };
+                    }
+                    const data = (rawMsg.data !== null && typeof rawMsg.data === 'object' ? rawMsg.data : rawMsg);
+                    if (data.message_type !== undefined && data.message_type !== 'group') {
+                        return { exists: false, role: 'none' };
+                    }
+                    if (data.group_id !== undefined && String(data.group_id) !== target.groupId) {
+                        return { exists: false, role: 'none' };
+                    }
+                    const authorIdRaw = data.sender?.user_id ?? data.user_id;
+                    const authorId = authorIdRaw !== undefined && authorIdRaw !== null && String(authorIdRaw).trim() !== ''
+                        ? String(authorIdRaw).trim()
+                        : '';
+                    if (authorId === '')
+                        return { exists: true, role: 'none' };
+                    if (boundarySignal !== undefined) {
+                        const authorMember = await currentGroupMember(event.bot, target.groupId, authorId, signal);
+                        return {
+                            exists: true,
+                            role: authorMember?.role ?? 'none',
+                            userId: authorId
+                        };
+                    }
+                    const targetMembers = await memberMap(event, target.groupId).catch(() => null);
+                    const authorMember = targetMembers === null ? undefined : memberFromMap(targetMembers, authorId);
+                    return {
+                        exists: true,
+                        role: authorMember === undefined ? 'none' : role(authorMember.role),
+                        userId: authorId
+                    };
+                }
+                catch (error) {
+                    if (signal.aborted)
+                        throw error;
+                    return { exists: false, role: 'none' };
+                }
             }
             if (target.kind === 'group') {
                 if (target.groupId === groupId)
@@ -218,32 +285,80 @@ async function sourceFor(options, event, masters, trustedIdentity, boundarySigna
         }
     };
 }
-async function eligibleApprovers(options, event) {
+async function eligibleApprovers(options, event, signal) {
     const actors = new Map();
     for (const value of await options.getMasterIds()) {
         actors.set(identifier(value, 'master ID'), 'bot_master');
     }
     const actorId = identifier(event.sender?.user_id ?? event.user_id, 'actor ID');
-    const actorGroupRole = role(event.sender?.role);
-    if (actorGroupRole === 'owner' && !actors.has(actorId))
-        actors.set(actorId, 'group_owner');
-    if (actorGroupRole === 'admin' && !actors.has(actorId))
-        actors.set(actorId, 'group_admin');
     if (event.isGroup === true) {
-        try {
-            const members = await memberMap(event, identifier(event.group_id, 'group ID'));
-            for (const [key, value] of members) {
-                if (actors.size >= 32)
-                    break;
-                const userId = identifier(value.user_id ?? key, 'member ID');
-                const memberRole = role(value.role);
-                if (memberRole === 'owner' && !actors.has(userId))
-                    actors.set(userId, 'group_owner');
-                if (memberRole === 'admin' && !actors.has(userId))
-                    actors.set(userId, 'group_admin');
+        const groupId = identifier(event.group_id, 'group ID');
+        const lookupSignal = signal ?? AbortSignal.timeout(5_000);
+        const hasLiveMemberLookup = typeof event.bot?.sendApi === 'function' ||
+            typeof event.bot?.getGroupMemberInfo === 'function' ||
+            typeof event.bot?.pickMember === 'function';
+        if (hasLiveMemberLookup) {
+            const liveActor = await currentGroupMember(event.bot, groupId, actorId, lookupSignal).catch(() => null);
+            if (liveActor !== null && !actors.has(actorId)) {
+                if (liveActor.role === 'owner')
+                    actors.set(actorId, 'group_owner');
+                else if (liveActor.role === 'admin')
+                    actors.set(actorId, 'group_admin');
             }
         }
-        catch { }
+        else {
+            const actorGroupRole = role(event.sender?.role);
+            if (actorGroupRole === 'owner' && !actors.has(actorId))
+                actors.set(actorId, 'group_owner');
+            if (actorGroupRole === 'admin' && !actors.has(actorId))
+                actors.set(actorId, 'group_admin');
+        }
+        try {
+            const members = await memberMap(event, groupId);
+            const candidates = [];
+            for (const [key, value] of members) {
+                if (candidates.length >= 32)
+                    break;
+                const userId = identifier(value.user_id ?? key, 'member ID');
+                if (actors.has(userId))
+                    continue;
+                const memberRole = role(value.role);
+                if (memberRole === 'owner' || memberRole === 'admin') {
+                    candidates.push({ userId, cachedRole: memberRole });
+                }
+            }
+            if (hasLiveMemberLookup && candidates.length > 0) {
+                const verified = await Promise.all(candidates.map(async (candidate) => ({
+                    userId: candidate.userId,
+                    live: await currentGroupMember(event.bot, groupId, candidate.userId, lookupSignal).catch(() => null)
+                })));
+                for (const item of verified) {
+                    if (actors.size >= 32)
+                        break;
+                    if (item.live?.role === 'owner' && !actors.has(item.userId))
+                        actors.set(item.userId, 'group_owner');
+                    else if (item.live?.role === 'admin' && !actors.has(item.userId))
+                        actors.set(item.userId, 'group_admin');
+                }
+            }
+            else {
+                for (const candidate of candidates) {
+                    if (actors.size >= 32)
+                        break;
+                    if (!actors.has(candidate.userId)) {
+                        actors.set(candidate.userId, candidate.cachedRole === 'owner' ? 'group_owner' : 'group_admin');
+                    }
+                }
+            }
+        }
+        catch { /* group member list unavailable; keep already verified masters/actor */ }
+    }
+    else {
+        const actorGroupRole = role(event.sender?.role);
+        if (actorGroupRole === 'owner' && !actors.has(actorId))
+            actors.set(actorId, 'group_owner');
+        if (actorGroupRole === 'admin' && !actors.has(actorId))
+            actors.set(actorId, 'group_admin');
     }
     return Object.freeze([...actors.entries()].slice(0, 32).map(([userId, actorRole]) => (Object.freeze({ userId, role: actorRole }))));
 }
@@ -999,35 +1114,42 @@ export function createYunzaiToolRuntimeBridge(options) {
             },
             ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel }),
             ...(options.deepseekClient === undefined ? {} : { deepseekClient: options.deepseekClient }),
-            resolveDocumentFileUrl: async ({ fileId, groupId }) => {
+            resolveDocumentFileUrl: async ({ fileId, groupId }, signal) => {
                 const bot = event.bot;
                 const sendApi = typeof bot?.sendApi === 'function'
                     ? bot.sendApi
                     : undefined;
                 if (sendApi === undefined)
                     return null;
-                const attempts = groupId !== undefined
-                    ? [
-                        { api: 'get_group_file_url', params: { group_id: hostIdentifier(groupId), file_id: fileId } },
-                        { api: 'get_file', params: { file_id: fileId } }
-                    ]
-                    : [
-                        { api: 'get_private_file_url', params: { file_id: fileId } },
-                        { api: 'get_file', params: { file_id: fileId } }
-                    ];
-                for (const attempt of attempts) {
-                    try {
-                        const resp = await sendApi.call(bot, attempt.api, attempt.params);
-                        const data = resp?.data !== null && typeof resp?.data === 'object' ? resp.data : resp;
-                        const url = typeof data?.url === 'string' && /^https?:\/\//i.test(data.url) ? data.url : '';
-                        if (url !== '') {
-                            const filename = typeof data?.file_name === 'string' ? data.file_name : (typeof data?.name === 'string' ? data.name : '');
-                            return { url, filename };
-                        }
+                // Never fall back to unscoped `get_file` across groups/chats.
+                const attempt = groupId !== undefined
+                    ? { api: 'get_group_file_url', params: { group_id: hostIdentifier(groupId), file_id: fileId } }
+                    : { api: 'get_private_file_url', params: { file_id: fileId } };
+                try {
+                    const timeout = AbortSignal.timeout(10_000);
+                    const combined = signal !== undefined ? AbortSignal.any([signal, timeout]) : timeout;
+                    const resp = await Promise.race([
+                        sendApi.call(bot, attempt.api, attempt.params).catch(() => null),
+                        new Promise(resolve => {
+                            if (combined.aborted) {
+                                resolve(null);
+                                return;
+                            }
+                            combined.addEventListener('abort', () => resolve(null), { once: true });
+                        })
+                    ]);
+                    if (signal?.aborted)
+                        throw new DOMException('operation was aborted', 'AbortError');
+                    const data = resp?.data !== null && typeof resp?.data === 'object' ? resp.data : resp;
+                    const url = typeof data?.url === 'string' && /^https?:\/\//i.test(data.url) ? data.url : '';
+                    if (url !== '') {
+                        const filename = typeof data?.file_name === 'string' ? data.file_name : (typeof data?.name === 'string' ? data.name : '');
+                        return { url, filename };
                     }
-                    catch {
-                        // Try next file resolution endpoint.
-                    }
+                }
+                catch (error) {
+                    if (signal?.aborted)
+                        throw error;
                 }
                 return null;
             },
@@ -1170,8 +1292,8 @@ export function createYunzaiToolRuntimeBridge(options) {
                 pictureSource: pictureSource(checkpoint, snapshot.id, captured.pictures, persistedCapability),
                 now: new Date().toISOString()
             }),
-            approvalControlContext: async () => Object.freeze({
-                eligibleApprovers: await eligibleApprovers(options, event)
+            approvalControlContext: async (_checkpoint, _context, signal) => Object.freeze({
+                eligibleApprovers: await eligibleApprovers(options, event, signal)
             })
         });
         return Object.freeze({

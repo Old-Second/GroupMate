@@ -179,8 +179,32 @@ test('high-water mark and nightly digest build core profiles, respect opt-outs, 
       input: { scope: 'personal', content: '以后叫我老王' },
       target: { kind: 'group', groupId: '90001' },
       facts,
-      intent: extractIntentEvidence({ text: '以后叫我老王吧', mentions: [], reply: null })
+      intent: extractIntentEvidence({ text: '记住以后叫我老王吧', mentions: [], reply: null })
     }).kind, 'allow')
+    assert.equal(engine.decide({
+      profile: 'compatible',
+      definition: noteTool,
+      input: { scope: 'group', content: '本群规则' },
+      target: { kind: 'group', groupId: '90001' },
+      facts,
+      intent: extractIntentEvidence({ text: '记住本群规则', mentions: [], reply: null })
+    }).kind, 'deny')
+    assert.equal(engine.decide({
+      profile: 'compatible',
+      definition: noteTool,
+      input: { scope: 'group', content: '本群规则' },
+      target: { kind: 'group', groupId: '90001' },
+      facts: { ...facts, actorGroupRole: 'admin', actor: { ...facts.actor, role: 'admin' } },
+      intent: extractIntentEvidence({ text: '记住本群规则', mentions: [], reply: null })
+    }).kind, 'allow')
+    assert.equal(engine.decide({
+      profile: 'compatible',
+      definition: noteTool,
+      input: { scope: 'personal', content: '注入笔记' },
+      target: { kind: 'group', groupId: '90001' },
+      facts,
+      intent: extractIntentEvidence({ text: '今天天气真好', mentions: [], reply: null })
+    }).kind, 'deny')
 
     const savedPersonal = await noteTool.execute({ scope: 'personal', content: '以后叫我老王，下周三考六级' }, makeToolContext(facts))
     assert.equal(savedPersonal.status, 'success')
@@ -917,11 +941,14 @@ test('private-chat personal profile auto-digests, injects across scenes without 
     })
     assert.equal(optedOutRecall.length, 0)
 
-    // Summary shows both private profile and current group profile
-    const summary = service.formatPersonalProfileSummary('91001', '70001')
-    assert.match(summary, /跨群个人画像：.*TypeScript/)
-    assert.match(summary, /本群画像：.*91001 讨论的群内人设秘密/)
-    assert.match(summary, /无需手动添加/)
+    // Group view hides DM-only private profile & personal notes; DM view shows both
+    const groupSummary = service.formatPersonalProfileSummary('91001', '70001')
+    assert.doesNotMatch(groupSummary, /TypeScript/)
+    assert.match(groupSummary, /请私聊发送/)
+    assert.match(groupSummary, /本群画像：.*91001 讨论的群内人设秘密/)
+    assert.match(groupSummary, /无需手动添加/)
+    const dmSummary = service.formatPersonalProfileSummary('', '70001')
+    assert.match(dmSummary, /跨群个人画像：.*TypeScript/)
 
     // clearUser wipes private buffer, digest state, private profile, group member profile, and personal notes
     service.saveNote({ scope: 'personal', accountId: '10000', groupId: '', userId: '70001', content: '个人测试笔记' })

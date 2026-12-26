@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import lodash from 'lodash'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -8,8 +9,8 @@ import { speakers as vitsRoleList } from './tts.js'
 import { supportConfigurations as voxRoleList } from './tts/voicevox.js'
 import { supportConfigurations as azureRoleList } from './tts/microsoft-azure.js'
 import { safeActorId } from '../dist/runtime/web-request-guards.js'
+import { PolicyFetch } from '../dist/runtime/tools/policy-fetch.js'
 import fetch, { FormData, fileFromSync } from 'node-fetch'
-import https from 'https'
 export {
   formatDuration,
   limitString,
@@ -210,7 +211,9 @@ export async function getImg (e) {
           i.push(val.url)
         }
       }
-      e.img = i
+      if (i.length > 0) {
+        e.img = i
+      }
     }
   }
   return e.img
@@ -218,7 +221,7 @@ export async function getImg (e) {
 
 export async function getImageOcrText (e) {
   const img = await getImg(e)
-  if (img) {
+  if (Array.isArray(img) && img.length > 0) {
     try {
       let resultArr = []
       let eachImgRes = ''
@@ -226,9 +229,7 @@ export async function getImageOcrText (e) {
         ? image => e.bot.imageOcr(image)
         : async (image) => {
           if (Config.extraUrl) {
-            const md5 = image.split(/[/-]/).find(s => s.length === 32)?.toUpperCase() || `ocr_${Date.now()}`
-            const safeName = `${md5.replace(/[^A-Za-z0-9_-]/g, '') || 'ocr'}.png`
-            const filePath = await downloadFile(image, `ocr/${safeName}`)
+            const filePath = await downloadFile(image, `ocr/ocr_${crypto.randomUUID()}.png`)
             try {
               const formData = new FormData()
               formData.append('file', fileFromSync(filePath))
@@ -255,8 +256,8 @@ export async function getImageOcrText (e) {
         }
       for (let i in img) {
         const imgOCR = await runImageOcr(img[i])
-
-        for (let text of imgOCR.wordslist) {
+        const wordslist = Array.isArray(imgOCR?.wordslist) ? imgOCR.wordslist : []
+        for (let text of wordslist) {
           eachImgRes += (`${text?.words}  \n`)
         }
         if (eachImgRes) resultArr.push(eachImgRes)
@@ -280,11 +281,11 @@ export function getUin (e) {
   if (e?.bot?.uin) return e.bot.uin
   if (Array.isArray(Bot.uin)) {
     if (Config.trssBotUin && Bot.uin.indexOf(Config.trssBotUin) > -1) { return Config.trssBotUin } else {
-      Bot.uin.forEach((u) => {
-        if (Bot[u].self_id) {
+      for (const u of Bot.uin) {
+        if (Bot[u]?.self_id) {
           return Bot[u].self_id
         }
-      })
+      }
       return Bot.uin[Bot.uin.length - 1]
     }
   } else return Bot.uin
@@ -299,23 +300,16 @@ export function getUin (e) {
  * @param headers
  * @returns {Promise<string>} 最终下载文件的存储位置
  */
+const downloadPolicyFetch = new PolicyFetch()
+
 export async function downloadFile (url, destPath, absolute = false, ignoreCertificateError = false, headers) {
-  const MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
+  const MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024
+  if (ignoreCertificateError) {
+    throw new Error('ignoring TLS certificate errors is not allowed')
+  }
   const parsedUrl = new URL(String(url))
   if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
     throw new Error('download file scheme is invalid')
-  }
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 30_000)
-  timer.unref?.()
-  const init = { signal: controller.signal }
-  if (headers) {
-    init.headers = headers
-  }
-  if (ignoreCertificateError && parsedUrl.protocol === 'https:') {
-    init.agent = new https.Agent({
-      rejectUnauthorized: false
-    })
   }
   let dest = destPath
   if (!absolute) {
@@ -327,41 +321,21 @@ export async function downloadFile (url, destPath, absolute = false, ignoreCerti
     }
     mkdirs(path.dirname(dest))
   }
-  let fileStream
-  try {
-    const response = await fetch(parsedUrl.href, init)
-    if (!response.ok) {
-      throw new Error(`download file http error: status: ${response.status}`)
+  const response = await downloadPolicyFetch.request({
+    url: parsedUrl.href,
+    method: 'GET',
+    ...(headers ? { headers } : {}),
+    timeoutMs: 30_000,
+    policy: {
+      kind: 'open_http',
+      maxBytes: MAX_DOWNLOAD_BYTES,
+      allowedContentTypes: ['image/*', 'audio/*', 'video/*', 'application/*', 'text/*']
     }
-    const contentLength = Number(response.headers.get('content-length') || 0)
-    if (Number.isFinite(contentLength) && contentLength > MAX_DOWNLOAD_BYTES) {
-      throw new Error('download file exceeds size limit')
-    }
-    fileStream = fs.createWriteStream(dest)
-    let written = 0
-    await new Promise((resolve, reject) => {
-      const fail = err => {
-        try { response.body?.destroy?.() } catch { /* ignore body destroy failure */ }
-        try { fileStream?.destroy?.() } catch { /* ignore stream destroy failure */ }
-        reject(err)
-      }
-      response.body.on('data', chunk => {
-        written += chunk.length
-        if (written > MAX_DOWNLOAD_BYTES) fail(new Error('download file exceeds size limit'))
-      })
-      response.body.on('error', fail)
-      fileStream.on('error', fail)
-      fileStream.on('finish', resolve)
-      response.body.pipe(fileStream)
-    })
-    logger.info(`File downloaded successfully! Destination: ${dest}`)
-    return dest
-  } catch (err) {
-    if (fileStream) {
-      await fs.promises.unlink(dest).catch(() => undefined)
-    }
-    throw err
-  } finally {
-    clearTimeout(timer)
+  })
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(`download file http error: status: ${response.status}`)
   }
+  await fs.promises.writeFile(dest, response.body)
+  logger.info(`File downloaded successfully! Destination: ${dest}`)
+  return dest
 }

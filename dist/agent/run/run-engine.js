@@ -2814,9 +2814,15 @@ export class RunEngine {
         const createdAt = this.#timestamp();
         const role = actorRole(context);
         const profile = context.profile;
-        const allowedRoles = Object.freeze([
-            'bot_master', 'group_owner', 'group_admin'
-        ]);
+        const allowedRoles = (() => {
+            if (capability.toolName === 'kickOut') {
+                return Object.freeze(['bot_master', 'group_owner']);
+            }
+            if (capability.toolName === 'sendMessage') {
+                return Object.freeze(['bot_master']);
+            }
+            return Object.freeze(['bot_master', 'group_owner', 'group_admin']);
+        })();
         const requester = Object.freeze({
             userId: context.facts.actor.userId,
             role

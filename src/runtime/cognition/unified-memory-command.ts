@@ -88,8 +88,10 @@ export interface UnifiedMemoryCommandOptions {
   }>) => Promise<void>
   readonly formatGroupProfile?: (groupId: string, viewerUserId: string) => string
   readonly formatPersonalProfile?: (groupId: string, userId: string) => string
+  readonly clearUser?: (userId: string) => void
+  readonly clearGroup?: (groupId: string) => void
   readonly now?: () => number
-  readonly maxNotesPerScope?: number
+  readonly maxNotesPerScope?: number | (() => number)
 }
 
 interface CommandEventLike {
@@ -203,7 +205,9 @@ export function createUnifiedMemoryCommandPort (
   options: UnifiedMemoryCommandOptions
 ): PersonalMemoryCommandPortV1 {
   const now = options.now ?? (() => Date.now())
-  const maxNotes = options.maxNotesPerScope ?? DEFAULT_MAX_NOTES
+  const getMaxNotes = (): number => typeof options.maxNotesPerScope === 'function'
+    ? options.maxNotesPerScope()
+    : (options.maxNotesPerScope ?? DEFAULT_MAX_NOTES)
 
   async function handlePersonal (
     request: PersonalMemoryCommandRequestV1,
@@ -287,7 +291,7 @@ export function createUnifiedMemoryCommandPort (
         userId,
         content,
         source: 'explicit_command',
-        maxNotes,
+        maxNotes: getMaxNotes(),
         nowMs: ts
       })
       await request.replyText(`已保存个人记忆 #${saved.record.id}。`)
@@ -394,7 +398,8 @@ export function createUnifiedMemoryCommandPort (
       return true
     }
     if (body === '删除全部 确认') {
-      options.store.deleteAllUserData(userId)
+      if (options.clearUser !== undefined) options.clearUser(userId)
+      else options.store.deleteAllUserData(userId)
       await request.replyText('个人长期记忆与认知画像已全部删除。')
       return true
     }
@@ -531,7 +536,7 @@ export function createUnifiedMemoryCommandPort (
         content,
         category,
         source: 'explicit_command',
-        maxNotes,
+        maxNotes: getMaxNotes(),
         nowMs: ts
       })
       await request.replyText(`已保存群记忆 #${saved.record.id}。`)
@@ -649,7 +654,8 @@ export function createUnifiedMemoryCommandPort (
         await request.replyText('只有当前群主可以清空全部群记忆。')
         return true
       }
-      options.store.deleteGroupData(groupId)
+      if (options.clearGroup !== undefined) options.clearGroup(groupId)
+      else options.store.deleteGroupData(groupId)
       await request.replyText('本群记忆与认知档案已全部清空。')
       return true
     }

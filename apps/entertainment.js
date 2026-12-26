@@ -1,6 +1,7 @@
 import plugin from '../../../lib/plugins/plugin.js'
 import { Config } from '../utils/config.js'
 let cachedEmojiData = null
+const emojiComboCooldown = new Map()
 import { generateHello } from '../utils/randomMessage.js'
 import { generateVitsAudio } from '../utils/tts.js'
 import fs from 'fs'
@@ -164,7 +165,7 @@ export class Entertainment extends plugin {
     let result = []
     let multiText = false
     if (languageCode !== 'auto' && !translateLangLabelAbbrS.includes(languageCode)) {
-      this.reply(`输入格式有误或暂不支持该语言，\n当前支持${translateLangLabels}`, e.isGroup)
+      await this.reply(`输入格式有误或暂不支持该语言，\n当前支持${translateLangLabels}`, e.isGroup)
       return false
     }
     // 引用回复
@@ -184,7 +185,7 @@ export class Entertainment extends plugin {
     if (isImg) {
       let imgOcrText = await getImageOcrText(e)
       multiText = Array.isArray(imgOcrText)
-      if (imgOcrText) {
+      if (Array.isArray(imgOcrText) ? imgOcrText.length > 0 : Boolean(imgOcrText)) {
         pendingText = imgOcrText
       } else {
         await this.reply('没有识别到有效文字(・-・*)', e.isGroup)
@@ -199,8 +200,11 @@ export class Entertainment extends plugin {
           previousMsg = (await e.friend.getChatHistory(e.source.time, 1)).pop()?.message
         }
         // logger.warn('previousMsg', previousMsg)
-        if (previousMsg.find(msg => msg.type === 'text')?.text) {
-          pendingText = previousMsg.find(msg => msg.type === 'text')?.text
+        const quotedText = Array.isArray(previousMsg)
+          ? previousMsg.find(msg => msg.type === 'text')?.text
+          : undefined
+        if (quotedText) {
+          pendingText = quotedText
         } else {
           await this.reply('这是什么怪东西!(⊙ˍ⊙)', e.isGroup)
           return false
@@ -242,20 +246,18 @@ export class Entertainment extends plugin {
   async wordcloud_latest (e) {
     if (e.isGroup) {
       let groupId = e.group_id
-      let lock = await redis.get(`CHATGPT:WORDCLOUD:${groupId}`)
-      if (lock) {
-        await this.reply('别着急，上次统计还没完呢')
-        return true
-      }
-
       const { ok, hours: duration } = resolveLatestWordcloudHours(e.msg)
       if (!ok) {
         await this.reply('最多只能统计24小时内的记录哦，你可以使用#本周词云和#本月词云获取更长时间的统计~')
         return false
       }
+      const lockKey = `CHATGPT:WORDCLOUD:${groupId}`
+      const acquired = await redis.set(lockKey, '1', { NX: true, EX: 600 })
+      if (!acquired) {
+        await this.reply('别着急，上次统计还没完呢')
+        return true
+      }
       await this.reply('在统计啦，请稍等...')
-
-      await redis.set(`CHATGPT:WORDCLOUD:${groupId}`, '1', { EX: 600 })
       try {
         // makeWordcloud 只返回图片，必须在这里投递，否则命令没有任何结果
         let img = await makeWordcloud(e, e.group_id, duration, undefined, { render, debug: Config.debug, logger })
@@ -264,7 +266,7 @@ export class Entertainment extends plugin {
         logger.error(err)
         await this.reply('词云生成失败，请稍后重试。', true)
       } finally {
-        await redis.del(`CHATGPT:WORDCLOUD:${groupId}`)
+        await redis.del(lockKey)
       }
     } else {
       await this.reply('请在群里发送此命令')
@@ -282,14 +284,14 @@ export class Entertainment extends plugin {
       if (at) {
         userId = at.qq
       }
-      let lock = await redis.get(`CHATGPT:WORDCLOUD_NEW:${groupId}_${userId || 'all'}`)
-      if (lock) {
+      const lockKey = `CHATGPT:WORDCLOUD_NEW:${groupId}_${userId || 'all'}`
+      const acquired = await redis.set(lockKey, '1', { NX: true, EX: 600 })
+      if (!acquired) {
         await this.reply('别着急，上次统计还没完呢')
         return true
       }
       await this.reply('在统计啦，请稍等...')
       const duration = resolveNamedWordcloudDurationHours(e.msg)
-      await redis.set(`CHATGPT:WORDCLOUD_NEW:${groupId}_${userId || 'all'}`, '1', { EX: 600 })
       try {
         // makeWordcloud 只返回图片，必须在这里投递，否则命令没有任何结果
         let img = await makeWordcloud(e, e.group_id, duration, userId, { render, debug: Config.debug, logger })
@@ -298,7 +300,7 @@ export class Entertainment extends plugin {
         logger.error(err)
         await this.reply('词云生成失败，请稍后重试。', true)
       } finally {
-        await redis.del(`CHATGPT:WORDCLOUD_NEW:${groupId}_${userId || 'all'}`)
+        await redis.del(lockKey)
       }
     } else {
       await this.reply('请在群里发送此命令')
@@ -308,14 +310,13 @@ export class Entertainment extends plugin {
   async combineEmoj (e) {
     if (e.isGroup) {
       const nowMs = Date.now()
-      const last = this._emojiComboCooldown?.get(e.group_id) ?? 0
+      const last = emojiComboCooldown.get(e.group_id) ?? 0
       if (nowMs - last < 3_000) return false
-      this._emojiComboCooldown = this._emojiComboCooldown ?? new Map()
-      if (this._emojiComboCooldown.size >= 256) {
-        const oldest = this._emojiComboCooldown.keys().next().value
-        if (oldest !== undefined) this._emojiComboCooldown.delete(oldest)
+      if (emojiComboCooldown.size >= 256) {
+        const oldest = emojiComboCooldown.keys().next().value
+        if (oldest !== undefined) emojiComboCooldown.delete(oldest)
       }
-      this._emojiComboCooldown.set(e.group_id, nowMs)
+      emojiComboCooldown.set(e.group_id, nowMs)
     }
     mkdirs('data/chatgpt/emoji')
     if (!cachedEmojiData) {
@@ -377,6 +378,7 @@ export class Entertainment extends plugin {
 
   async sendRandomMessage () {
     // Yunzai callback and existing TTS adapters remain host glue; the bounded loop and send port are TypeScript.
+    let pendingTempAudio = null
     return await runScheduledGreetings({
       claim: (bot, groupId) => getProductionYunzaiAgent().claimScheduledGreeting(bot, groupId),
       groups: Config.initiativeChatGroups || [],
@@ -386,6 +388,7 @@ export class Entertainment extends plugin {
       render: async message => {
         if (Config.defaultUseTTS) {
           let audio
+          let isAzureTemp = false
           const [defaultVitsTTSRole, defaultAzureTTSRole, defaultVoxTTSRole] = [Config.defaultTTSRole, Config.azureTTSSpeaker, Config.voicevoxTTSSpeaker]
           let ttsSupportKinds = []
           if (Config.azureTTSKey) ttsSupportKinds.push(1)
@@ -398,13 +401,18 @@ export class Entertainment extends plugin {
           const randomIndex = Math.floor(Math.random() * ttsSupportKinds.length)
           switch (ttsSupportKinds[randomIndex]) {
             case 1 : {
-              const isEn = AzureTTS.supportConfigurations.find(config => config.code === defaultAzureTTSRole)?.language.includes('en')
-              if (isEn) {
-                message = (await translate(message, '英')).replace('\n', '')
+              try {
+                const isEn = AzureTTS.supportConfigurations.find(config => config.code === defaultAzureTTSRole)?.language?.includes('en')
+                if (isEn) {
+                  message = (await translate(message, '英')).replaceAll('\n', '')
+                }
+                audio = await AzureTTS.generateAudio(message, {
+                  speaker: defaultAzureTTSRole
+                })
+                isAzureTemp = true
+              } catch (err) {
+                logger.warn('打招呼语音生成失败。')
               }
-              audio = await AzureTTS.generateAudio(message, {
-                defaultAzureTTSRole
-              })
               break
             }
             case 2 : {
@@ -423,8 +431,8 @@ export class Entertainment extends plugin {
               break
             }
             case 3 : {
-              message = (await translate(message, '日')).replace('\n', '')
               try {
+                message = (await translate(message, '日')).replaceAll('\n', '')
                 audio = await VoiceVoxTTS.generateAudio(message, {
                   speaker: defaultVoxTTSRole
                 })
@@ -434,11 +442,40 @@ export class Entertainment extends plugin {
               break
             }
           }
-          return useSilk ? await uploadRecord(audio) : segment.record(audio)
+          if (!audio) return null
+          if (useSilk) {
+            try {
+              return await uploadRecord(audio)
+            } finally {
+              if (isAzureTemp && typeof audio === 'string') {
+                await fs.promises.unlink(audio).catch(() => undefined)
+              }
+            }
+          }
+          try {
+            const payload = segment.record(audio)
+            if (isAzureTemp && typeof audio === 'string') pendingTempAudio = audio
+            return payload
+          } catch (err) {
+            if (isAzureTemp && typeof audio === 'string') {
+              await fs.promises.unlink(audio).catch(() => undefined)
+            }
+            throw err
+          }
         }
         return message
       },
-      send: sendScheduledGroupMessage
+      send: async (bot, groupId, payload) => {
+        try {
+          return await sendScheduledGroupMessage(bot, groupId, payload)
+        } finally {
+          if (pendingTempAudio) {
+            const tempFile = pendingTempAudio
+            pendingTempAudio = null
+            await fs.promises.unlink(tempFile).catch(() => undefined)
+          }
+        }
+      }
     })
   }
 

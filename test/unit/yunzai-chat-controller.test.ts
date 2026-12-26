@@ -494,6 +494,18 @@ test('chat and chat1 preserve every command at permission OCR quote and force-pi
   })
   assert.equal(await allowlisted.controller.chatgpt1(event()), true)
   assert.equal(allowlisted.agentInputs.length, 1)
+
+  const nonWhitelisted = fixture({
+    policy: Object.freeze({
+      ...policy,
+      whitelist: Object.freeze(['^other-actor']),
+      blacklist: Object.freeze([])
+    })
+  })
+  assert.equal(await nonWhitelisted.controller.chatgpt1(event({ isMaster: false })), true)
+  assert.equal(nonWhitelisted.agentInputs.length, 0)
+  assert.equal(await nonWhitelisted.controller.chatgpt1(event({ isMaster: true })), true)
+  assert.equal(nonWhitelisted.agentInputs.length, 1)
 })
 
 test('chat prepares OCR quote and image evidence once for route and Agent request', async () => {

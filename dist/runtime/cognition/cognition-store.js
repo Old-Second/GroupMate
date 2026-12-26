@@ -361,6 +361,18 @@ export class CognitionStore {
             updatedAtMs: r.updated_at_ms
         })));
     }
+    listMemberDisplayNames(groupId) {
+        const map = new Map();
+        if (this.#closed)
+            return map;
+        const rows = this.#db.prepare('SELECT user_id, display_name FROM member_profiles WHERE group_id = ?').all(groupId);
+        for (const r of rows) {
+            const name = typeof r.display_name === 'string' ? r.display_name.trim() : '';
+            if (name !== '' && name !== '群友')
+                map.set(r.user_id, name);
+        }
+        return map;
+    }
     upsertMemberProfile(input) {
         this.#db.prepare(`
       INSERT INTO member_profiles(group_id, user_id, display_name, summary, updated_at_ms)

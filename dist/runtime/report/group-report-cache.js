@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { beijingDayBoundsMs, beijingDayString } from './group-report-stats.js';
@@ -11,9 +12,9 @@ function isSafeKey(groupId, day) {
     return GROUP_ID_PATTERN.test(groupId) && DAY_PATTERN.test(day);
 }
 function writeFileAtomic(targetPath, content) {
-    const tempPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+    const tempPath = `${targetPath}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`;
     try {
-        writeFileSync(tempPath, content);
+        writeFileSync(tempPath, content, { mode: 0o600 });
         renameSync(tempPath, targetPath);
     }
     catch (error) {
@@ -35,7 +36,7 @@ function isValidStoredRecord(value, groupId, day) {
     if (value === null || typeof value !== 'object' || Array.isArray(value))
         return false;
     const rec = value;
-    if (rec.schemaVersion !== 1 || rec.groupId !== groupId || rec.day !== day)
+    if (rec.schemaVersion !== 2 || rec.groupId !== groupId || rec.day !== day)
         return false;
     if (typeof rec.text !== 'string' || typeof rec.hasImage !== 'boolean')
         return false;
@@ -207,7 +208,7 @@ export function createGroupReportCache(cacheDir, options = {}) {
                     safeUnlink(paths.pngPath);
                 }
                 const stored = {
-                    schemaVersion: 1,
+                    schemaVersion: 2,
                     groupId,
                     groupName,
                     day,

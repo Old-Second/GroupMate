@@ -5,6 +5,26 @@ export interface FullDayHistoryOptions {
   readonly targetDay: string
   readonly pageSize?: number
   readonly maxPages?: number
+  readonly maxMessages?: number
+  readonly pageTimeoutMs?: number
+  readonly totalTimeoutMs?: number
+}
+
+const DEFAULT_MAX_MESSAGES = 5_000
+const DEFAULT_PAGE_TIMEOUT_MS = 10_000
+const DEFAULT_TOTAL_TIMEOUT_MS = 45_000
+
+function timedCall<T> (promise: Promise<T>, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new DOMException('group history page timed out', 'TimeoutError'))
+    }, Math.max(100, timeoutMs))
+    timer.unref?.()
+    promise.then(
+      value => { clearTimeout(timer); resolve(value) },
+      error => { clearTimeout(timer); reject(error) }
+    )
+  })
 }
 
 function normalizeCursor (value: unknown): string | number | null {
@@ -45,20 +65,29 @@ export async function fetchFullDayGroupHistory (
   const { startMs, endMs } = beijingDayBoundsMs(options.targetDay)
   const pageSize = Math.max(20, Math.min(100, options.pageSize ?? 100))
   const maxPages = Math.max(1, Math.min(500, options.maxPages ?? 200))
+  const maxMessages = Math.max(100, Math.min(20_000, options.maxMessages ?? DEFAULT_MAX_MESSAGES))
+  const pageTimeoutMs = Math.max(500, Math.min(30_000, options.pageTimeoutMs ?? DEFAULT_PAGE_TIMEOUT_MS))
+  const deadlineMs = Date.now() + Math.max(1_000, Math.min(120_000, options.totalTimeoutMs ?? DEFAULT_TOTAL_TIMEOUT_MS))
 
   const seen = new Set<string>()
   const collected: Record<string, unknown>[] = []
   let cursor: string | number | undefined = 0
 
   for (let page = 0; page < maxPages; page += 1) {
+    const remainingMs = deadlineMs - Date.now()
+    if (remainingMs <= 0 || collected.length >= maxMessages) break
+    const attemptTimeout = Math.min(pageTimeoutMs, remainingMs)
     let rawPage: unknown
     try {
-      rawPage = await options.getChatHistory(cursor, page === 0 && cursor === undefined ? 20 : pageSize)
+      rawPage = await timedCall(
+        options.getChatHistory(cursor, page === 0 && cursor === undefined ? 20 : pageSize),
+        attemptTimeout
+      )
     } catch {
       if (page === 0 && cursor === 0) {
         cursor = undefined
         try {
-          rawPage = await options.getChatHistory(undefined, 20)
+          rawPage = await timedCall(options.getChatHistory(undefined, 20), attemptTimeout)
         } catch {
           break
         }
@@ -69,7 +98,7 @@ export async function fetchFullDayGroupHistory (
     if ((!Array.isArray(rawPage) || rawPage.length === 0) && page === 0 && cursor === 0) {
       cursor = undefined
       try {
-        rawPage = await options.getChatHistory(undefined, 20)
+        rawPage = await timedCall(options.getChatHistory(undefined, 20), attemptTimeout)
       } catch {
         break
       }
@@ -91,7 +120,8 @@ export async function fetchFullDayGroupHistory (
       if (!seen.has(key)) {
         seen.add(key)
         addedThisPage += 1
-        if (ts === null || (ts >= startMs && ts < endMs)) {
+        // Drop timeless messages so old records never pollute today's report.
+        if (ts !== null && ts >= startMs && ts < endMs && collected.length < maxMessages) {
           collected.push(rec)
         }
       }
@@ -116,14 +146,17 @@ export async function fetchFullDayGroupHistory (
       }
     }
 
-    if (oldestTs < startMs) break
-    if (addedThisPage === 0 || oldestCursor === null) break
+    if (oldestTs < startMs || collected.length >= maxMessages) break
+    if (oldestCursor === null) break
+    // Check cursor-decrement fallback BEFORE addedThisPage === 0 so repeated boundary pages can step back.
     if (cursor !== undefined && String(oldestCursor) === String(cursor)) {
       if (Number.isSafeInteger(oldestNumericSeq) && oldestNumericSeq > 1) {
         cursor = oldestNumericSeq - 1
       } else {
         break
       }
+    } else if (addedThisPage === 0) {
+      break
     } else {
       cursor = oldestCursor
     }

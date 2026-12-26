@@ -1,7 +1,7 @@
 import { NetworkPolicyError } from '../agent/tools/network-policy.js';
 export const jsonContentTypes = ['application/json'];
 export const webContentTypes = [
-    'text/html', 'text/plain', 'application/json', 'application/xml', 'text/xml'
+    'text/html', 'application/xhtml+xml', 'text/plain', 'application/json', 'application/xml', 'text/xml'
 ];
 export function clampInteger(value, minimum, maximum, fallback) {
     return typeof value === 'number' && Number.isFinite(value)

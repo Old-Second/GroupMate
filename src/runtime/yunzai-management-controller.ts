@@ -93,9 +93,31 @@ vox语音：Voicevox 是一款由日本 DeNA 开发的语音合成软件，它�
 
 azure语音：Azure 语音是微软 Azure 平台提供的一项语音服务，它可以帮助开发者将语音转换为文本、将文本转换为语音、实现自然语言理解和对话等功能。Azure 语音支持多种语言和声音，可以用于构建各种语音应用程序，如智能客服、语音助手、自动化电话系统等。Azure 语音还提供了丰富的 API 和 SDK，方便开发者在各种平台上集成使用。`
 
+import { buildGuobaConfigPatch } from './guoba-config.js'
+import { updateProductionObservabilityLevel } from './production-yunzai-agent.js'
+
+async function scanShutUpKeys (redis: ManagementRedisPort): Promise<string[]> {
+  if (typeof (redis as { scan?: unknown }).scan === 'function') {
+    const scanFn = (redis as unknown as {
+      scan: (cursor: number, options: { MATCH: string; COUNT: number }) => Promise<{ cursor: number; keys: string[] }>
+    }).scan
+    const found = new Set<string>()
+    let cursor = 0
+    for (let i = 0; i < 128; i += 1) {
+      const page = await scanFn.call(redis, cursor, { MATCH: 'CHATGPT:SHUT_UP:*', COUNT: 200 })
+      for (const k of page.keys) found.add(k)
+      cursor = Number(page.cursor)
+      if (!Number.isFinite(cursor) || cursor === 0) break
+    }
+    return [...found]
+  }
+  return [...await redis.keys('CHATGPT:SHUT_UP:*')]
+}
+
 export function formatVersionInfo (version?: string): string {
+  const clean = String(version ?? 'unknown').replace(/^v+/i, '')
   return [
-    `GroupMate 版本：v${version ?? 'unknown'}`,
+    `GroupMate 版本：v${clean}`,
     '运行架构：OpenAI-compatible Agent Runtime',
     '配置与管理：请使用原生锅巴面板（#锅巴登录）或发送 #GroupMate帮助 查看命令'
   ].join('\n')
@@ -422,7 +444,7 @@ export async function handleOpenMouthCommand (
     }
     return { text: `主人，我在群${groupId}中已经是启动状态了哦`, handled: true }
   }
-  const keys = await context.redis.keys('CHATGPT:SHUT_UP:*')
+  const keys = await scanShutUpKeys(context.redis)
   if (await context.redis.get('CHATGPT:SHUT_UP:ALL')) {
     await context.redis.del('CHATGPT:SHUT_UP:ALL')
     for (const key of keys) await context.redis.del(key)
@@ -439,7 +461,7 @@ export async function handleListShutUpCommand (context: {
   readonly redis: ManagementRedisPort
   readonly formatDuration: (seconds: number) => string
 }): Promise<{ readonly text: string, readonly quote: boolean }> {
-  const keys = await context.redis.keys('CHATGPT:SHUT_UP:*')
+  const keys = await scanShutUpKeys(context.redis)
   if (!keys || keys.length === 0) {
     return { text: '已经开启过全群响应啦', quote: true }
   }
@@ -447,7 +469,7 @@ export async function handleListShutUpCommand (context: {
   for (const key of keys) {
     const groupId = key.replace('CHATGPT:SHUT_UP:', '')
     const ttl = await context.redis.ttl(key)
-    const ttlFormat = context.formatDuration(ttl)
+    const ttlFormat = ttl < 0 ? '永久' : context.formatDuration(ttl)
     lines.push(groupId !== 'ALL' ? `群聊${groupId}: ${ttlFormat}` : `全局: ${ttlFormat}`)
   }
   return { text: lines.join('\n'), quote: false }
@@ -481,12 +503,17 @@ export async function applyImportedConfigData (
   }
 ): Promise<readonly ConfigChangeEntry[]> {
   const changeConfig: ConfigChangeEntry[] = []
-  const chatdata = selectImportableConfig(
+  const rawChatData = selectImportableConfig(
     migrateLegacyCrossChannelPolicies(data.chatConfig || {}),
-    deps.supportedConfigKeys
+    deps.supportedConfigKeys.filter(key => key !== 'version')
   )
-  const SENSITIVE_IMPORT_KEY = /(?:key|token|secret|password|pass|cookie|auth|credential)/i
+  const chatdata = buildGuobaConfigPatch(rawChatData, {
+    current: deps.config,
+    supportedKeys: deps.supportedConfigKeys.filter(key => key !== 'version')
+  })
+  const SENSITIVE_IMPORT_KEY = /(?:key|token|secret|password|pass|cookie|auth|credential|proxy|baseurl)/i
   for (let [keyPath, value] of Object.entries(chatdata)) {
+    if (keyPath === 'version') continue
     if (keyPath === 'blockWords' || keyPath === 'promptBlockWords') {
       value = Array.isArray(value)
         ? value
@@ -506,7 +533,19 @@ export async function applyImportedConfigData (
         old: redact ? '***' : prevSerialized,
         type: 'config'
       })
-      deps.config[keyPath] = value
+      if (keyPath === 'observabilityLevel') {
+        if (value === 'off') {
+          deps.config.observabilityLevel = 'off'
+          try { await updateProductionObservabilityLevel('off') } catch { /* best-effort barrier */ }
+        } else {
+          try {
+            const obs = await updateProductionObservabilityLevel(value as 'basic' | 'diagnostic')
+            if (obs.kind === 'applied') deps.config.observabilityLevel = value
+          } catch { /* keep previous observability level */ }
+        }
+      } else {
+        deps.config[keyPath] = value
+      }
     }
   }
   const redisConfig = data.redisConfig || {}

@@ -203,6 +203,23 @@ function sameConversation(event, reply) {
     const parties = [reply.user_id, reply.target_id, sender].map(getBoundedMessageId);
     return actor === undefined || parties.every(id => id === undefined) || parties.includes(actor);
 }
+const REPLY_LOOKUP_TIMEOUT_MS = 4_000;
+async function withLookupTimeout(promise, timeoutMs = REPLY_LOOKUP_TIMEOUT_MS) {
+    let timer;
+    try {
+        return await Promise.race([
+            promise,
+            new Promise(resolve => {
+                timer = setTimeout(() => resolve(undefined), timeoutMs);
+                timer.unref?.();
+            })
+        ]);
+    }
+    finally {
+        if (timer !== undefined)
+            clearTimeout(timer);
+    }
+}
 async function resolveReplyReference(event, source) {
     if (Array.isArray(source.message) && source.message.length > 0 && sameConversation(event, source))
         return source;
@@ -212,7 +229,7 @@ async function resolveReplyReference(event, source) {
     const messageId = getReplyMessageId(event, source);
     if ((messageId !== undefined || cursor !== undefined) && event.getReply) {
         try {
-            const reply = await event.getReply();
+            const reply = await withLookupTimeout(Promise.resolve(event.getReply()));
             if (isRecord(reply) && hasReplyContent(reply) && sameConversation(event, reply)) {
                 const actual = getBoundedMessageId(reply.message_id ?? reply.id);
                 if (actual === undefined || messageId === undefined || actual === getBoundedMessageId(messageId))
@@ -225,7 +242,7 @@ async function resolveReplyReference(event, source) {
     }
     if (messageId !== undefined && messageId !== null && reader?.getMsg) {
         try {
-            const reply = await reader.getMsg(messageId);
+            const reply = await withLookupTimeout(Promise.resolve(reader.getMsg(messageId)));
             if (isScopedMessage(event, messageId, reply))
                 return reply;
         }
@@ -235,7 +252,7 @@ async function resolveReplyReference(event, source) {
     }
     if (messageId !== undefined && messageId !== null && event.bot?.getMsg) {
         try {
-            const reply = await event.bot.getMsg(messageId);
+            const reply = await withLookupTimeout(Promise.resolve(event.bot.getMsg(messageId)));
             if (isScopedMessage(event, messageId, reply))
                 return reply;
         }
@@ -245,7 +262,7 @@ async function resolveReplyReference(event, source) {
     }
     if (reader && cursor !== undefined && cursor !== null) {
         try {
-            const history = await reader.getChatHistory(cursor, 1);
+            const history = await withLookupTimeout(Promise.resolve(reader.getChatHistory(cursor, 1)));
             if (Array.isArray(history)) {
                 const reply = history.at(-1);
                 if (isMatchingHistoryMessage(event, messageId, cursor, reply) && sameConversation(event, reply))
@@ -270,9 +287,9 @@ async function findReplyMessage(event) {
         let rawCurrentInspected = false;
         if (currentMessageId !== undefined && currentMessageId !== null && event.bot?.sendApi) {
             try {
-                const currentMessage = oneBotMessage(await event.bot.sendApi('get_msg', {
+                const currentMessage = oneBotMessage(await withLookupTimeout(Promise.resolve(event.bot.sendApi('get_msg', {
                     message_id: currentMessageId
-                }));
+                }))));
                 if (isScopedMessage(event, currentMessageId, currentMessage)) {
                     rawCurrentInspected = true;
                     source = isRecord(currentMessage.source)
@@ -287,7 +304,7 @@ async function findReplyMessage(event) {
         if (!source && !rawCurrentInspected && currentMessageId !== undefined &&
             currentMessageId !== null && event.bot?.getMsg) {
             try {
-                const currentMessage = await event.bot.getMsg(currentMessageId);
+                const currentMessage = await withLookupTimeout(Promise.resolve(event.bot.getMsg(currentMessageId)));
                 if (isScopedMessage(event, currentMessageId, currentMessage)) {
                     source = isRecord(currentMessage.source)
                         ? currentMessage.source

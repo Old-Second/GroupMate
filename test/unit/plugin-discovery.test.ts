@@ -95,6 +95,7 @@ test('discover all Yunzai commands and postprocessors and render help with the p
       if (key === url('utils/config.js')) {
         return { format: 'module', source: `
           export const Config = globalThis.fixtureConfig
+          export const applyConfigPatch = patch => Object.assign(globalThis.fixtureConfig, patch)
           export const supportedConfigKeys = ['version', 'apiKey', 'openAiBaseUrl', 'blockWords', 'debug']
         `, shortCircuit: true }
       }

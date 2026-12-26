@@ -53,7 +53,6 @@ interface DiskLogEntry {
 
 interface DiskLogFile {
   readonly name: string
-  readonly path: string
   readonly date: string
   readonly index: number
   readonly dateStart: number
@@ -319,7 +318,9 @@ export class GroupMateDiskLog {
         opened.dev !== current.dev || opened.ino !== current.ino) {
         throw new TypeError('disk log directory is invalid')
       }
-      await directory.chmod(0o700)
+      if ((opened.mode & 0o777) !== 0o700) {
+        await directory.chmod(0o700)
+      }
       const operationRoot = openedDirectoryPath(directory.fd, safeDirectory)
       if (this.#sequenceBase === null) {
         this.#sequenceBase = await this.#recoverSequence(operationRoot)
@@ -338,11 +339,14 @@ export class GroupMateDiskLog {
       const targetPath = path.join(operationRoot, target)
       const file = await open(targetPath, LOG_FILE_OPEN_FLAGS, 0o600)
       try {
-        if (!(await file.stat()).isFile()) throw new TypeError('disk log target is invalid')
-        await file.chmod(0o600)
+        const fileStat = await file.stat()
+        if (!fileStat.isFile()) throw new TypeError('disk log target is invalid')
+        if ((fileStat.mode & 0o777) !== 0o600) {
+          await file.chmod(0o600)
+        }
         await file.writeFile(materialized.line)
         this.#writerDates.add(materialized.date)
-        this.#recordCachedFileWrite(target, materialized, operationRoot)
+        this.#recordCachedFileWrite(target, materialized)
       } finally {
         await file.close()
       }
@@ -356,7 +360,7 @@ export class GroupMateDiskLog {
     for (let index = files.length - 1; index >= 0; index -= 1) {
       const file = files[index]
       if (file === undefined) continue
-      const sequence = await maximumDurableSequence(file.path)
+      const sequence = await maximumDurableSequence(path.join(operationRoot, file.name))
       if (sequence !== null) return sequence
     }
     return 0
@@ -378,13 +382,13 @@ export class GroupMateDiskLog {
     const files = await this.#matchingFiles(operationRoot)
     const kept: DiskLogFile[] = []
     for (const file of files) {
-      if (file.dateStart < cutoff) await unlink(file.path)
+      if (file.dateStart < cutoff) await unlink(path.join(operationRoot, file.name))
       else kept.push(file)
     }
     this.#cachedFiles = kept
   }
 
-  #recordCachedFileWrite (target: string, entry: DiskLogEntry, operationRoot: string): void {
+  #recordCachedFileWrite (target: string, entry: DiskLogEntry): void {
     if (this.#cachedFiles === null) return
     const existing = this.#cachedFiles.find(file => file.name === target)
     if (existing !== undefined) {
@@ -397,7 +401,7 @@ export class GroupMateDiskLog {
       this.#cachedFiles = null
       return
     }
-    this.#cachedFiles.push({ ...metadata, path: path.join(operationRoot, target), bytes: entry.bytes })
+    this.#cachedFiles.push({ ...metadata, bytes: entry.bytes })
     this.#cachedFiles.sort((left, right) => left.name.localeCompare(right.name))
   }
 
@@ -424,7 +428,8 @@ export class GroupMateDiskLog {
     for (const file of files) {
       if (totalBytes + entry.bytes <= this.#limits.maxDirectoryBytes) break
       if (file.name === target) continue
-      await unlink(file.path)
+      // Always resolve against the live operationRoot so closed Linux /proc/self/fd paths never ENOENT.
+      await unlink(path.join(operationRoot, file.name))
       removed.add(file.name)
       totalBytes -= file.bytes
     }
@@ -444,7 +449,7 @@ export class GroupMateDiskLog {
       const filePath = path.join(operationRoot, entry.name)
       const details = await stat(filePath)
       if (!details.isFile()) continue
-      files.push({ ...metadata, path: filePath, bytes: details.size })
+      files.push({ ...metadata, bytes: details.size })
     }
     files.sort((left, right) => left.name.localeCompare(right.name))
     return files

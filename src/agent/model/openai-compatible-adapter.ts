@@ -402,7 +402,7 @@ export function buildImmutableChatRequest (
   }
   if (Object.hasOwn(candidate, 'functions')) throw modelRequestError('legacy_functions_forbidden')
   try {
-    const parsed = parseJsonValue(candidate, { maxBytes: RUN_RESOURCE_LIMITS.requestBytes })
+    const parsed = parseJsonValue(candidate, { maxBytes: RUN_RESOURCE_LIMITS.requestBytes, maxNodes: 1_048_576 })
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new TypeError('request is not an object')
     }
@@ -568,7 +568,7 @@ async function readBoundedJsonTurn (
     { overflowReason: 'provider_response_too_large' }
   )
   const root = asWireRecord(parseJsonText(bounded.text), 'invalid_json_response')
-  if (root.error !== undefined || root.detail !== undefined) {
+  if (root.error !== undefined && root.error !== null || root.detail !== undefined && root.detail !== null) {
     throw new ModelProviderError({
       code: 'provider_invalid_request',
       stage: 'model.response',
@@ -588,11 +588,13 @@ async function readBoundedJsonTurn (
   if (message.role !== undefined && message.role !== 'assistant') {
     throw modelProtocolError('invalid_assistant_role')
   }
-  if (message.function_call !== undefined) throw modelProtocolError('legacy_function_call_unsupported')
+  if (message.function_call !== undefined && message.function_call !== null) {
+    throw modelProtocolError('legacy_function_call_unsupported')
+  }
   if (message.content !== undefined && message.content !== null && typeof message.content !== 'string') {
     throw modelProtocolError('invalid_assistant_content')
   }
-  if (message.refusal !== undefined && typeof message.refusal !== 'string') {
+  if (message.refusal !== undefined && message.refusal !== null && typeof message.refusal !== 'string') {
     throw modelProtocolError('invalid_assistant_refusal')
   }
   const toolCalls = normalizeCompleteToolCalls(message.tool_calls)
@@ -600,7 +602,8 @@ async function readBoundedJsonTurn (
   let frozenMessage: JsonObject
   try {
     const parsed = parseJsonValue(message, {
-      maxBytes: RUN_RESOURCE_LIMITS.providerResponseBytes
+      maxBytes: RUN_RESOURCE_LIMITS.providerResponseBytes,
+      maxNodes: 1_048_576
     })
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new TypeError('assistant message is not an object')
@@ -616,7 +619,7 @@ async function readBoundedJsonTurn (
     ...(typeof message.refusal === 'string' ? { refusal: message.refusal } : {}),
     toolCalls,
     finishReason,
-    ...(root.usage === undefined ? {} : { usage: parseUsage(root.usage, profile) }),
+    ...(root.usage === undefined || root.usage === null ? {} : { usage: parseUsage(root.usage, profile) }),
     ...(reasoning === undefined ? {} : { reasoning }),
     ...(providerState === undefined ? {} : { providerState }),
     ...(parseResponseId(root.id) === undefined ? {} : { responseId: parseResponseId(root.id) })
@@ -747,7 +750,7 @@ async function readBoundedEventStream (
       }
       responseId = nextResponseId
     }
-    if (root.usage !== undefined) usage = parseUsage(root.usage, profile)
+    if (root.usage !== undefined && root.usage !== null) usage = parseUsage(root.usage, profile)
     const choice = parseSseChoice(root)
     if (choice === undefined) return
     if (choice.finish_reason !== undefined && choice.finish_reason !== null) {
@@ -769,7 +772,7 @@ async function readBoundedEventStream (
       if (typeof delta.refusal !== 'string') throw modelProtocolError('invalid_assistant_refusal')
       refusal += delta.refusal
     }
-    if (delta.tool_calls !== undefined) {
+    if (delta.tool_calls !== undefined && delta.tool_calls !== null) {
       if (!Array.isArray(delta.tool_calls)) throw modelProtocolError('invalid_tool_calls')
       delta.tool_calls.forEach(call => toolAccumulator.add(call))
     }

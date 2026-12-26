@@ -80,6 +80,12 @@ function createHost (options: HostOptions = {}): Host {
         ? null
         : { user_id: Number(userId), group_id: Number(groupId), role, join_time: 1 }
     },
+    getMsg: async (messageId: unknown) => ({
+      message_id: String(messageId),
+      message_type: 'group',
+      group_id: Number(GROUP_ID),
+      sender: { user_id: Number(TARGET_ID) }
+    }),
     setEssenceMessage: effect('setEssenceMessage'),
     removeEssenceMessage: effect('removeEssenceMessage')
   }

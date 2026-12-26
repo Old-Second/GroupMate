@@ -32,6 +32,7 @@ export interface MessageEventLike {
   message_id?: unknown
   seq?: unknown
   reply_id?: unknown
+  raw_message?: unknown
   message?: unknown
   getReply?: () => Promise<unknown>
   source?: {
@@ -310,6 +311,23 @@ function sameConversation (event: MessageEventLike, reply: UnknownRecord): boole
   return actor === undefined || parties.every(id => id === undefined) || parties.includes(actor)
 }
 
+const REPLY_LOOKUP_TIMEOUT_MS = 4_000
+
+async function withLookupTimeout<T> (promise: Promise<T>, timeoutMs = REPLY_LOOKUP_TIMEOUT_MS): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<undefined>(resolve => {
+        timer = setTimeout(() => resolve(undefined), timeoutMs)
+        timer.unref?.()
+      })
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 async function resolveReplyReference (
   event: MessageEventLike,
   source: UnknownRecord
@@ -323,7 +341,7 @@ async function resolveReplyReference (
 
   if ((messageId !== undefined || cursor !== undefined) && event.getReply) {
     try {
-      const reply = await event.getReply()
+      const reply = await withLookupTimeout(Promise.resolve(event.getReply()))
       if (isRecord(reply) && hasReplyContent(reply) && sameConversation(event, reply)) {
         const actual = getBoundedMessageId(reply.message_id ?? reply.id)
         if (actual === undefined || messageId === undefined || actual === getBoundedMessageId(messageId)) return reply
@@ -335,7 +353,7 @@ async function resolveReplyReference (
 
   if (messageId !== undefined && messageId !== null && reader?.getMsg) {
     try {
-      const reply = await reader.getMsg(messageId)
+      const reply = await withLookupTimeout(Promise.resolve(reader.getMsg(messageId)))
       if (isScopedMessage(event, messageId, reply)) return reply
     } catch {
       // Continue to raw adapter and scoped history fallbacks.
@@ -344,7 +362,7 @@ async function resolveReplyReference (
 
   if (messageId !== undefined && messageId !== null && event.bot?.getMsg) {
     try {
-      const reply = await event.bot.getMsg(messageId)
+      const reply = await withLookupTimeout(Promise.resolve(event.bot.getMsg(messageId)))
       if (isScopedMessage(event, messageId, reply)) return reply
     } catch {
       // Keep the structural reply reference even when its content is unavailable.
@@ -353,7 +371,7 @@ async function resolveReplyReference (
 
   if (reader && cursor !== undefined && cursor !== null) {
     try {
-      const history = await reader.getChatHistory(cursor, 1)
+      const history = await withLookupTimeout(Promise.resolve(reader.getChatHistory(cursor, 1)))
       if (Array.isArray(history)) {
         const reply = history.at(-1)
         if (isMatchingHistoryMessage(event, messageId, cursor, reply) && sameConversation(event, reply)) return reply
@@ -383,9 +401,9 @@ async function findReplyMessage (event: MessageEventLike): Promise<{
     let rawCurrentInspected = false
     if (currentMessageId !== undefined && currentMessageId !== null && event.bot?.sendApi) {
       try {
-        const currentMessage = oneBotMessage(await event.bot.sendApi('get_msg', {
+        const currentMessage = oneBotMessage(await withLookupTimeout(Promise.resolve(event.bot.sendApi('get_msg', {
           message_id: currentMessageId
-        }))
+        }))))
         if (isScopedMessage(event, currentMessageId, currentMessage)) {
           rawCurrentInspected = true
           source = isRecord(currentMessage.source)
@@ -399,7 +417,7 @@ async function findReplyMessage (event: MessageEventLike): Promise<{
     if (!source && !rawCurrentInspected && currentMessageId !== undefined &&
       currentMessageId !== null && event.bot?.getMsg) {
       try {
-        const currentMessage = await event.bot.getMsg(currentMessageId)
+        const currentMessage = await withLookupTimeout(Promise.resolve(event.bot.getMsg(currentMessageId)))
         if (isScopedMessage(event, currentMessageId, currentMessage)) {
           source = isRecord(currentMessage.source)
             ? currentMessage.source

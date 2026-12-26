@@ -70,8 +70,11 @@ export function applyGreetingSettingsCommand (
   const addMatch = msg.match(addReg)
   if (addMatch) {
     if (addMatch[3] === undefined && addMatch[2] !== undefined) {
+      if (!/^\d+$/.test(addMatch[1] ?? '') || !/^\d+$/.test(addMatch[2])) {
+        return { reply: '无效的打招呼间隔或概率，请输入纯数字。' }
+      }
       state.helloInterval = Math.min(Math.max(Number.parseInt(addMatch[1]!, 10), 1), 24)
-      state.helloProbability = Math.min(Math.max(Number.parseInt(addMatch[2]!, 10), 0), 100)
+      state.helloProbability = Math.min(Math.max(Number.parseInt(addMatch[2], 10), 0), 100)
       return { reply: formatGreetingSummary('已更新打招呼设置：', state, isGroup), next: state }
     }
     const rawGroups = (addMatch[1] ?? '').split(/[,，]\s?/)
@@ -135,8 +138,9 @@ export function resolveEmojiComboUrl (
   emojiData: Readonly<Record<string, readonly EmojiKitchenCombo[]>>,
   emojiBaseUrl: string
 ): { readonly left: string, readonly right: string, readonly url: string | null } | null {
-  const leftCp = msg.codePointAt(0)
-  const rightCp = msg.codePointAt(2)
+  const chars = [...msg.replace(/\uFE0F/g, '')].filter(ch => ch.trim() !== '')
+  const leftCp = chars[0]?.codePointAt(0)
+  const rightCp = chars[1]?.codePointAt(0)
   if (leftCp === undefined || rightCp === undefined) return null
   const left = leftCp.toString(16).toLowerCase()
   const right = rightCp.toString(16).toLowerCase()

@@ -1343,7 +1343,9 @@ test('startup inventory reads at most sixteen checkpoints and never mutates or r
   const evals = redis.evalCalls.length
   const inspected = await store.inspectStartupPage()
   assert.equal(inspected.status, 'ready')
-  assert.ok(inspected.inspected <= 16)
+  assert.equal(inspected.inspected, 16)
+  assert.equal(inspected.expired, 16)
+  assert.equal(inspected.recoverable, 0)
   assert.equal(inspected.invalid, 0)
   assert.equal(inspected.truncated, true)
   assert.equal(redis.setCalls.length, writes)

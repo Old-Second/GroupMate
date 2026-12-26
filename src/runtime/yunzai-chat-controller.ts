@@ -449,7 +449,9 @@ function listMatches (
 export function chatEntryAuthorized (policy: ChatEntryPolicySnapshot, event: YunzaiMessageEvent): boolean {
   if (!booleanField(event, 'isMaster') && booleanField(event, 'isPrivate') &&
     !policy.enablePrivateChat) return false
-  if (listMatches(policy.whitelist, event)) return true
+  if (policy.whitelist.length > 0) {
+    return booleanField(event, 'isMaster') || listMatches(policy.whitelist, event)
+  }
   return !listMatches(policy.blacklist, event)
 }
 
@@ -797,8 +799,10 @@ export function createYunzaiChatController (
     },
 
     async chatgpt (event: YunzaiMessageEvent): Promise<false | void> {
-      const current = await options.policy.snapshot(event)
-      const parsed = current.toggleMode === 'at'
+      const mode = typeof options.policy.entryMode === 'function'
+        ? options.policy.entryMode()
+        : (await options.policy.snapshot(event)).toggleMode
+      const parsed = mode === 'at'
         ? (() => {
             const prompt = atModePrompt(event)
             if (prompt === null) return null
@@ -807,6 +811,7 @@ export function createYunzaiChatController (
           })()
         : commandPrompt(event, /#(图片)?chat/)
       if (parsed === null) return false
+      const current = await options.policy.snapshot(event)
       if (!chatEntryAuthorized(current, event)) return false
       const entryAddress = resolveConversationCommandAddress(
         conversationEvent(event),

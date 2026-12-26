@@ -22,6 +22,7 @@ export type IntentAction =
   | 'poll_cancel'
   | 'schedule_create'
   | 'schedule_cancel'
+  | 'save_note'
 
 export interface IntentEvidence {
   readonly trustedSources: readonly ['current_request']
@@ -78,10 +79,12 @@ const actionRules: readonly [IntentAction, RegExp][] = [
   ['music', /音乐|歌曲|唱一首|播放一首/],
   ['dice', /骰子|掷骰|摇骰/],
   ['rps', /猜拳|石头[、，,\s]*剪刀[、，,\s]*布/],
-  ['game', /原神|崩坏.{0,4}星穹铁道|星穹铁道|星铁|游戏.{0,4}(?:面板|资料)|角色面板/]
+  ['game', /原神|崩坏.{0,4}星穹铁道|星穹铁道|星铁|游戏.{0,4}(?:面板|资料)|角色面板/],
+  ['save_note', /记住|记一下|记下来|帮我记|替我记|记录一下|备忘|笔记|保存.{0,6}(?:记忆|偏好|约定|规则)|记录.{0,6}(?:偏好|约定|规则)|以后叫我|别忘了|\b(?:remember|save\s+(?:a\s+)?note|take\s+(?:a\s+)?note)\b/i]
 ]
 
 const negatedActionRules: Partial<Readonly<Record<IntentAction, RegExp>>> = Object.freeze({
+  save_note: /(?:不要|别|禁止|不许|无需|不用).{0,6}(?:记住|记下|记录|保存|备忘)|\b(?:do not|don't)\s+remember\b/i,
   poll_create: /(?:不要|别|禁止|不许|无需).{0,6}(?:创建|发起|组织|开).{0,6}投票/,
   poll_vote: /(?:不要|别|禁止|不许).{0,8}(?:投票|改票|选)/,
   schedule_create: /(?:不要|别|禁止|不许|无需).{0,8}(?:创建|设置|新建|提醒|通知|倒计时|叫醒|喊醒|叫我|喊我)/,

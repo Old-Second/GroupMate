@@ -138,7 +138,9 @@ function listPage(store, scopeKind, groupId, userId, page, nowMs, category) {
 }
 export function createUnifiedMemoryCommandPort(options) {
     const now = options.now ?? (() => Date.now());
-    const maxNotes = options.maxNotesPerScope ?? DEFAULT_MAX_NOTES;
+    const getMaxNotes = () => typeof options.maxNotesPerScope === 'function'
+        ? options.maxNotesPerScope()
+        : (options.maxNotesPerScope ?? DEFAULT_MAX_NOTES);
     async function handlePersonal(request, event, body) {
         const userId = scalarId(event.user_id ?? event.sender?.user_id);
         const groupId = event.isGroup === true ? scalarId(event.group_id) : '';
@@ -215,7 +217,7 @@ export function createUnifiedMemoryCommandPort(options) {
                 userId,
                 content,
                 source: 'explicit_command',
-                maxNotes,
+                maxNotes: getMaxNotes(),
                 nowMs: ts
             });
             await request.replyText(`已保存个人记忆 #${saved.record.id}。`);
@@ -316,7 +318,10 @@ export function createUnifiedMemoryCommandPort(options) {
             return true;
         }
         if (body === '删除全部 确认') {
-            options.store.deleteAllUserData(userId);
+            if (options.clearUser !== undefined)
+                options.clearUser(userId);
+            else
+                options.store.deleteAllUserData(userId);
             await request.replyText('个人长期记忆与认知画像已全部删除。');
             return true;
         }
@@ -434,7 +439,7 @@ export function createUnifiedMemoryCommandPort(options) {
                 content,
                 category,
                 source: 'explicit_command',
-                maxNotes,
+                maxNotes: getMaxNotes(),
                 nowMs: ts
             });
             await request.replyText(`已保存群记忆 #${saved.record.id}。`);
@@ -547,7 +552,10 @@ export function createUnifiedMemoryCommandPort(options) {
                 await request.replyText('只有当前群主可以清空全部群记忆。');
                 return true;
             }
-            options.store.deleteGroupData(groupId);
+            if (options.clearGroup !== undefined)
+                options.clearGroup(groupId);
+            else
+                options.store.deleteGroupData(groupId);
             await request.replyText('本群记忆与认知档案已全部清空。');
             return true;
         }

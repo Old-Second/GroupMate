@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, unlinkSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { checkpointRuntimeSqlite, configureRuntimeSqlite } from '../sqlite-runtime-pragma.js'
@@ -533,11 +533,12 @@ export class StickerStore {
       this.#db.prepare(
         `UPDATE stickers
          SET status = ?, summary = ?, text_in_image = ?, emotions_json = ?,
-             usage_hint = ?, safety_reason = ?, tagged_at_ms = ?, tag_attempts = tag_attempts + 1
+             usage_hint = ?, safety_reason = ?, tagged_at_ms = ?, tag_attempts = tag_attempts + 1,
+             last_source_url = CASE WHEN ? = 'ready' THEN '' ELSE last_source_url END
          WHERE id = ?`
       ).run(
         nextStatus, summary, textInImage, JSON.stringify(emotions),
-        usageHint, safetyReason, nowMs, stickerId
+        usageHint, safetyReason, nowMs, nextStatus, stickerId
       )
       this.#db.prepare('DELETE FROM stickers_fts WHERE rowid = ?').run(stickerId)
       if (nextStatus === 'ready') {
@@ -836,9 +837,67 @@ export class StickerStore {
       for (const item of toRemove) {
         removeBlobIfExists(this.#blobDir, item.sha256, item.ext)
       }
+      checkpointRuntimeSqlite(this.#db)
     }
 
     return Object.freeze({ evictedCount, freedBytes })
+  }
+
+  promotePendingAtThreshold (minSightings: number): number {
+    const threshold = Math.max(1, Math.trunc(minSightings))
+    const rows = this.#db.prepare(
+      "SELECT id, sha256, ext FROM stickers WHERE status = 'pending' AND sighting_count >= ?"
+    ).all(threshold) as Array<{ id: number; sha256: string; ext: string }>
+    if (rows.length === 0) return 0
+    const stmt = this.#db.prepare("UPDATE stickers SET status = 'queued' WHERE id = ? AND status = 'pending'")
+    let promoted = 0
+    this.#db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const row of rows) {
+        if (!existsSync(this.blobPathFor({ sha256: row.sha256, ext: row.ext }))) continue
+        const res = stmt.run(row.id)
+        if (Number(res.changes) > 0) promoted += 1
+      }
+      this.#db.exec('COMMIT')
+    } catch (err) {
+      try { this.#db.exec('ROLLBACK') } catch { /* ignore rollback error when transaction is already closed */ }
+      throw err
+    }
+    return promoted
+  }
+
+  reconcileBlobFiles (nowMs: number): { readonly removedTemp: number; readonly removedOrphan: number } {
+    let removedTemp = 0
+    let removedOrphan = 0
+    try {
+      const known = new Set<string>()
+      const rows = this.#db.prepare('SELECT sha256, ext FROM stickers').all() as Array<{ sha256: string; ext: string }>
+      for (const row of rows) {
+        known.add(`${row.sha256}.${row.ext}`)
+      }
+      const entries = readdirSync(this.#blobDir, { withFileTypes: true })
+      for (const entry of entries) {
+        if (!entry.isFile()) continue
+        const fullPath = path.join(this.#blobDir, entry.name)
+        if (entry.name.startsWith('.tmp-')) {
+          try {
+            const st = statSync(fullPath)
+            if (nowMs - st.mtimeMs >= 5 * 60_000) {
+              unlinkSync(fullPath)
+              removedTemp += 1
+            }
+          } catch { /* ignore cleanup error */ }
+          continue
+        }
+        if (/^[0-9a-f]{64}\.[a-z0-9]{1,8}$/u.test(entry.name) && !known.has(entry.name)) {
+          try {
+            unlinkSync(fullPath)
+            removedOrphan += 1
+          } catch { /* ignore cleanup error */ }
+        }
+      }
+    } catch { /* best-effort blob reconciliation */ }
+    return Object.freeze({ removedTemp, removedOrphan })
   }
 
   pruneExpiredPending (
@@ -852,7 +911,7 @@ export class StickerStore {
     const expired = this.#db.prepare(
       `SELECT id, sha256, ext, byte_size
        FROM stickers
-       WHERE status = 'pending' AND last_seen_at_ms < ?`
+       WHERE status IN ('pending', 'tag_failed') AND last_seen_at_ms < ?`
     ).all(cutoff) as Array<{ id: number; sha256: string; ext: string; byte_size: number }>
     if (expired.length === 0) {
       return Object.freeze({ evictedCount: 0, freedBytes: 0 })
@@ -862,7 +921,7 @@ export class StickerStore {
     let freedBytes = 0
     this.#db.exec('BEGIN IMMEDIATE')
     try {
-      const delSticker = this.#db.prepare("DELETE FROM stickers WHERE id = ? AND status = 'pending'")
+      const delSticker = this.#db.prepare("DELETE FROM stickers WHERE id = ? AND status IN ('pending', 'tag_failed')")
       const delSightings = this.#db.prepare('DELETE FROM sticker_group_sightings WHERE sticker_id = ?')
       const delBlocks = this.#db.prepare('DELETE FROM sticker_group_blocks WHERE sticker_id = ?')
       for (const item of expired) {

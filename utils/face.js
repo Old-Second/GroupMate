@@ -43,7 +43,8 @@ export async function convertFaces (msg, handleAt = false, e) {
         const matchedName = sortedNames.find(name => msg.startsWith(name, i + 1))
         if (matchedName !== undefined) {
           const qq = groupCardQQMap.get(matchedName)
-          const card = groupMembers?.get(qq)?.card ?? matchedName
+          const rawCard = groupMembers?.get(qq)?.card
+          const card = (typeof rawCard === 'string' && rawCard.trim() !== '') ? rawCard.trim() : matchedName
           if (tmpMsg) {
             msgs.push(tmpMsg)
             tmpMsg = ''

@@ -4,7 +4,7 @@ import { MODEL_TASK_POLICIES, resolveReasoningOutputLimit } from '../reasoning-t
 import { detectImageMagic } from './sticker-ingestor.js';
 import { inspectImageDimensions } from '../image-dimensions.js';
 const MAX_INLINE_BLOB_BYTES = 4 * 1_024 * 1_024;
-const MAX_CHUNK_INLINE_BYTES = 6 * 1_024 * 1_024;
+const MAX_CHUNK_INLINE_BYTES = 3 * 1_024 * 1_024;
 const INLINE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const SYSTEM_PROMPT = [
     '你是群聊表情包语义标注与合规审核器。',
@@ -84,30 +84,34 @@ function prepareStickerMedia(record, port) {
     if (typeof blobPath === 'string' && blobPath !== '' && existsSync(blobPath)) {
         try {
             const stat = statSync(blobPath);
-            if (stat.isFile() && stat.size > 0 && stat.size <= MAX_INLINE_BLOB_BYTES) {
-                const bytes = readFileSync(blobPath);
-                const detected = detectImageMagic(bytes);
-                const mime = detected?.mimeType ?? record.mimeType;
-                const dims = inspectImageDimensions(bytes);
-                const rawMaxDim = port.maxVisionImageDimension?.();
-                const maxDim = typeof rawMaxDim === 'number' && Number.isFinite(rawMaxDim)
-                    ? Math.min(4_096, Math.max(512, Math.floor(rawMaxDim)))
-                    : 2_048;
-                if (dims !== null && dims.format !== 'gif' && (dims.width > maxDim || dims.height > maxDim)) {
-                    // Skip excessively large static images in inline tagging to protect vision budgets.
-                }
-                else if (INLINE_MIME_TYPES.has(mime)) {
-                    return Object.freeze({
-                        record,
-                        transport: 'data_url',
-                        payload: `data:${mime};base64,${bytes.toString('base64')}`,
-                        rawBytes: bytes.byteLength
-                    });
-                }
+            if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_INLINE_BLOB_BYTES) {
+                // Local blob exists but exceeds inline vision cap; do not fall back to likely-expired rkey URLs.
+                return null;
             }
+            const bytes = readFileSync(blobPath);
+            const detected = detectImageMagic(bytes);
+            const mime = detected?.mimeType ?? record.mimeType;
+            const dims = inspectImageDimensions(bytes);
+            const rawMaxDim = port.maxVisionImageDimension?.();
+            const maxDim = typeof rawMaxDim === 'number' && Number.isFinite(rawMaxDim)
+                ? Math.min(4_096, Math.max(512, Math.floor(rawMaxDim)))
+                : 2_048;
+            if (dims !== null && dims.format !== 'gif' && (dims.width > maxDim || dims.height > maxDim)) {
+                // Oversized static image would fail or blow vision budgets; do not fall back to expired URLs.
+                return null;
+            }
+            if (INLINE_MIME_TYPES.has(mime)) {
+                return Object.freeze({
+                    record,
+                    transport: 'data_url',
+                    payload: `data:${mime};base64,${bytes.toString('base64')}`,
+                    rawBytes: bytes.byteLength
+                });
+            }
+            return null;
         }
         catch {
-            // Fall through to source URL fallback when local read fails
+            return null;
         }
     }
     const url = record.lastSourceUrl.trim();
@@ -121,22 +125,36 @@ function prepareStickerMedia(record, port) {
     }
     return null;
 }
+function isTransientTagError(error) {
+    if (error === null || typeof error !== 'object')
+        return false;
+    const rec = error;
+    const status = Number(rec.statusCode ?? rec.status);
+    if (status === 429 || (Number.isFinite(status) && status >= 500))
+        return true;
+    const code = String(rec.code ?? '');
+    const name = String(rec.name ?? '');
+    return /rate_limit|timeout|network|unavailable|overloaded/i.test(`${code} ${name}`);
+}
 async function runSingleVisionCall(prepared, port) {
     const model = port.model().trim();
     if (model === '')
-        return null;
+        return { kind: 'failed' };
     const deduped = [];
-    const seenPayloads = new Set();
+    const payloadToItems = new Map();
     for (const item of prepared) {
-        if (seenPayloads.has(item.payload))
+        const existingGroup = payloadToItems.get(item.payload);
+        if (existingGroup !== undefined) {
+            existingGroup.push(item);
             continue;
-        seenPayloads.add(item.payload);
-        deduped.push(item);
+        }
         if (deduped.length >= MAX_MODEL_IMAGE_URLS)
-            break;
+            continue;
+        payloadToItems.set(item.payload, [item]);
+        deduped.push(item);
     }
     if (deduped.length === 0)
-        return null;
+        return { kind: 'failed' };
     const transport = deduped[0].transport;
     const payloads = Object.freeze(deduped.map(item => item.payload));
     const prompt = deduped.length === 1
@@ -174,11 +192,11 @@ async function runSingleVisionCall(prepared, port) {
         const turn = await port.adapter.complete(request, controller.signal);
         port.onUsage?.(turn.usage, deduped.length);
         if (typeof turn.text !== 'string' || turn.text.trim() === '') {
-            return null;
+            return { kind: 'failed' };
         }
         const parsedArray = extractJsonArray(turn.text);
         if (parsedArray === null)
-            return null;
+            return { kind: 'failed' };
         const byIndex = new Map();
         for (const raw of parsedArray) {
             const parsed = parseItem(raw);
@@ -186,16 +204,21 @@ async function runSingleVisionCall(prepared, port) {
                 byIndex.set(parsed.index, parsed.update);
             }
         }
-        return Object.freeze(deduped.map((item, idx) => {
+        const expanded = [];
+        deduped.forEach((primary, idx) => {
             const update = byIndex.get(idx + 1);
-            return update !== undefined
-                ? Object.freeze({ stickerId: item.record.id, ok: true, update })
-                : Object.freeze({ stickerId: item.record.id, ok: false });
-        }));
+            const group = payloadToItems.get(primary.payload) ?? [primary];
+            for (const member of group) {
+                expanded.push(update !== undefined
+                    ? Object.freeze({ stickerId: member.record.id, ok: true, update })
+                    : Object.freeze({ stickerId: member.record.id, ok: false }));
+            }
+        });
+        return { kind: 'ok', results: Object.freeze(expanded) };
     }
     catch (error) {
         port.onError?.(error, deduped.length);
-        return null;
+        return { kind: isTransientTagError(error) ? 'transient' : 'failed' };
     }
     finally {
         clearTimeout(timer);
@@ -244,10 +267,17 @@ export async function tagStickerBatch(batch, port) {
         }
     }
     for (const chunk of packMediaChunks(prepared)) {
-        const chunkResult = await runSingleVisionCall(chunk, port);
-        if (chunkResult !== null) {
-            allResults.push(...chunkResult);
+        const chunkOutcome = await runSingleVisionCall(chunk, port);
+        if (chunkOutcome.kind === 'ok') {
+            allResults.push(...chunkOutcome.results);
             continue;
+        }
+        if (chunkOutcome.kind === 'transient') {
+            // Stop early on rate-limit/5xx/timeout outages to avoid a 9x single-item retry storm.
+            for (const item of chunk) {
+                allResults.push(Object.freeze({ stickerId: item.record.id, ok: false }));
+            }
+            break;
         }
         if (chunk.length === 1) {
             allResults.push(Object.freeze({ stickerId: chunk[0].record.id, ok: false }));
@@ -256,11 +286,13 @@ export async function tagStickerBatch(batch, port) {
         // Fallback: isolate per-item so one bad image does not fail sibling stickers
         for (const item of chunk) {
             const single = await runSingleVisionCall([item], port);
-            if (single !== null && single.length === 1) {
-                allResults.push(single[0]);
+            if (single.kind === 'ok' && single.results.length === 1) {
+                allResults.push(single.results[0]);
             }
             else {
                 allResults.push(Object.freeze({ stickerId: item.record.id, ok: false }));
+                if (single.kind === 'transient')
+                    break;
             }
         }
     }

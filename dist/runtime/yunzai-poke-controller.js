@@ -45,7 +45,8 @@ export function createYunzaiPokeController(options) {
             const sender = ev.sender !== null && typeof ev.sender === 'object'
                 ? ev.sender
                 : {};
-            const operatorName = String(sender.card ?? sender.nickname ?? '群友').trim().slice(0, 32) || '群友';
+            const operatorName = [sender.card, sender.nickname]
+                .find((v) => typeof v === 'string' && v.trim() !== '')?.trim().slice(0, 32) || '群友';
             let text = null;
             if (options.generateReply !== undefined) {
                 try {

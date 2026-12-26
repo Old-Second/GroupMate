@@ -66,7 +66,7 @@ export class ChatgptManagement extends plugin {
         { reg: '^#chatgpt用户(设置|配置|管理)', fnc: 'userPage' },
         { reg: commandHelpRule, fnc: 'commandHelp' },
         { reg: '^#(chatgpt)?语音切换.*', fnc: 'ttsSwitch', permission: 'master' },
-        { reg: '^#(chatgpt)?(vits|azure|vox)?语音(角色列表|服务)$', fnc: 'getTTSRoleList' },
+        { reg: '^#(chatgpt)?(vits|azure|vox|deepseek)?语音(角色列表|服务)$', fnc: 'getTTSRoleList' },
         { reg: '^#(chatgpt)?查看回复设置$', fnc: 'viewUserSetting' },
         { reg: '^#chatgpt导出配置', fnc: 'exportConfig', permission: 'master' },
         { reg: '^#chatgpt导入配置', fnc: 'importConfig', permission: 'master' },
@@ -224,14 +224,23 @@ export class ChatgptManagement extends plugin {
     await this.reply(result.text, result.quote)
   }
 
-  async setAPIKey () {
+  async setAPIKey (e) {
+    if (e.isGroup || !e.isPrivate) {
+      await this.reply('为保护密钥安全，请私聊发送此命令。', true)
+      return true
+    }
     this.setContext('saveAPIKey')
-    await this.reply('请发送OpenAI API Key.', true)
+    await this.reply('请发送OpenAI API Key（发送「取消」放弃）。', true)
     return false
   }
 
   async saveAPIKey () {
     if (!this.e.msg) return
+    if (this.e.msg.trim() === '取消') {
+      await this.reply('已取消设置 API Key', true)
+      this.finish('saveAPIKey')
+      return
+    }
     const invalid = validateApiKeyInput(this.e.msg)
     if (invalid) {
       await this.reply(invalid, true)
@@ -239,7 +248,7 @@ export class ChatgptManagement extends plugin {
       return
     }
     Config.apiKey = this.e.msg
-    await this.reply('OpenAI API Key设置成功', true)
+    await this.reply('OpenAI API Key设置成功。请重启机器人使新 API 配置生效。', true)
     this.finish('saveAPIKey')
   }
 
@@ -320,34 +329,51 @@ export class ChatgptManagement extends plugin {
     const file = this.e.message.find(item => item.type === 'file')
     if (file) {
       const fileUrl = await this.e.friend.getFileUrl(file.fid)
-      if (fileUrl) {
-        try {
-          const response = await fetch(fileUrl, { signal: AbortSignal.timeout(15_000) })
-          if (!response.ok) {
-            await this.reply('配置文件下载失败')
-            this.finish('doImportConfig')
-            return
-          }
-          const rawText = await response.text()
-          if (Buffer.byteLength(rawText, 'utf8') > 512 * 1024) {
+      if (!fileUrl) {
+        await this.reply('无法获取配置文件下载地址')
+        this.finish('doImportConfig')
+        return
+      }
+      try {
+        const response = await fetch(fileUrl, { signal: AbortSignal.timeout(15_000) })
+        if (!response.ok) {
+          await this.reply('配置文件下载失败')
+          this.finish('doImportConfig')
+          return
+        }
+        const MAX_IMPORT_BYTES = 512 * 1024
+        const contentLen = Number(response.headers.get('content-length') || 0)
+        if (Number.isFinite(contentLen) && contentLen > MAX_IMPORT_BYTES) {
+          try { await response.body?.cancel?.() } catch { /* ignore cancel error */ }
+          await this.reply('配置文件过大')
+          this.finish('doImportConfig')
+          return
+        }
+        const chunks = []
+        let total = 0
+        for await (const chunk of response.body) {
+          total += chunk.byteLength
+          if (total > MAX_IMPORT_BYTES) {
             await this.reply('配置文件过大')
             this.finish('doImportConfig')
             return
           }
-          const data = JSON.parse(rawText)
-          const changeConfig = await applyImportedConfigData(data, {
-            config: Config,
-            supportedConfigKeys,
-            pendingIndicatorConfig,
-            logger
-          })
-          await this.reply(await makeForwardMsg(
-            this.e,
-            changeConfig.map(msg => `修改项:${msg.item}\n旧数据\n\n${msg.old}\n\n新数据\n ${msg.value}`)
-          ))
-        } catch {
-          await this.reply('配置文件错误')
+          chunks.push(chunk)
         }
+        const rawText = Buffer.concat(chunks).toString('utf8')
+        const data = JSON.parse(rawText)
+        const changeConfig = await applyImportedConfigData(data, {
+          config: Config,
+          supportedConfigKeys,
+          pendingIndicatorConfig,
+          logger
+        })
+        await this.reply(await makeForwardMsg(
+          this.e,
+          changeConfig.map(msg => `修改项:${msg.item}\n旧数据\n\n${msg.old}\n\n新数据\n ${msg.value}`)
+        ))
+      } catch {
+        await this.reply('配置文件错误')
       }
     } else {
       await this.reply('未找到配置文件', false)
@@ -378,17 +404,27 @@ export class ChatgptManagement extends plugin {
     this.finish('saveAPIModel')
   }
 
-  async setOpenAiBaseUrl () {
+  async setOpenAiBaseUrl (e) {
+    if (e.isGroup || !e.isPrivate) {
+      await this.reply('为保护配置安全，请私聊发送此命令。', true)
+      return true
+    }
     this.setContext('saveOpenAiBaseUrl')
-    await this.reply('请发送API反代', true)
+    await this.reply('请发送API反代（发送「取消」放弃）。', true)
     return false
   }
 
   async saveOpenAiBaseUrl () {
     if (!this.e.msg) return
-    if (validateOpenAiBaseUrlInput(this.e.msg)) {
-      Config.openAiBaseUrl = this.e.msg
-      await this.reply('API反代设置成功', true)
+    const value = this.e.msg.trim()
+    if (value === '取消') {
+      await this.reply('已取消设置 API 反代', true)
+      this.finish('saveOpenAiBaseUrl')
+      return
+    }
+    if (validateOpenAiBaseUrlInput(value)) {
+      Config.openAiBaseUrl = value
+      await this.reply('API反代设置成功。请重启机器人使新 API 配置生效。', true)
     } else {
       await this.reply('你的输入不是一个有效的URL,请检查是否含有http://或https://', true)
     }

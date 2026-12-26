@@ -65,9 +65,11 @@ export class ToolUnavailableError extends Error {
 }
 
 function cloneSchema (schema: StrictToolSchema): StrictToolSchema {
+  const desc = schema.description === undefined ? {} : { description: schema.description }
   if ('anyOf' in schema) {
     return Object.freeze({
-      anyOf: Object.freeze(schema.anyOf.map(cloneSchema))
+      anyOf: Object.freeze(schema.anyOf.map(cloneSchema)),
+      ...desc
     })
   }
   if (schema.type === 'object') {
@@ -79,18 +81,19 @@ function cloneSchema (schema: StrictToolSchema): StrictToolSchema {
       type: 'object',
       properties: Object.freeze(properties),
       required: Object.freeze([...schema.required]),
-      additionalProperties: false
+      additionalProperties: false,
+      ...desc
     })
   }
   if (schema.type === 'array') {
-    return Object.freeze({ type: 'array', items: cloneSchema(schema.items) })
+    return Object.freeze({ type: 'array', items: cloneSchema(schema.items), ...desc })
   }
   if ('enum' in schema && schema.enum !== undefined) {
-    if (schema.type === 'string') return Object.freeze({ type: 'string', enum: Object.freeze([...schema.enum]) })
-    if (schema.type === 'boolean') return Object.freeze({ type: 'boolean', enum: Object.freeze([...schema.enum]) })
-    return Object.freeze({ type: schema.type, enum: Object.freeze([...schema.enum]) })
+    if (schema.type === 'string') return Object.freeze({ type: 'string', enum: Object.freeze([...schema.enum]), ...desc })
+    if (schema.type === 'boolean') return Object.freeze({ type: 'boolean', enum: Object.freeze([...schema.enum]), ...desc })
+    return Object.freeze({ type: schema.type, enum: Object.freeze([...schema.enum]), ...desc })
   }
-  return Object.freeze({ type: schema.type }) as StrictToolSchema
+  return Object.freeze({ type: schema.type, ...desc }) as StrictToolSchema
 }
 
 function cloneDefinition (source: ToolDefinition): ToolDefinition {

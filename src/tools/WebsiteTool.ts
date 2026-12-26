@@ -1,3 +1,4 @@
+import { NetworkPolicy } from '../agent/tools/network-policy.js'
 import type { ToolDefinition } from '../agent/tools/tool-definition.js'
 import type { DeepSeekToolClient } from '../runtime/tools/deepseek-tool-client.js'
 import { PolicyFetch } from '../runtime/tools/policy-fetch.js'
@@ -33,7 +34,7 @@ function decodeEntities (text: string): string {
 
 function resolvePublicLink (rawHref: string, baseUrl: string): string | null {
   const trimmed = decodeEntities(rawHref).trim()
-  if (trimmed === '' || /^(?:javascript|data|mailto|tel|#):?/i.test(trimmed)) return null
+  if (trimmed === '' || /^(?:(?:javascript|data|mailto|tel):|#)/i.test(trimmed)) return null
   try {
     const resolved = new URL(trimmed, baseUrl).href
     return httpUrl(resolved)
@@ -42,20 +43,119 @@ function resolvePublicLink (rawHref: string, baseUrl: string): string | null {
   }
 }
 
+const NOISE_BLOCK_TAGS = ['script', 'style', 'noscript', 'svg', 'head', 'figure'] as const
+
+// Linear-time HTML block and comment stripping to prevent quadratic ReDoS on unclosed tags.
+function stripHtmlCommentsAndNoiseBlocks (html: string): string {
+  const lower = html.toLowerCase()
+  const parts: string[] = []
+  let pos = 0
+  const len = html.length
+  while (pos < len) {
+    const lt = lower.indexOf('<', pos)
+    if (lt < 0) {
+      parts.push(html.slice(pos))
+      break
+    }
+    if (lt > pos) parts.push(html.slice(pos, lt))
+    if (lower.startsWith('<!--', lt)) {
+      const end = lower.indexOf('-->', lt + 4)
+      parts.push(' ')
+      pos = end < 0 ? len : end + 3
+      continue
+    }
+    let matchedBlock: string | null = null
+    for (const tag of NOISE_BLOCK_TAGS) {
+      if (lower.startsWith(`<${tag}`, lt)) {
+        const after = lower.charCodeAt(lt + 1 + tag.length)
+        if (after === 62 || after === 32 || after === 9 || after === 10 || after === 13 || after === 47) {
+          matchedBlock = tag
+          break
+        }
+      }
+    }
+    if (matchedBlock !== null) {
+      const openEnd = lower.indexOf('>', lt)
+      if (openEnd < 0) {
+        parts.push(' ')
+        break
+      }
+      if (lower.charCodeAt(openEnd - 1) === 47) {
+        parts.push(' ')
+        pos = openEnd + 1
+        continue
+      }
+      const closeTag = `</${matchedBlock}`
+      let searchFrom = openEnd + 1
+      let closedAt = -1
+      while (searchFrom < len) {
+        const cand = lower.indexOf(closeTag, searchFrom)
+        if (cand < 0) break
+        const endGt = lower.indexOf('>', cand + closeTag.length)
+        if (endGt < 0) break
+        const after = lower.charCodeAt(cand + closeTag.length)
+        if (after === 62 || after === 32 || after === 9 || after === 10 || after === 13) {
+          closedAt = endGt + 1
+          break
+        }
+        searchFrom = cand + closeTag.length
+      }
+      parts.push(' ')
+      pos = closedAt < 0 ? len : closedAt
+      continue
+    }
+    parts.push('<')
+    pos = lt + 1
+  }
+  return parts.join('')
+}
+
+function replaceAnchorsLinear (html: string, baseUrl: string): string {
+  const lower = html.toLowerCase()
+  const parts: string[] = []
+  let pos = 0
+  const len = html.length
+  while (pos < len) {
+    const start = lower.indexOf('<a', pos)
+    if (start < 0) {
+      parts.push(html.slice(pos))
+      break
+    }
+    const nextChar = lower.charCodeAt(start + 2)
+    if (nextChar !== 32 && nextChar !== 9 && nextChar !== 10 && nextChar !== 13 && nextChar !== 62) {
+      parts.push(html.slice(pos, start + 2))
+      pos = start + 2
+      continue
+    }
+    const openEnd = lower.indexOf('>', start + 2)
+    if (openEnd < 0) {
+      parts.push(html.slice(pos))
+      break
+    }
+    const closeStart = lower.indexOf('</a>', openEnd + 1)
+    if (closeStart < 0) {
+      parts.push(html.slice(pos))
+      break
+    }
+    if (start > pos) parts.push(html.slice(pos, start))
+    const attrs = html.slice(start + 2, openEnd)
+    const inner = html.slice(openEnd + 1, closeStart)
+    const label = decodeEntities(inner.replace(/<[^>]{0,2000}>/g, ' ').replace(/\s+/g, ' ').trim())
+    const hrefMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs)
+    const rawHref = hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? ''
+    const resolved = baseUrl !== '' ? resolvePublicLink(rawHref, baseUrl) : httpUrl(decodeEntities(rawHref).trim())
+    if (resolved === null) parts.push(label === '' ? ' ' : ` ${label} `)
+    else if (label === '' || label === resolved) parts.push(` ${resolved} `)
+    else parts.push(` ${label} (${resolved}) `)
+    pos = closeStart + 4
+  }
+  return parts.join('')
+}
+
 export function cleanHtml (html: string, baseUrl = ''): string {
-  const withoutNoise = html
-    .replace(/<(script|style|noscript|svg|head|figure)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    // Preserve semantic links with resolved public URLs
-    .replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi, (_full, attrs: string, inner: string) => {
-      const label = decodeEntities(inner.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
-      const hrefMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs)
-      const rawHref = hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? ''
-      const resolved = baseUrl !== '' ? resolvePublicLink(rawHref, baseUrl) : httpUrl(decodeEntities(rawHref).trim())
-      if (resolved === null) return label === '' ? ' ' : ` ${label} `
-      if (label === '' || label === resolved) return ` ${resolved} `
-      return ` ${label} (${resolved}) `
-    })
+  const withoutBlocks = stripHtmlCommentsAndNoiseBlocks(html)
+  const withLinks = replaceAnchorsLinear(withoutBlocks, baseUrl)
+  const withoutNoise = withLinks
     // Preserve public image references (excluding data: URIs)
     .replace(/<img\b([^>]*)>/gi, (_full, attrs: string) => {
       const srcMatch = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs)
@@ -87,8 +187,15 @@ export function createWebsiteTool (options: WebsiteToolOptions): ToolDefinition 
 
       const clip = (text: string) => clipToolTextByBytes(text, 14_000)
 
-      const runDeepSeekFetch = async () => {
+      const runDeepSeekFetch = async (authorizedByDirectFetch = false) => {
         if (!deepseekReady || options.deepseekClient === undefined) return null
+        if (!authorizedByDirectFetch) {
+          try {
+            await new NetworkPolicy().authorize(targetUrl, openWebPolicy)
+          } catch {
+            return null
+          }
+        }
         const fetched = await options.deepseekClient.fetchPage({ url: targetUrl }, context.signal)
         if (!fetched.ok) return null
         const header = fetched.data.title !== '' ? `# ${fetched.data.title}\n\n` : ''
@@ -113,7 +220,7 @@ export function createWebsiteTool (options: WebsiteToolOptions): ToolDefinition 
           }
         }
         const raw = decodeText(response)
-        const text = response.contentType === 'text/html'
+        const text = response.contentType === 'text/html' || response.contentType === 'application/xhtml+xml'
           ? cleanHtml(raw, response.finalUrl || targetUrl)
           : raw.trim()
         return { kind: 'ok' as const, text, result: textResult(clip(text)) }
@@ -132,7 +239,7 @@ export function createWebsiteTool (options: WebsiteToolOptions): ToolDefinition 
         ? (direct.status === 403 || direct.status === 429 || direct.status >= 500)
         : direct.kind === 'ok' && direct.text.length < 80
       if (shouldFallback && deepseekReady) {
-        const dsResult = await runDeepSeekFetch()
+        const dsResult = await runDeepSeekFetch(true)
         if (dsResult !== null) return dsResult
       }
       return direct.result

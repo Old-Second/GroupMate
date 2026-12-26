@@ -3648,9 +3648,15 @@ export class RunEngine {
     const createdAt = this.#timestamp()
     const role = actorRole(context)
     const profile = context.profile
-    const allowedRoles: readonly ApprovalActorRole[] = Object.freeze([
-      'bot_master', 'group_owner', 'group_admin'
-    ])
+    const allowedRoles: readonly ApprovalActorRole[] = (() => {
+      if (capability.toolName === 'kickOut') {
+        return Object.freeze(['bot_master', 'group_owner'] as const)
+      }
+      if (capability.toolName === 'sendMessage') {
+        return Object.freeze(['bot_master'] as const)
+      }
+      return Object.freeze(['bot_master', 'group_owner', 'group_admin'] as const)
+    })()
     const requester: ApprovalActorReference = Object.freeze({
       userId: context.facts.actor.userId,
       role

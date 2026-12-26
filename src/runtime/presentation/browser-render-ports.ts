@@ -27,6 +27,7 @@ interface Page {
 
 interface Browser extends BrowserHandle {
   newPage(): Promise<Page>
+  process?: () => { kill?: (signal?: string) => unknown } | null
 }
 
 export interface PictureBrowserManager {
@@ -157,6 +158,11 @@ export function createBrowserRenderPorts (host: BrowserHost): {
         })
         const outcome = await bounded<BrowserReleaseResult>(operation, 'failed')
         waiting = false
+        if (outcome === 'failed') {
+          // Avoid permanent local_renderer_unavailable deadlock when browser close hangs past timeout.
+          if (manager.browser === browser) manager.browser = null
+          try { browser.process?.()?.kill?.('SIGKILL') } catch { /* best-effort force termination */ }
+        }
         try { host.onRelease(createBrowserReleaseLog(outcome)) } catch { /* best-effort telemetry */ }
       }
     }

@@ -905,6 +905,32 @@ export class RedisRunStore implements RunStore {
     }
   }
 
+  async #loadByKeyDigest (digestHex: string): Promise<LoadedRunCheckpoint | null> {
+    if (!/^[a-f0-9]{64}$/.test(digestHex)) {
+      throw checkpointInvalid('load', new TypeError('checkpoint key digest is invalid'))
+    }
+    const result = await evaluate(this.#client, 'load', [
+      `${RUN_STORE_NAMESPACE}checkpoint:${digestHex}`,
+      `${RUN_STORE_NAMESPACE}events:${digestHex}`
+    ], [])
+    if (!Array.isArray(result) || result.length !== 2) {
+      throw storageUnavailable('load', new TypeError('unexpected Lua result'))
+    }
+    const checkpointRaw = result[0] === false || result[0] === null ? null : result[0]
+    const eventsRaw = result[1] === false || result[1] === null ? null : result[1]
+    if (checkpointRaw === null && eventsRaw === null) return null
+    if (typeof checkpointRaw !== 'string' || typeof eventsRaw !== 'string') {
+      throw checkpointInvalid('load', new TypeError('split checkpoint is incomplete'))
+    }
+    try {
+      const decoded = this.#codec.decode(checkpointRaw, eventsRaw)
+      if (digest(decoded.runId) !== digestHex) throw new TypeError('run ID digest does not match its key')
+      return decoded
+    } catch (error) {
+      throw checkpointInvalid('load', error)
+    }
+  }
+
   /** One read-only page, one reader, no recovery, migration, deletion or outbound action. */
   async inspectStartupPage (cursor = 0): Promise<Readonly<{
     status: 'ready' | 'unavailable'; nextCursor: number; inspected: number; truncated: boolean;
@@ -922,7 +948,7 @@ export class RedisRunStore implements RunStore {
         if (typeof key !== 'string' || !key.startsWith(`${RUN_STORE_NAMESPACE}checkpoint:`)) { report.invalid++; continue }
         report.inspected++
         try {
-          const checkpoint = await this.load(key.slice(`${RUN_STORE_NAMESPACE}checkpoint:`.length))
+          const checkpoint = await this.#loadByKeyDigest(key.slice(`${RUN_STORE_NAMESPACE}checkpoint:`.length))
           if (checkpoint === null) continue
           if (checkpoint.toolLedgers.some(ledger => ledger.calls.some(call =>
             call.status === 'running' || call.status === 'indeterminate'))) report.indeterminate++

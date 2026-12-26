@@ -215,6 +215,9 @@ export interface ProductionYunzaiAgent {
   readonly approvalController: YunzaiApprovalController
   readonly diagnosticsController: YunzaiDiagnosticsController
   readonly conversationPreferenceController: ConversationPreferenceController<YunzaiMessageEvent>
+  readonly recordNetworkDiagnostic?: (
+    event: Parameters<NonNullable<GroupMateContentJournal['recordNetworkDiagnostic']>>[0]
+  ) => void
   readonly observability: Readonly<{
     hub: ObservationHub
     gate: RunObservationPolicyGate
@@ -244,6 +247,7 @@ export interface ProductionYunzaiAgentOptions {
   readonly pictureRenderer: GroupMatePictureRenderer
   readonly tts: TtsReplyPort
   readonly modelFactory: () => ProductionModelPort
+  readonly onShutdown?: () => void | Promise<void>
   /** Process-level counters, independent of the optional recall capability. */
   readonly memoryActivity?: MemoryActivity
   readonly personalMemoryRuntime?: Readonly<{
@@ -823,6 +827,7 @@ export function createProductionYunzaiAgent (
       `运行提示发送失败：${failure.resultCode}`
     )
   })
+  const recallTimers = new Set<ReturnType<typeof setTimeout>>()
   const presenter = new ReplyPresenter({
     outboundFactory,
     tts: options.tts,
@@ -830,7 +835,15 @@ export function createProductionYunzaiAgent (
     pictureRenderer: options.pictureRenderer,
     random,
     sleep: interruptibleSleep,
-    schedule: (callback, milliseconds) => setTimeout(callback, milliseconds),
+    schedule: (callback, milliseconds) => {
+      const timer = setTimeout(() => {
+        recallTimers.delete(timer)
+        callback()
+      }, milliseconds)
+      timer.unref?.()
+      recallTimers.add(timer)
+      return timer
+    },
     publishObservation: event => observability.publish(event),
     monotonicNow
   })
@@ -1094,20 +1107,13 @@ export function createProductionYunzaiAgent (
       return chatEntryAuthorized({ ...snapshot, enablePrivateChat: true }, event)
     },
     isMuted: async event => {
-      const snapshot = await options.chatPolicy.snapshot(event)
-      const target = resolveConversationCommandAddress(
-        {
-          isGroup: true,
-          ...(typeof event.group_id === 'string' || typeof event.group_id === 'number' ? { group_id: event.group_id } : {}),
-          ...(typeof event.user_id === 'string' || typeof event.user_id === 'number' ? { user_id: event.user_id } : {}),
-          ...(typeof event.self_id === 'string' || typeof event.self_id === 'number' ? { self_id: event.self_id } : {}),
-          ...(typeof event.bot?.uin === 'string' || typeof event.bot?.uin === 'number'
-            ? { bot: { uin: event.bot.uin } }
-            : {})
-        } as ConversationCommandEvent,
-        snapshot.groupMerge
-      )
-      return await options.chatPolicy.isMuted(target)
+      const groupId = eventScalar(event.group_id)
+      const botId = eventScalar(options.bridge.getBotId(event))
+      if (groupId === '' || botId === '') return false
+      return await options.chatPolicy.isMuted({
+        botId,
+        scope: { kind: 'group', groupId }
+      })
     },
     reactToMessage: async (event, emojiId) => {
       const bot = await options.botPicker.pick(eventScalar(options.bridge.getBotId(event))) as {
@@ -1226,6 +1232,11 @@ export function createProductionYunzaiAgent (
     approvalController,
     diagnosticsController,
     conversationPreferenceController,
+    recordNetworkDiagnostic: (
+      event: Parameters<NonNullable<GroupMateContentJournal['recordNetworkDiagnostic']>>[0]
+    ) => {
+      contentJournal?.recordNetworkDiagnostic?.(event)
+    },
     observability: Object.freeze({
       hub: observability.hub,
       gate: observability.gate,
@@ -1245,20 +1256,15 @@ export function createProductionYunzaiAgent (
           await activities.close()
           return await bridge.shutdown(reason)
         } finally {
-          participation.close()
-          activeParticipation.close()
-          proactiveCoordination.close()
-          try {
-            await contentJournal?.drain()
-          } catch {}
-          try {
-            await options.personalMemoryRuntime?.close()
-          } catch {}
-          try {
-            options.bridge.stickerService?.close()
-          } catch {
-            // Shutdown cleanup must not block exit.
-          }
+          for (const timer of recallTimers) clearTimeout(timer)
+          recallTimers.clear()
+          try { participation.close() } catch { /* shutdown cleanup must not skip later steps */ }
+          try { activeParticipation.close() } catch { /* shutdown cleanup must not skip later steps */ }
+          try { proactiveCoordination.close() } catch { /* shutdown cleanup must not skip later steps */ }
+          try { await contentJournal?.drain() } catch { /* shutdown cleanup must not block exit */ }
+          try { await options.personalMemoryRuntime?.close() } catch { /* shutdown cleanup must not block exit */ }
+          try { options.bridge.stickerService?.close() } catch { /* shutdown cleanup must not block exit */ }
+          try { await options.onShutdown?.() } catch { /* shutdown cleanup must not block exit */ }
         }
       })().finally(() => {
         lifecycle.unbindShutdown?.()

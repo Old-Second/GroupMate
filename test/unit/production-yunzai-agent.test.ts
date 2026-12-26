@@ -278,7 +278,7 @@ test('production initializer owns one complete graph and rejects every reinitial
     'progressPresenter', 'completionCoordinator', 'approvalControlPresenter',
     'buttonPolicy', 'chatController', 'bymController', 'approvalController',
     'diagnosticsController', 'conversationPreferenceController',
-    'observability', 'shutdown'
+    'recordNetworkDiagnostic', 'observability', 'shutdown'
   ])
   for (const key of [
     'bridge', 'outboundFactory', 'presenter', 'pendingIndicator',

@@ -1,4 +1,16 @@
 import { beijingDayBoundsMs } from './group-report-stats.js';
+const DEFAULT_MAX_MESSAGES = 5_000;
+const DEFAULT_PAGE_TIMEOUT_MS = 10_000;
+const DEFAULT_TOTAL_TIMEOUT_MS = 45_000;
+function timedCall(promise, timeoutMs) {
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+            reject(new DOMException('group history page timed out', 'TimeoutError'));
+        }, Math.max(100, timeoutMs));
+        timer.unref?.();
+        promise.then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(error); });
+    });
+}
 function normalizeCursor(value) {
     if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
         return value;
@@ -37,19 +49,26 @@ export async function fetchFullDayGroupHistory(options) {
     const { startMs, endMs } = beijingDayBoundsMs(options.targetDay);
     const pageSize = Math.max(20, Math.min(100, options.pageSize ?? 100));
     const maxPages = Math.max(1, Math.min(500, options.maxPages ?? 200));
+    const maxMessages = Math.max(100, Math.min(20_000, options.maxMessages ?? DEFAULT_MAX_MESSAGES));
+    const pageTimeoutMs = Math.max(500, Math.min(30_000, options.pageTimeoutMs ?? DEFAULT_PAGE_TIMEOUT_MS));
+    const deadlineMs = Date.now() + Math.max(1_000, Math.min(120_000, options.totalTimeoutMs ?? DEFAULT_TOTAL_TIMEOUT_MS));
     const seen = new Set();
     const collected = [];
     let cursor = 0;
     for (let page = 0; page < maxPages; page += 1) {
+        const remainingMs = deadlineMs - Date.now();
+        if (remainingMs <= 0 || collected.length >= maxMessages)
+            break;
+        const attemptTimeout = Math.min(pageTimeoutMs, remainingMs);
         let rawPage;
         try {
-            rawPage = await options.getChatHistory(cursor, page === 0 && cursor === undefined ? 20 : pageSize);
+            rawPage = await timedCall(options.getChatHistory(cursor, page === 0 && cursor === undefined ? 20 : pageSize), attemptTimeout);
         }
         catch {
             if (page === 0 && cursor === 0) {
                 cursor = undefined;
                 try {
-                    rawPage = await options.getChatHistory(undefined, 20);
+                    rawPage = await timedCall(options.getChatHistory(undefined, 20), attemptTimeout);
                 }
                 catch {
                     break;
@@ -62,7 +81,7 @@ export async function fetchFullDayGroupHistory(options) {
         if ((!Array.isArray(rawPage) || rawPage.length === 0) && page === 0 && cursor === 0) {
             cursor = undefined;
             try {
-                rawPage = await options.getChatHistory(undefined, 20);
+                rawPage = await timedCall(options.getChatHistory(undefined, 20), attemptTimeout);
             }
             catch {
                 break;
@@ -85,7 +104,8 @@ export async function fetchFullDayGroupHistory(options) {
             if (!seen.has(key)) {
                 seen.add(key);
                 addedThisPage += 1;
-                if (ts === null || (ts >= startMs && ts < endMs)) {
+                // Drop timeless messages so old records never pollute today's report.
+                if (ts !== null && ts >= startMs && ts < endMs && collected.length < maxMessages) {
                     collected.push(rec);
                 }
             }
@@ -110,10 +130,11 @@ export async function fetchFullDayGroupHistory(options) {
                 }
             }
         }
-        if (oldestTs < startMs)
+        if (oldestTs < startMs || collected.length >= maxMessages)
             break;
-        if (addedThisPage === 0 || oldestCursor === null)
+        if (oldestCursor === null)
             break;
+        // Check cursor-decrement fallback BEFORE addedThisPage === 0 so repeated boundary pages can step back.
         if (cursor !== undefined && String(oldestCursor) === String(cursor)) {
             if (Number.isSafeInteger(oldestNumericSeq) && oldestNumericSeq > 1) {
                 cursor = oldestNumericSeq - 1;
@@ -121,6 +142,9 @@ export async function fetchFullDayGroupHistory(options) {
             else {
                 break;
             }
+        }
+        else if (addedThisPage === 0) {
+            break;
         }
         else {
             cursor = oldestCursor;

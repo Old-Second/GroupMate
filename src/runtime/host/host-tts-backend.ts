@@ -242,8 +242,8 @@ export function createHostTtsPort (dependencies: HostTtsBackendDependencies): Tt
           const languagePrefix = languageDetail.startsWith('E')
             ? '英'
             : languageDetail.charAt(0)
-          const text = languagePrefix
-            ? (await dependencies.translate(input.text, languagePrefix, 'auto', signal)).replace('\n', '')
+          const text = languagePrefix && languagePrefix !== '中'
+            ? (await dependencies.translate(input.text, languagePrefix, 'auto', signal)).replaceAll('\n', '')
             : input.text
           const ssml = await dependencies.azureTts.generateSsml(text, {
             speaker: input.voice,
@@ -262,7 +262,7 @@ export function createHostTtsPort (dependencies: HostTtsBackendDependencies): Tt
           const wav = await dependencies.deepseekTts(input.text, voice, signal)
           raw = Buffer.from(wav.buffer, wav.byteOffset, wav.byteLength)
         } else {
-          const text = (await dependencies.translate(input.text, '日', 'auto', signal)).replace('\n', '')
+          const text = (await dependencies.translate(input.text, '日', 'auto', signal)).replaceAll('\n', '')
           raw = await dependencies.voiceVoxTts.generateAudio(text, { speaker: input.voice, signal })
         }
         if (signal.aborted) {

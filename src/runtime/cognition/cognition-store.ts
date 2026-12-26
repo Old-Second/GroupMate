@@ -511,6 +511,19 @@ export class CognitionStore {
     })))
   }
 
+  listMemberDisplayNames (groupId: string): ReadonlyMap<string, string> {
+    const map = new Map<string, string>()
+    if (this.#closed) return map
+    const rows = this.#db.prepare(
+      'SELECT user_id, display_name FROM member_profiles WHERE group_id = ?'
+    ).all(groupId) as Array<{ user_id: string; display_name: string }>
+    for (const r of rows) {
+      const name = typeof r.display_name === 'string' ? r.display_name.trim() : ''
+      if (name !== '' && name !== '群友') map.set(r.user_id, name)
+    }
+    return map
+  }
+
   upsertMemberProfile (input: Readonly<{
     readonly groupId: string
     readonly userId: string

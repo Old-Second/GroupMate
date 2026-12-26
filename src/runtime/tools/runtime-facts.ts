@@ -28,7 +28,7 @@ export interface ToolRuntimeFactsSource {
   readonly lookupTarget?: (
     target: ToolTarget,
     signal: AbortSignal
-  ) => Promise<{ readonly exists: boolean; readonly role: GroupRole }>
+  ) => Promise<{ readonly exists: boolean; readonly role: GroupRole; readonly userId?: string }>
 }
 
 function abortError (): Error {
@@ -146,6 +146,7 @@ export async function resolveToolRuntimeFacts (
 
   let targetExists = normalizedTarget.kind === 'none'
   let targetRole: GroupRole = 'none'
+  let resolvedTargetUserId: string | null = null
   if (normalizedTarget.kind !== 'none') {
     if (source.lookupTarget === undefined) throw new TypeError('target lookup is unavailable')
     const resolved = await source.lookupTarget(normalizedTarget, signal)
@@ -153,8 +154,12 @@ export async function resolveToolRuntimeFacts (
     if (typeof resolved?.exists !== 'boolean') throw new TypeError('target existence is invalid')
     targetExists = resolved.exists
     targetRole = role(resolved.role, 'target role')
+    if (typeof resolved.userId === 'string' && resolved.userId.length > 0 &&
+      resolved.userId.length <= 128 && !/[\u0000-\u001f\u007f]/.test(resolved.userId)) {
+      resolvedTargetUserId = resolved.userId
+    }
   }
-  const userId = targetUserId(normalizedTarget)
+  const userId = targetUserId(normalizedTarget) ?? resolvedTargetUserId
 
   return Object.freeze({
     botId,
@@ -165,6 +170,9 @@ export async function resolveToolRuntimeFacts (
     actorGroupRole,
     targetRole,
     targetIsBotMaster: userId === null ? false : masters.has(userId),
-    targetExists
+    targetExists,
+    ...(normalizedTarget.kind === 'message' && resolvedTargetUserId !== null
+      ? { targetUserId: resolvedTargetUserId }
+      : {})
   })
 }

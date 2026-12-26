@@ -1,3 +1,4 @@
+import { existsSync, unlinkSync } from 'node:fs';
 import { formatGroupWhitelistStatus, isGroupAllowedForAiFeature } from '../ai-feature-whitelist.js';
 import { resolveStickerRuntimeConfig } from './sticker-config.js';
 import { downloadStickerBlob, extractAnimatedStickerCandidates } from './sticker-ingestor.js';
@@ -40,6 +41,17 @@ export class StickerService {
         this.#now = options.now ?? (() => Date.now());
         this.#onDiagnostic = options.onDiagnostic;
         this.#enableFlushTimer = options.enableFlushTimer !== false;
+        try {
+            const reconciled = this.#store.reconcileBlobFiles(this.#now());
+            if (reconciled.removedTemp > 0 || reconciled.removedOrphan > 0) {
+                this.#onDiagnostic?.(Object.freeze({
+                    action: 'blobs_reconciled',
+                    removedTemp: reconciled.removedTemp,
+                    removedOrphan: reconciled.removedOrphan
+                }));
+            }
+        }
+        catch { /* best-effort startup reconciliation */ }
         this.#maybePruneExpiredPending(true);
         if (this.#enableFlushTimer && options.tagModel !== undefined && this.#store.countQueued() > 0) {
             this.#scheduleFlushTimer();
@@ -77,13 +89,15 @@ export class StickerService {
             this.#flushTimer = null;
         }
     }
-    #scheduleFlushTimer() {
+    #scheduleFlushTimer(delayMsOverride) {
         if (this.#closed || !this.#enableFlushTimer || this.#tagModel === undefined)
             return;
         if (this.#flushTimer !== null)
             return;
         const cfg = this.currentConfig();
-        const intervalMs = cfg.tagBatchIntervalSeconds * 1000;
+        const intervalMs = delayMsOverride !== undefined
+            ? Math.max(60_000, delayMsOverride)
+            : cfg.tagBatchIntervalSeconds * 1000;
         this.#flushTimer = setTimeout(() => {
             this.#flushTimer = null;
             if (this.#closed)
@@ -169,14 +183,18 @@ export class StickerService {
             const cachedSha = this.#urlShaCache.get(url);
             if (cachedSha !== undefined) {
                 const existing = this.#store.getBySha256(cachedSha);
-                if (existing !== null) {
+                const needsBlobFetch = existing !== null &&
+                    existing.status === 'pending' &&
+                    existing.sightingCount + 1 >= cfg.tagMinSightings &&
+                    !existsSync(this.#store.blobPathFor(existing));
+                if (existing !== null && !needsBlobFetch) {
                     const sighting = this.#store.recordSighting({
                         sha256: existing.sha256,
                         ext: existing.ext,
                         mimeType: existing.mimeType,
                         byteSize: existing.byteSize,
                         groupId,
-                        sourceUrl: url,
+                        sourceUrl: existing.status === 'ready' || existing.status === 'blocked' ? '' : url,
                         minSightings: cfg.tagMinSightings,
                         nowMs: this.#now()
                     });
@@ -192,7 +210,8 @@ export class StickerService {
                     }));
                     continue;
                 }
-                this.#urlShaCache.delete(url);
+                if (existing === null)
+                    this.#urlShaCache.delete(url);
             }
             const outcome = await downloadStickerBlob({
                 url,
@@ -209,6 +228,7 @@ export class StickerService {
                 continue;
             }
             const { blob } = outcome;
+            const prior = this.#store.getBySha256(blob.sha256);
             this.#rememberUrlSha(url, blob.sha256);
             const sighting = this.#store.recordSighting({
                 sha256: blob.sha256,
@@ -216,10 +236,17 @@ export class StickerService {
                 mimeType: blob.mimeType,
                 byteSize: blob.byteSize,
                 groupId,
-                sourceUrl: url,
+                sourceUrl: prior?.status === 'ready' || prior?.status === 'blocked' ? '' : url,
                 minSightings: cfg.tagMinSightings,
                 nowMs: this.#now()
             });
+            // Avoid hoarding disk for 1-2 sighting pending stickers; re-download cleanly when queued.
+            if (sighting.status === 'pending' && cfg.tagMinSightings > 1 && prior?.status !== 'blocked') {
+                try {
+                    unlinkSync(blob.filePath);
+                }
+                catch { /* best-effort deferred blob removal */ }
+            }
             recorded += 1;
             this.#onDiagnostic?.(Object.freeze({
                 action: 'ingest_recorded',
@@ -255,10 +282,17 @@ export class StickerService {
             if (!cfg.enabled)
                 return 0;
             const nowMs = this.#now();
+            this.#store.promotePendingAtThreshold(cfg.tagMinSightings);
             const taggedToday = this.#store.getTaggedCountForDay(nowMs);
             const remaining = cfg.tagDailyLimit - taggedToday;
-            if (remaining <= 0)
+            if (remaining <= 0) {
+                if (this.#store.countQueued() > 0) {
+                    const offset = 8 * 60 * 60 * 1_000;
+                    const nextMidnightMs = (Math.floor((nowMs + offset) / 86_400_000) + 1) * 86_400_000 - offset;
+                    this.#scheduleFlushTimer(Math.max(60_000, nextMidnightMs - nowMs + 5_000));
+                }
                 return 0;
+            }
             if (options?.retryFailed === true) {
                 const requeued = this.#store.requeueTagFailed();
                 if (requeued > 0) {
