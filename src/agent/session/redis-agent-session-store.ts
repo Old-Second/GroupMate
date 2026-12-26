@@ -28,7 +28,11 @@ const APPEND_IF_UNCHANGED = `${AGENT_SESSION_CAS_MARKER}
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 if tonumber(ARGV[3]) > 0 then
   redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
-else redis.call('SET', KEYS[1], ARGV[2]) end
+elseif redis.call('TTL', KEYS[1]) > 0 then
+  redis.call('SET', KEYS[1], ARGV[2], 'KEEPTTL')
+else
+  redis.call('SET', KEYS[1], ARGV[2])
+end
 return 1`
 
 export interface AgentSessionProjectionFailureEvent {
@@ -177,7 +181,11 @@ export class RedisAgentSessionStore implements SessionStore<AgentSessionState> {
         projected = this.#fresh(address)
         this.#projectionFailed(source.kind, address)
       }
-      await this.#writeV2(projected, ttl > 0 ? ttl : undefined, 'agent.session.migrate')
+      const wrote = await this.#writeV2IfAbsent(projected, ttl > 0 ? ttl : undefined, 'agent.session.migrate')
+      if (!wrote) {
+        const winner = await this.#read(v2Key, 'agent.session.read', 'get_v2')
+        if (winner !== null) return this.#decodeV2(winner, address)
+      }
       return projected
     }
     return null
@@ -398,6 +406,29 @@ export class RedisAgentSessionStore implements SessionStore<AgentSessionState> {
       return await this.#redis.ttl(key)
     } catch (error) {
       throw storageError('agent.session.migrate', operation, error)
+    }
+  }
+
+  async #writeV2IfAbsent (
+    value: SessionRecord<AgentSessionState>,
+    ttlSeconds: number | undefined,
+    stage: string
+  ): Promise<boolean> {
+    let encoded: string
+    try {
+      encoded = agentSessionCodec.encode(value)
+    } catch (error) {
+      throw invalidData(stage, 'encode_v2', error)
+    }
+    try {
+      const result = await this.#redis.set(
+        agentSessionKey({ botId: value.botId, scope: value.scope }),
+        encoded,
+        { NX: true, ...(ttlSeconds === undefined ? {} : { EX: ttlSeconds }) }
+      )
+      return result !== null && result !== false
+    } catch (error) {
+      throw storageError(stage, 'set_v2_nx', error)
     }
   }
 

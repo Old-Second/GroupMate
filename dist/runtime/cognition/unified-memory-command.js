@@ -95,7 +95,7 @@ async function resolveRole(event, groupId, options) {
     const isAdmin = role === 'admin' || isOwner;
     return { isAdmin, isOwner };
 }
-function buildExportFile(prefix, notes) {
+function buildExportFile(prefix, notes, extra) {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'groupmate-memory-export-'));
     const fileName = `${prefix}-${new Date().toISOString().slice(0, 10)}.json`;
     const filePath = path.join(dir, fileName);
@@ -110,13 +110,14 @@ function buildExportFile(prefix, notes) {
             createdAt: new Date(n.createdAtMs).toISOString(),
             updatedAt: new Date(n.updatedAtMs).toISOString(),
             expiresAt: n.expiresAtMs ? new Date(n.expiresAtMs).toISOString() : null
-        }))
+        })),
+        ...(extra ?? {})
     }, null, 2);
     writeFileSync(filePath, payload, { mode: 0o600 });
     return { dir, filePath, fileName };
 }
-async function sendExport(request, prefix, notes) {
-    const exported = buildExportFile(prefix, notes);
+async function sendExport(request, prefix, notes, extra) {
+    const exported = buildExportFile(prefix, notes, extra);
     try {
         await request.sendPrivateFile(exported.filePath, exported.fileName);
         await request.replyText(`已私发导出文件（共 ${notes.length} 条）。`);
@@ -310,7 +311,12 @@ export function createUnifiedMemoryCommandPort(options) {
                 limit: 500,
                 nowMs: ts
             });
-            await sendExport(request, 'personal-memory', notes);
+            const personalProfile = options.store.getMemberProfile('private', userId);
+            await sendExport(request, 'personal-memory', notes, {
+                profiles: personalProfile === null
+                    ? []
+                    : [{ scope: 'private', displayName: personalProfile.displayName, summary: personalProfile.summary, updatedAt: new Date(personalProfile.updatedAtMs).toISOString() }]
+            });
             return true;
         }
         if (body === '删除全部') {
@@ -539,7 +545,25 @@ export function createUnifiedMemoryCommandPort(options) {
                 limit: 500,
                 nowMs: ts
             });
-            await sendExport(request, 'group-memory', notes);
+            const groupProfile = options.store.getGroupProfile(groupId);
+            const memberProfiles = options.store.listMemberProfiles(groupId, 100);
+            await sendExport(request, 'group-memory', notes, {
+                groupProfile: groupProfile === null
+                    ? null
+                    : {
+                        summary: groupProfile.summary,
+                        culture: groupProfile.culture,
+                        topics: groupProfile.topics,
+                        styleNotes: groupProfile.styleNotes,
+                        updatedAt: new Date(groupProfile.updatedAtMs).toISOString()
+                    },
+                memberProfiles: memberProfiles.map(p => ({
+                    userId: p.userId,
+                    displayName: p.displayName,
+                    summary: p.summary,
+                    updatedAt: new Date(p.updatedAtMs).toISOString()
+                }))
+            });
             return true;
         }
         if (body === '删除全部' && !isCulture) {

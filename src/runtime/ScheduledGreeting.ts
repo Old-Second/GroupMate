@@ -9,6 +9,7 @@ import type { ProactiveLease } from './participation/ProactiveCoordination.js'
 
 interface GreetingPorts {
   readonly claim?: (bot: Record<string, any>, groupId: number) => Promise<ProactiveLease | null>
+  readonly canRender?: () => boolean
   readonly groups: readonly string[]
   readonly probability: number
   readonly bots: readonly Record<string, any>[]
@@ -23,6 +24,7 @@ const active = new Set<string>()
 export async function runScheduledGreetings (ports: GreetingPorts): Promise<boolean> {
   const random = ports.random ?? Math.random
   const seen = new Set<string>()
+  let allOk = true
   for (const rawGroup of ports.groups.slice(0, 64)) {
     if (!rawGroup) continue
     const groupId = Number.parseInt(rawGroup, 10)
@@ -32,6 +34,7 @@ export async function runScheduledGreetings (ports: GreetingPorts): Promise<bool
       if (seen.has(key) || active.has(key) || active.size >= 64) continue
       seen.add(key)
       if (!bot.gl?.get(groupId) || Math.floor(random() * 100) >= ports.probability) continue
+      if (ports.canRender?.() === false) return false
       active.add(key)
       let lease: ProactiveLease | null | undefined
       let sent = false
@@ -40,13 +43,20 @@ export async function runScheduledGreetings (ports: GreetingPorts): Promise<bool
         if (ports.claim !== undefined && lease === null) continue
         const message = await ports.generate(bot, groupId)
         const rendered = await ports.render(message)
-        if (rendered === null) return false
+        if (rendered === null) {
+          allOk = false
+          continue
+        }
         if (lease !== undefined && !lease!.current()) continue
         sent = Boolean(await ports.send(bot, groupId, rendered, lease?.current))
-      } finally { await lease?.finish(sent); active.delete(key) }
+      } catch {
+        allOk = false
+      } finally {
+        try { await lease?.finish(sent) } finally { active.delete(key) }
+      }
     }
   }
-  return true
+  return allOk
 }
 
 /** Legacy TTS returns a record segment; project only its media resource into the shared outbound port. */

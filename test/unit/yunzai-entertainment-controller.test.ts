@@ -44,3 +44,11 @@ test('wordcloud, emoji combo, and translate help helpers behave predictably', ()
 
   assert.match(formatTranslateHelp('英，日'), /英，日/)
 })
+
+test('compacted resources/emojiData.json resolves valid emoji combos identically', async () => {
+  const { readFileSync } = await import('node:fs')
+  const dataset = JSON.parse(readFileSync('resources/emojiData.json', 'utf8'))
+  assert.equal(dataset.format, 'compact-v1')
+  const hit = resolveEmojiComboUrl('☕🪄', dataset, 'https://www.gstatic.com/android/keyboard/emojikitchen')
+  assert.equal(hit?.url, 'https://www.gstatic.com/android/keyboard/emojikitchen/20210521/u1fa84/u1fa84_u2615.png')
+})

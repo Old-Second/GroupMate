@@ -45,8 +45,8 @@ export const RECURRENCE_QUOTA_LIMITS = Object.freeze({
   retentionSeconds: 2 * 86_400
 })
 
-const IDENTIFIER = /^[0-9]{1,20}$/
-const SCOPE_KEY = /^[0-9]{1,20}:[0-9]{1,20}$/
+const IDENTIFIER = /^[1-9][0-9]{0,19}$/
+const SCOPE_KEY = /^[1-9][0-9]{0,19}:[1-9][0-9]{0,19}$/
 const casScript = `-- GROUPMATE_GREETING_QUOTA_CAS_V1
 local current = redis.call('GET', KEYS[1]) or ''
 if current ~= ARGV[1] then return 0 end
@@ -70,10 +70,12 @@ export interface RecurrenceReservation {
 
 // Redis can queue work across reconnects. A timeout never retries a write or treats it as a permit.
 async function boundedRedis<T> (operation: Promise<T>): Promise<T> {
+  operation.catch(() => undefined)
   let timer: NodeJS.Timeout | undefined
   try {
     return await Promise.race([operation, new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(new Error('quota unavailable')), 1_500)
+      timer.unref?.()
     })])
   } finally { clearTimeout(timer) }
 }

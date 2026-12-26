@@ -346,12 +346,13 @@ function parseResponsesUsage(value) {
     if (inputCount === undefined || outputCount === undefined) {
         throw modelProtocolError('invalid_usage');
     }
-    const totalRaw = usage.total_tokens === undefined
+    const totalRaw = usage.total_tokens === undefined || usage.total_tokens === null
         ? inputCount + outputCount
         : parseNonNegativeSafeInt(usage.total_tokens);
     if (totalRaw === undefined) {
         throw modelProtocolError('invalid_usage');
     }
+    const normalizedTotal = totalRaw < inputCount + outputCount ? inputCount + outputCount : totalRaw;
     let inputCache;
     if (usage.input_tokens_details !== undefined && usage.input_tokens_details !== null) {
         const details = asWireRecord(usage.input_tokens_details, 'invalid_usage');
@@ -377,7 +378,7 @@ function parseResponsesUsage(value) {
     return Object.freeze({
         inputTokens: inputCount,
         outputTokens: outputCount,
-        totalTokens: totalRaw,
+        totalTokens: normalizedTotal,
         ...(inputCache === undefined ? {} : { inputCache })
     });
 }

@@ -297,8 +297,17 @@ export function createTranslationService(options = Object.freeze({})) {
                     'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'
                 })
             });
-            if (!response.ok)
+            if (!response.ok) {
+                const cancellable = response.body;
+                try {
+                    if (typeof cancellable?.destroy === 'function')
+                        cancellable.destroy();
+                    else if (typeof cancellable?.cancel === 'function')
+                        void Promise.resolve(cancellable.cancel()).catch(() => undefined);
+                }
+                catch { /* ignore body cancel failure */ }
                 return LEGACY_API_ERROR;
+            }
             const payload = await boundedJson(response, boundary.signal);
             if (payload === null || typeof payload !== 'object' ||
                 payload.errorCode !== 0) {

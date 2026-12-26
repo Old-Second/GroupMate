@@ -359,6 +359,7 @@ export async function bootstrapGroupMateHost(dependencies) {
         productionAgent = initializeProductionYunzaiAgent({
             bridge: {
                 config,
+                defaultSessionTtlSeconds: 30 * 86_400,
                 redis: redisClient,
                 policyFetch,
                 deepseekClient,

@@ -45,6 +45,9 @@ export function sceneBoundary (bot: Record<string, any>, scene: SceneDependency)
     }
     ticket = { valid: true }
     tickets.set(key, ticket)
+  } else {
+    tickets.delete(key)
+    tickets.set(key, ticket)
   }
   return async (_boundary, signal) => {
     if (!ticket.valid) throw changedContextError()

@@ -203,10 +203,15 @@ export class NetworkPolicy {
             addresses.some(item => (item.family !== 4 && item.family !== 6) || !isPublicNetworkAddress(item.address))) {
             throw new NetworkPolicyError('private_address');
         }
+        const ordered = [
+            ...addresses.filter(item => item.family === 4),
+            ...addresses.filter(item => item.family === 6)
+        ];
         return Object.freeze({
             url,
-            pinnedAddress: addresses[0].address,
-            family: addresses[0].family
+            pinnedAddress: ordered[0].address,
+            family: ordered[0].family,
+            addresses: Object.freeze(ordered.map(item => Object.freeze({ ...item })))
         });
     }
 }

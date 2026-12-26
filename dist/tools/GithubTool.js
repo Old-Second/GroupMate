@@ -18,7 +18,7 @@ const customPathPatterns = [
 ];
 function safeCustomPath(value) {
     if (!value.startsWith('/') || value.startsWith('//') || value.includes('://') ||
-        /%(?:2e|2f|5c)/i.test(value))
+        value.includes('\\') || /%(?:2e|2f|5c)/i.test(value))
         return false;
     const pathname = value.split('?', 1)[0];
     if (pathname.split('/').some(segment => segment === '.' || segment === '..'))

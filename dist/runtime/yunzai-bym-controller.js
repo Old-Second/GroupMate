@@ -162,6 +162,11 @@ async function runBym(options, event, recentLinesByGroup) {
             const senderName = (typeof sender?.card === 'string' && sender.card.trim() !== ''
                 ? sender.card
                 : (typeof sender?.nickname === 'string' ? sender.nickname : '群友')).trim();
+            if (await options.promptScreening.isBlocked({
+                event,
+                prompt: trigger.prompt
+            }))
+                return;
             const decision = await options.gatekeeper.evaluate({
                 groupId: groupId ?? '',
                 senderName,
@@ -180,8 +185,12 @@ async function runBym(options, event, recentLinesByGroup) {
                     options.gatekeeper.recordSpoke(groupId);
                 return;
             }
-            if (decision.action !== 'reply' || !decision.shouldReply)
+            if (decision.action !== 'reply' || !decision.shouldReply) {
+                if (groupId !== null && decision.action === 'skip') {
+                    options.gatekeeper.recordSpoke(groupId);
+                }
                 return;
+            }
         }
         else if (!legacyAllowed) {
             return;

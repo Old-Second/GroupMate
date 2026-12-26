@@ -145,7 +145,8 @@ async function resolveRole (
 
 function buildExportFile (
   prefix: string,
-  notes: readonly ExplicitNoteRecord[]
+  notes: readonly ExplicitNoteRecord[],
+  extra?: Readonly<Record<string, unknown>>
 ): { readonly dir: string; readonly filePath: string; readonly fileName: string } {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'groupmate-memory-export-'))
   const fileName = `${prefix}-${new Date().toISOString().slice(0, 10)}.json`
@@ -161,7 +162,8 @@ function buildExportFile (
       createdAt: new Date(n.createdAtMs).toISOString(),
       updatedAt: new Date(n.updatedAtMs).toISOString(),
       expiresAt: n.expiresAtMs ? new Date(n.expiresAtMs).toISOString() : null
-    }))
+    })),
+    ...(extra ?? {})
   }, null, 2)
   writeFileSync(filePath, payload, { mode: 0o600 })
   return { dir, filePath, fileName }
@@ -170,9 +172,10 @@ function buildExportFile (
 async function sendExport (
   request: PersonalMemoryCommandRequestV1,
   prefix: string,
-  notes: readonly ExplicitNoteRecord[]
+  notes: readonly ExplicitNoteRecord[],
+  extra?: Readonly<Record<string, unknown>>
 ): Promise<void> {
-  const exported = buildExportFile(prefix, notes)
+  const exported = buildExportFile(prefix, notes, extra)
   try {
     await request.sendPrivateFile(exported.filePath, exported.fileName)
     await request.replyText(`已私发导出文件（共 ${notes.length} 条）。`)
@@ -389,7 +392,12 @@ export function createUnifiedMemoryCommandPort (
         limit: 500,
         nowMs: ts
       })
-      await sendExport(request, 'personal-memory', notes)
+      const personalProfile = options.store.getMemberProfile('private', userId)
+      await sendExport(request, 'personal-memory', notes, {
+        profiles: personalProfile === null
+          ? []
+          : [{ scope: 'private', displayName: personalProfile.displayName, summary: personalProfile.summary, updatedAt: new Date(personalProfile.updatedAtMs).toISOString() }]
+      })
       return true
     }
 
@@ -640,7 +648,25 @@ export function createUnifiedMemoryCommandPort (
         limit: 500,
         nowMs: ts
       })
-      await sendExport(request, 'group-memory', notes)
+      const groupProfile = options.store.getGroupProfile(groupId)
+      const memberProfiles = options.store.listMemberProfiles(groupId, 100)
+      await sendExport(request, 'group-memory', notes, {
+        groupProfile: groupProfile === null
+          ? null
+          : {
+              summary: groupProfile.summary,
+              culture: groupProfile.culture,
+              topics: groupProfile.topics,
+              styleNotes: groupProfile.styleNotes,
+              updatedAt: new Date(groupProfile.updatedAtMs).toISOString()
+            },
+        memberProfiles: memberProfiles.map(p => ({
+          userId: p.userId,
+          displayName: p.displayName,
+          summary: p.summary,
+          updatedAt: new Date(p.updatedAtMs).toISOString()
+        }))
+      })
       return true
     }
 

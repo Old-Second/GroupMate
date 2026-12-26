@@ -386,6 +386,11 @@ export async function runCognitionDigest (input: Readonly<{
       }
     }
 
+    if (groupProfile === null && memberProfiles.length === 0 && Object.keys(parsed).length === 0) {
+      input.port.onFailure?.('empty_digest', detail)
+      return null
+    }
+
     return Object.freeze({
       groupProfile,
       memberProfiles: Object.freeze(memberProfiles)

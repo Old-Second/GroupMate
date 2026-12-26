@@ -88,6 +88,32 @@ export function rankWordcloudKeywords (
     .slice(0, topK)
 }
 
+const WORDCLOUD_MAX_PAGES = 150
+const WORDCLOUD_MAX_MESSAGES = 5_000
+const stopWordsCache = new Map<string, ReadonlySet<string>>()
+
+async function loadStopWords (stopWordsPath: string): Promise<ReadonlySet<string>> {
+  const cached = stopWordsCache.get(stopWordsPath)
+  if (cached !== undefined) return cached
+  const content = await fs.promises.readFile(stopWordsPath, 'utf8')
+  const words = new Set(content.split(/\r?\n/).map(line => line.trim()).filter(Boolean))
+  if (stopWordsCache.size >= 8) {
+    const oldest = stopWordsCache.keys().next().value
+    if (oldest !== undefined) stopWordsCache.delete(oldest)
+  }
+  stopWordsCache.set(stopWordsPath, words)
+  return words
+}
+
+function wordcloudMessageKey (chat: WordcloudHistoryItem): string {
+  if (chat.seq !== undefined && chat.seq !== null) return `seq:${String(chat.seq)}`
+  const text = (chat.message ?? [])
+    .filter(seg => seg.type === 'text')
+    .map(seg => `${seg.text ?? ''}`)
+    .join('')
+  return `fb:${String(chat.time ?? 0)}:${String(chat.sender?.user_id ?? '')}:${text}`
+}
+
 async function fetchWordcloudHistory (
   event: WordcloudEventPort,
   groupId: number | string,
@@ -101,29 +127,46 @@ async function fetchWordcloudHistory (
   const latestChat = await group.getChatHistory(undefined, 1)
   if (!latestChat || latestChat.length === 0) return []
   let seq = latestChat[0]?.seq
-  const chats: WordcloudHistoryItem[] = [...latestChat]
+  const seen = new Set<string>()
+  const chats: WordcloudHistoryItem[] = []
+  for (const item of latestChat) {
+    const k = wordcloudMessageKey(item)
+    if (!seen.has(k)) { seen.add(k); chats.push(item) }
+  }
   const { startMs, endMs } = resolveWordcloudTimeWindow(now, durationHours)
+  let oldestTime = latestChat[0]?.time
 
-  while (
-    seq !== undefined &&
-    isTimestampInDateRange(chats[0]?.time, startMs, endMs) &&
-    isTimestampInDateRange(chats[chats.length - 1]?.time, startMs, endMs)
-  ) {
+  for (let pageIndex = 0; pageIndex < WORDCLOUD_MAX_PAGES && chats.length < WORDCLOUD_MAX_MESSAGES; pageIndex += 1) {
+    if (seq === undefined || !isTimestampInDateRange(oldestTime, startMs, endMs)) break
     const page = await group.getChatHistory(seq, 20)
     if (!page || page.length === 0) break
-    if (page.length === 1 && chats[0]?.seq === page[0]?.seq) break
-    chats.push(...page)
-    chats.sort((a, b) => (a.time ?? 0) - (b.time ?? 0))
-    seq = page[0]?.seq
-    if (!seq) break
+    let added = 0
+    for (const item of page) {
+      const k = wordcloudMessageKey(item)
+      if (!seen.has(k)) {
+        seen.add(k)
+        chats.push(item)
+        added += 1
+      }
+      if (item.time !== undefined && (oldestTime === undefined || item.time < oldestTime)) {
+        oldestTime = item.time
+      }
+    }
+    const nextSeq = page[0]?.seq
+    if (nextSeq === undefined || nextSeq === seq || (typeof nextSeq === 'number' && typeof seq === 'number' && nextSeq >= seq) || added === 0) {
+      break
+    }
+    seq = nextSeq
     if (options.debug) {
       options.logger?.info?.(`拉取到${page.length}条聊天记录，当前已累计获取${chats.length}条聊天记录，继续拉...`)
     }
   }
 
+  chats.sort((a, b) => (a.time ?? 0) - (b.time ?? 0))
   let filtered = chats.filter(chat => isTimestampInDateRange(chat.time, startMs, endMs))
   if (userId !== undefined) {
-    filtered = filtered.filter(chat => chat.sender?.user_id === userId)
+    const targetUser = String(userId)
+    filtered = filtered.filter(chat => String(chat.sender?.user_id ?? '') === targetUser)
   }
   return filtered
 }
@@ -174,7 +217,7 @@ export async function makeWordcloud (
   deps.logger?.mark?.(`聊天记录拉取完成，获取到${durationLabel}内${chats.length}条聊天记录，准备分词中`)
 
   const stopWordsPath = deps.stopWordsPath ?? resolvePluginPath('utils', 'wordcloud', 'cn_stopwords.txt')
-  const stopWords = new Set(fs.readFileSync(stopWordsPath, 'utf8').split('\n'))
+  const stopWords = await loadStopWords(stopWordsPath)
   const topK = rankWordcloudKeywords(chats, (text, topN) => jieba.extract(text, topN), stopWords, 100)
   deps.logger?.mark?.('分词统计完成，绘制词云中...')
   const list = JSON.stringify(topK)

@@ -133,9 +133,45 @@ export function resolveNamedWordcloudDurationHours (msg: string, now: Date = new
   return (now.getTime() - startOfToday.getTime()) / 3_600_000
 }
 
+export interface CompactEmojiData {
+  readonly format: 'compact-v1'
+  readonly dates: readonly string[]
+  readonly keys: readonly string[]
+  readonly rows: readonly (readonly number[])[]
+}
+
+export type EmojiKitchenDataset =
+  | Readonly<Record<string, readonly EmojiKitchenCombo[]>>
+  | CompactEmojiData
+
+function lookupCompactDate (
+  data: CompactEmojiData,
+  rightEmoji: string,
+  leftEmoji: string
+): string | null {
+  const rightIdx = data.keys.indexOf(rightEmoji)
+  const leftIdx = data.keys.indexOf(leftEmoji)
+  if (rightIdx < 0 || leftIdx < 0) return null
+  const row = data.rows[rightIdx]
+  if (row === undefined) return null
+  for (let i = 0; i + 1 < row.length; i += 2) {
+    if (row[i] === leftIdx) {
+      return data.dates[row[i + 1]!] ?? null
+    }
+  }
+  return null
+}
+
+function isCompactEmojiData (value: EmojiKitchenDataset): value is CompactEmojiData {
+  return (value as CompactEmojiData).format === 'compact-v1' &&
+    Array.isArray((value as CompactEmojiData).dates) &&
+    Array.isArray((value as CompactEmojiData).keys) &&
+    Array.isArray((value as CompactEmojiData).rows)
+}
+
 export function resolveEmojiComboUrl (
   msg: string,
-  emojiData: Readonly<Record<string, readonly EmojiKitchenCombo[]>>,
+  emojiData: EmojiKitchenDataset,
   emojiBaseUrl: string
 ): { readonly left: string, readonly right: string, readonly url: string | null } | null {
   const chars = [...msg.replace(/\uFE0F/g, '')].filter(ch => ch.trim() !== '')
@@ -146,6 +182,18 @@ export function resolveEmojiComboUrl (
   const right = rightCp.toString(16).toLowerCase()
   if (left === right) return null
   let url: string | null = null
+  if (isCompactEmojiData(emojiData)) {
+    const rightDate = lookupCompactDate(emojiData, right, left)
+    if (rightDate !== null) {
+      url = googleRequestUrl({ date: rightDate, leftEmoji: left, rightEmoji: right }, emojiBaseUrl)
+    } else {
+      const leftDate = lookupCompactDate(emojiData, left, right)
+      if (leftDate !== null) {
+        url = googleRequestUrl({ date: leftDate, leftEmoji: right, rightEmoji: left }, emojiBaseUrl)
+      }
+    }
+    return { left, right, url }
+  }
   const rightHit = emojiData[right]?.find(item => item.leftEmoji === left)
   if (rightHit) url = googleRequestUrl(rightHit, emojiBaseUrl)
   if (!url) {

@@ -383,7 +383,14 @@ export function createTranslationService (
           })
         }
       )
-      if (!response.ok) return LEGACY_API_ERROR
+      if (!response.ok) {
+        const cancellable = response.body as unknown as { destroy?: () => void; cancel?: () => Promise<unknown> } | null
+        try {
+          if (typeof cancellable?.destroy === 'function') cancellable.destroy()
+          else if (typeof cancellable?.cancel === 'function') void Promise.resolve(cancellable.cancel()).catch(() => undefined)
+        } catch { /* ignore body cancel failure */ }
+        return LEGACY_API_ERROR
+      }
       const payload = await boundedJson(response, boundary.signal)
       if (payload === null || typeof payload !== 'object' ||
         (payload as { readonly errorCode?: unknown }).errorCode !== 0) {

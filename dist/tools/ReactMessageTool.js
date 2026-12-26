@@ -25,6 +25,9 @@ export function resolveEmojiLikeId(raw) {
         return null;
     if (Object.hasOwn(EMOJI_ALIASES, trimmed))
         return EMOJI_ALIASES[trimmed];
+    const lower = trimmed.toLowerCase();
+    if (Object.hasOwn(EMOJI_ALIASES, lower))
+        return EMOJI_ALIASES[lower];
     if (/^\d{1,5}$/.test(trimmed))
         return trimmed;
     return null;

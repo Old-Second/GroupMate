@@ -127,8 +127,8 @@ export class RunAdmission {
     const normalizedAddress = this.#normalizeAddress(address)
     const sessionKey = redisAdmissionKey(normalizedAddress)
     if (this.#canStart(sessionKey)) {
-      const lease = await this.#tryStart(normalizedAddress, sessionKey)
-      if (lease !== null) return lease
+      const next = await this.#tryStart(normalizedAddress, sessionKey)
+      if (next !== null) return next
     }
     return await this.#enqueue(normalizedAddress, sessionKey, false, signal)
   }
@@ -223,6 +223,10 @@ export class RunAdmission {
       return lease
     } finally {
       this.#starting -= 1
+      if (!this.#draining && this.#queue.length > 0 &&
+        this.#active.size + this.#starting < RUN_ADMISSION_LIMITS.activeRuns) {
+        queueMicrotask(() => { void this.#drain() })
+      }
     }
   }
 
@@ -256,16 +260,23 @@ export class RunAdmission {
     try {
       while (this.#queue.length > 0 &&
         this.#active.size + this.#starting < RUN_ADMISSION_LIMITS.activeRuns) {
-        const waiter = this.#queue[0]
-        if (waiter === undefined) return
-        if (waiter.signal?.aborted === true) {
-          this.#queue.shift()
-          waiter.signal.removeEventListener('abort', waiter.onAbort ?? (() => undefined))
-          waiter.reject(cancelled())
-          continue
+        let nextIndex = -1
+        for (let index = 0; index < this.#queue.length; index += 1) {
+          const candidate = this.#queue[index]!
+          if (candidate.signal?.aborted === true) {
+            this.#queue.splice(index, 1)
+            candidate.signal.removeEventListener('abort', candidate.onAbort ?? (() => undefined))
+            candidate.reject(cancelled())
+            index -= 1
+            continue
+          }
+          if (!this.#activeSessions.has(candidate.sessionKey)) {
+            nextIndex = index
+            break
+          }
         }
-        if (this.#activeSessions.has(waiter.sessionKey)) return
-        this.#queue.shift()
+        if (nextIndex < 0) return
+        const waiter = this.#queue.splice(nextIndex, 1)[0]!
         if (waiter.onAbort !== undefined) {
           waiter.signal?.removeEventListener('abort', waiter.onAbort)
         }
@@ -275,11 +286,16 @@ export class RunAdmission {
             waiter.sessionKey,
             waiter.recovery
           )
+          if (waiter.signal?.aborted === true) {
+            await lease?.release()
+            waiter.reject(cancelled())
+            continue
+          }
           if (lease === null) {
             if (waiter.onAbort !== undefined) {
               waiter.signal?.addEventListener('abort', waiter.onAbort, { once: true })
             }
-            this.#queue.unshift(waiter)
+            this.#queue.splice(Math.min(nextIndex, this.#queue.length), 0, waiter)
             return
           }
           waiter.resolve(lease)

@@ -1387,10 +1387,33 @@ export function createYunzaiToolRuntimeBridge (
           : String(event.message_id ?? '')
         if (targetId === '') return false
         try {
-          await sendApi.call(bot, 'set_msg_emoji_like', {
+          const callPromise = Promise.resolve(sendApi.call(bot, 'set_msg_emoji_like', {
             message_id: Number(targetId) || targetId,
             emoji_id: Number(emojiId) || emojiId
-          })
+          }))
+          callPromise.catch(() => undefined)
+          let timer: ReturnType<typeof setTimeout> | undefined
+          const raw = await (async () => {
+            try {
+              return await Promise.race([
+                callPromise,
+                new Promise<symbol>(resolve => {
+                  timer = setTimeout(() => resolve(Symbol.for('timeout')), 5_000)
+                  timer.unref?.()
+                })
+              ])
+            } finally {
+              if (timer !== undefined) clearTimeout(timer)
+            }
+          })()
+          if (typeof raw === 'symbol') return false
+          if (raw !== null && typeof raw === 'object') {
+            const rec = raw as Record<string, unknown>
+            if ((rec.retcode !== undefined && rec.retcode !== 0) ||
+              (rec.status !== undefined && rec.status !== 'ok')) {
+              return false
+            }
+          }
           return true
         } catch {
           return false

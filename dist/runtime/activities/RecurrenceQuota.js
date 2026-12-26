@@ -14,8 +14,8 @@ export const RECURRENCE_QUOTA_LIMITS = Object.freeze({
     bytes: 16 * 1_024,
     retentionSeconds: 2 * 86_400
 });
-const IDENTIFIER = /^[0-9]{1,20}$/;
-const SCOPE_KEY = /^[0-9]{1,20}:[0-9]{1,20}$/;
+const IDENTIFIER = /^[1-9][0-9]{0,19}$/;
+const SCOPE_KEY = /^[1-9][0-9]{0,19}:[1-9][0-9]{0,19}$/;
 const casScript = `-- GROUPMATE_GREETING_QUOTA_CAS_V1
 local current = redis.call('GET', KEYS[1]) or ''
 if current ~= ARGV[1] then return 0 end
@@ -24,10 +24,12 @@ redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
 return 1`;
 // Redis can queue work across reconnects. A timeout never retries a write or treats it as a permit.
 async function boundedRedis(operation) {
+    operation.catch(() => undefined);
     let timer;
     try {
         return await Promise.race([operation, new Promise((_resolve, reject) => {
                 timer = setTimeout(() => reject(new Error('quota unavailable')), 1_500);
+                timer.unref?.();
             })]);
     }
     finally {

@@ -704,6 +704,7 @@ export class AgentService {
     #onTerminalCommitReceipt;
     #onObserverFailure;
     #hostImageLinks;
+    #defaultSessionTtlSeconds;
     #engine;
     #pending = new Map();
     #runOperations = new Map();
@@ -739,6 +740,7 @@ export class AgentService {
         this.#onTerminalCommitReceipt = options.onTerminalCommitReceipt;
         this.#onObserverFailure = options.onObserverFailure;
         this.#hostImageLinks = options.hostImageLinks;
+        this.#defaultSessionTtlSeconds = options.defaultSessionTtlSeconds;
         this.#engine = options.createEngine(event => {
             try {
                 this.#progressPresenter.handle(event);
@@ -1017,6 +1019,7 @@ export class AgentService {
                     sessionLoadDurationMs = elapsed(sessionLoadStarted, readMonotonic(this.#monotonicNow));
                     await lease.release().catch(() => undefined);
                     lease = undefined;
+                    options.participation?.finish(false);
                     const result = linked.signal.aborted
                         ? cancelledRunResult(runId, linked.signal.reason ?? this.#shutdownReason)
                         : failedRunResult(runId, error);
@@ -1479,11 +1482,12 @@ export class AgentService {
                         : Object.freeze({ schemaVersion: 1, memories: pending.binding.contextDependencies.memories,
                             authorityStamp: pending.binding.contextDependencies.authorityStamp,
                             ...(pending.binding.contextDependencies.scene === undefined ? {} : { scene: pending.binding.contextDependencies.scene }) }), cacheCold);
+                    const effectiveSessionTtl = pending.request.sessionTtlSeconds ?? this.#defaultSessionTtlSeconds;
                     const saveOptions = {
                         signal: undefined,
-                        ...(pending.request.sessionTtlSeconds === undefined
+                        ...(effectiveSessionTtl === undefined
                             ? {}
-                            : { ttlSeconds: pending.request.sessionTtlSeconds })
+                            : { ttlSeconds: effectiveSessionTtl })
                     };
                     const ownCommit = ownSummarySourceCommits.get(pending.binding);
                     if (ownCommit === undefined)

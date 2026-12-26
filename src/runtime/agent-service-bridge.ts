@@ -210,6 +210,7 @@ export interface YunzaiAgentServiceBridgeOptions extends Omit<
   readonly monotonicNow?: () => number | 'unavailable'
   readonly botPicker?: YunzaiBotPicker
   readonly presentationRuntime?: YunzaiBridgePresentationRuntime
+  readonly defaultSessionTtlSeconds?: number
 }
 
 export interface YunzaiAgentHandleOptions extends YunzaiRequestProjectionOptions {
@@ -964,7 +965,10 @@ export class YunzaiAgentServiceBridge {
       : approvalDisplaysIdle.then(async () => await this.#bridge.shutdown(reason))
     this.#clearApprovalTimers()
     this.#prepared.clear()
-    this.#shutdownPromise = shutdown.finally(() => { this.#clearApprovalTimers() })
+    this.#shutdownPromise = shutdown.finally(() => {
+      this.#clearApprovalTimers()
+      this.#prepared.clear()
+    })
     return this.#shutdownPromise
   }
 
@@ -1535,6 +1539,9 @@ export function createYunzaiAgentServiceBridge (
     sessions,
     runStore,
     admission,
+    ...(options.defaultSessionTtlSeconds === undefined
+      ? {}
+      : { defaultSessionTtlSeconds: options.defaultSessionTtlSeconds }),
     contextEngine: new ContextEngine({
       lazyHistoryImages: configBoolean(options.config, 'lazyHistoryImages', true),
       estimator: {

@@ -560,7 +560,10 @@ export class YunzaiAgentServiceBridge {
             : approvalDisplaysIdle.then(async () => await this.#bridge.shutdown(reason));
         this.#clearApprovalTimers();
         this.#prepared.clear();
-        this.#shutdownPromise = shutdown.finally(() => { this.#clearApprovalTimers(); });
+        this.#shutdownPromise = shutdown.finally(() => {
+            this.#clearApprovalTimers();
+            this.#prepared.clear();
+        });
         return this.#shutdownPromise;
     }
     async handle(event, messageEvidence, options) {
@@ -1081,6 +1084,9 @@ export function createYunzaiAgentServiceBridge(options, dependencies) {
         sessions,
         runStore,
         admission,
+        ...(options.defaultSessionTtlSeconds === undefined
+            ? {}
+            : { defaultSessionTtlSeconds: options.defaultSessionTtlSeconds }),
         contextEngine: new ContextEngine({
             lazyHistoryImages: configBoolean(options.config, 'lazyHistoryImages', true),
             estimator: {

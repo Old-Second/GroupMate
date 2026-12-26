@@ -18,6 +18,7 @@ export interface PolicyTransportRequest {
   readonly signal: AbortSignal
   readonly pinnedAddress: string
   readonly family: 4 | 6
+  readonly addresses?: readonly Readonly<{ readonly address: string; readonly family: 4 | 6 }>[]
 }
 
 export interface PolicyTransportResponse {
@@ -106,10 +107,17 @@ function cancelled (signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true
 }
 
-export function createPinnedLookup (address: string, family: 4 | 6): LookupFunction {
+export function createPinnedLookup (
+  address: string,
+  family: 4 | 6,
+  addresses?: readonly Readonly<{ readonly address: string; readonly family: 4 | 6 }>[]
+): LookupFunction {
+  const allAddresses = addresses !== undefined && addresses.length > 0
+    ? addresses.map(item => ({ address: item.address, family: item.family }))
+    : [{ address, family }]
   return (_hostname, options, callback) => {
     if (options.all === true) {
-      callback(null, [{ address, family }])
+      callback(null, allAddresses)
       return
     }
     callback(null, address, family)
@@ -121,7 +129,7 @@ export function createNodeFetchTransport (): PolicyTransport {
     async request (request): Promise<PolicyTransportResponse> {
       const Agent = request.url.protocol === 'https:' ? https.Agent : http.Agent
       const agent = new Agent({
-        lookup: createPinnedLookup(request.pinnedAddress, request.family)
+        lookup: createPinnedLookup(request.pinnedAddress, request.family, request.addresses)
       })
       const result = await fetch(request.url, {
         method: request.method,
@@ -186,7 +194,8 @@ export class PolicyFetch {
           headers,
           signal: controller.signal,
           pinnedAddress: authorized.pinnedAddress,
-          family: authorized.family
+          family: authorized.family,
+          ...(authorized.addresses === undefined ? {} : { addresses: authorized.addresses })
         }),
         controller.signal
       )
@@ -263,7 +272,8 @@ export class PolicyFetch {
               ...(body === undefined ? {} : { body }),
               signal: controller.signal,
               pinnedAddress: authorized.pinnedAddress,
-              family: authorized.family
+              family: authorized.family,
+              ...(authorized.addresses === undefined ? {} : { addresses: authorized.addresses })
             }),
             controller.signal
           )

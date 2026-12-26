@@ -12,6 +12,7 @@ const SCHEMA_STATEMENTS = [
     observed_at_ms INTEGER NOT NULL
   ) STRICT`,
     'CREATE INDEX IF NOT EXISTS idx_cognition_buffer_group ON cognition_buffer(group_id, id)',
+    'CREATE INDEX IF NOT EXISTS idx_cognition_buffer_user ON cognition_buffer(user_id)',
     `CREATE TABLE IF NOT EXISTS group_profiles(
     group_id TEXT PRIMARY KEY,
     summary TEXT NOT NULL DEFAULT '',
@@ -405,7 +406,13 @@ export class CognitionStore {
         const key = normalizeNoteKey(input.content);
         this.#db.exec('BEGIN IMMEDIATE');
         try {
-            const match = existing.find(item => normalizeNoteKey(item.content) === key);
+            const expiredRows = this.#db.prepare('SELECT id FROM explicit_notes WHERE scope_kind = ? AND group_id = ? AND user_id = ? AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?').all(input.scopeKind, scopeGroupId, scopeUserId, input.nowMs);
+            for (const row of expiredRows) {
+                this.#db.prepare('DELETE FROM explicit_notes WHERE id = ?').run(row.id);
+                this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(row.id);
+            }
+            const match = existing.find(item => normalizeNoteKey(item.content) === key &&
+                (item.expiresAtMs === null || item.expiresAtMs === undefined || item.expiresAtMs > input.nowMs));
             if (match !== undefined) {
                 this.#db.prepare('UPDATE explicit_notes SET content = ?, category = ?, source = ?, expires_at_ms = ?, updated_at_ms = ? WHERE id = ?').run(input.content, category, source, expiresAtMs, input.nowMs, match.id);
                 this.#db.prepare('DELETE FROM explicit_notes_fts WHERE rowid = ?').run(match.id);

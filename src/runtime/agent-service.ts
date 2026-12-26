@@ -288,6 +288,7 @@ export interface AgentServiceOptions {
   readonly onObserverFailure?: (entry: Readonly<{
     event: 'agent.observer_failed'
   }>) => void
+  readonly defaultSessionTtlSeconds?: number
   /**
    * Keeps replayed host media links usable.
    *
@@ -1042,6 +1043,7 @@ export class AgentService {
   readonly #onTerminalCommitReceipt?: AgentServiceOptions['onTerminalCommitReceipt']
   readonly #onObserverFailure?: AgentServiceOptions['onObserverFailure']
   readonly #hostImageLinks?: HostImageLinkPort
+  readonly #defaultSessionTtlSeconds?: number
   readonly #engine: RunEngine
   readonly #pending = new Map<string, PendingRun>()
   readonly #runOperations = new Map<string, RunOperationState>()
@@ -1078,6 +1080,7 @@ export class AgentService {
     this.#onTerminalCommitReceipt = options.onTerminalCommitReceipt
     this.#onObserverFailure = options.onObserverFailure
     this.#hostImageLinks = options.hostImageLinks
+    this.#defaultSessionTtlSeconds = options.defaultSessionTtlSeconds
     this.#engine = options.createEngine(event => {
       try {
         this.#progressPresenter.handle(event)
@@ -1432,6 +1435,7 @@ export class AgentService {
           )
           await lease.release().catch(() => undefined)
           lease = undefined
+          options.participation?.finish(false)
           const result = linked.signal.aborted
             ? cancelledRunResult(runId, linked.signal.reason ?? this.#shutdownReason)
             : failedRunResult(runId, error)
@@ -1945,11 +1949,12 @@ export class AgentService {
                   ...(pending.binding.contextDependencies.scene === undefined ? {} : { scene: pending.binding.contextDependencies.scene }) }),
             cacheCold
           )
+          const effectiveSessionTtl = pending.request.sessionTtlSeconds ?? this.#defaultSessionTtlSeconds
           const saveOptions = {
             signal: undefined,
-            ...(pending.request.sessionTtlSeconds === undefined
+            ...(effectiveSessionTtl === undefined
               ? {}
-              : { ttlSeconds: pending.request.sessionTtlSeconds })
+              : { ttlSeconds: effectiveSessionTtl })
           }
           const ownCommit = ownSummarySourceCommits.get(pending.binding)
           if (ownCommit === undefined) await this.#sessions.save(next, saveOptions)

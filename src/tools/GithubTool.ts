@@ -32,7 +32,7 @@ const customPathPatterns = [
 
 function safeCustomPath (value: string): boolean {
   if (!value.startsWith('/') || value.startsWith('//') || value.includes('://') ||
-    /%(?:2e|2f|5c)/i.test(value)) return false
+    value.includes('\\') || /%(?:2e|2f|5c)/i.test(value)) return false
   const pathname = value.split('?', 1)[0]
   if (pathname.split('/').some(segment => segment === '.' || segment === '..')) return false
   return customPathPatterns.some(pattern => pattern.test(value))

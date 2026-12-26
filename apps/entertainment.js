@@ -2,6 +2,7 @@ import plugin from '../../../lib/plugins/plugin.js'
 import { Config } from '../utils/config.js'
 let cachedEmojiData = null
 const emojiComboCooldown = new Map()
+const emojiComboUrlCache = new Map()
 import { generateHello } from '../utils/randomMessage.js'
 import { generateVitsAudio } from '../utils/tts.js'
 import fs from 'fs'
@@ -323,7 +324,21 @@ export class Entertainment extends plugin {
       const fullPath = fs.realpathSync(resolvePluginPath('resources', 'emojiData.json'))
       cachedEmojiData = JSON.parse(fs.readFileSync(fullPath, 'utf8'))
     }
-    const combo = resolveEmojiComboUrl(e.msg, cachedEmojiData, Config.emojiBaseURL)
+    const comboCacheKey = `${Config.emojiBaseURL ?? ''}\0${e.msg}`
+    let combo = emojiComboUrlCache.get(comboCacheKey)
+    if (combo === undefined) {
+      combo = resolveEmojiComboUrl(e.msg, cachedEmojiData, Config.emojiBaseURL)
+      if (combo) {
+        if (emojiComboUrlCache.size >= 128) {
+          const oldest = emojiComboUrlCache.keys().next().value
+          if (oldest !== undefined) emojiComboUrlCache.delete(oldest)
+        }
+        emojiComboUrlCache.set(comboCacheKey, combo)
+      }
+    } else {
+      emojiComboUrlCache.delete(comboCacheKey)
+      emojiComboUrlCache.set(comboCacheKey, combo)
+    }
     if (!combo) return false
     const { left, right, url } = combo
     logger.info('combine ' + e.msg)
@@ -381,6 +396,7 @@ export class Entertainment extends plugin {
     let pendingTempAudio = null
     return await runScheduledGreetings({
       claim: (bot, groupId) => getProductionYunzaiAgent().claimScheduledGreeting(bot, groupId),
+      canRender: () => !Config.defaultUseTTS || Boolean(Config.azureTTSKey || Config.ttsSpace || Config.voicevoxSpace),
       groups: Config.initiativeChatGroups || [],
       probability: Config.helloProbability,
       bots: this.e ? [this.e.bot] : listYunzaiBots(),

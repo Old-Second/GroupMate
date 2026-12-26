@@ -33,10 +33,13 @@ function publicFinalUrl(url) {
 function cancelled(signal) {
     return signal?.aborted === true;
 }
-export function createPinnedLookup(address, family) {
+export function createPinnedLookup(address, family, addresses) {
+    const allAddresses = addresses !== undefined && addresses.length > 0
+        ? addresses.map(item => ({ address: item.address, family: item.family }))
+        : [{ address, family }];
     return (_hostname, options, callback) => {
         if (options.all === true) {
-            callback(null, [{ address, family }]);
+            callback(null, allAddresses);
             return;
         }
         callback(null, address, family);
@@ -47,7 +50,7 @@ export function createNodeFetchTransport() {
         async request(request) {
             const Agent = request.url.protocol === 'https:' ? https.Agent : http.Agent;
             const agent = new Agent({
-                lookup: createPinnedLookup(request.pinnedAddress, request.family)
+                lookup: createPinnedLookup(request.pinnedAddress, request.family, request.addresses)
             });
             const result = await fetch(request.url, {
                 method: request.method,
@@ -111,7 +114,8 @@ export class PolicyFetch {
                 headers,
                 signal: controller.signal,
                 pinnedAddress: authorized.pinnedAddress,
-                family: authorized.family
+                family: authorized.family,
+                ...(authorized.addresses === undefined ? {} : { addresses: authorized.addresses })
             }), controller.signal);
             const location = header(transportResponse.headers, 'location');
             transportResponse.cancel?.();
@@ -193,7 +197,8 @@ export class PolicyFetch {
                         ...(body === undefined ? {} : { body }),
                         signal: controller.signal,
                         pinnedAddress: authorized.pinnedAddress,
-                        family: authorized.family
+                        family: authorized.family,
+                        ...(authorized.addresses === undefined ? {} : { addresses: authorized.addresses })
                     }), controller.signal);
                 }
                 catch (error) {

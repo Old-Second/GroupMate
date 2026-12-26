@@ -33,10 +33,11 @@ export function createSendVideoTool(services) {
                         'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
                     }
                 });
-                if (isToolResult(fetched))
-                    return fetched;
-                if (fetched.status < 200 || fetched.status >= 300)
-                    return executionFailure('视频暂时无法下载。');
+                if (isToolResult(fetched) || fetched.status < 200 || fetched.status >= 300) {
+                    if (context.signal.aborted)
+                        return cancelledResult();
+                    return await dispatchVisible(() => services.qq.sendText(target, video.shareText.slice(0, 4_000), context.signal), '视频下载失败，已发送视频链接。', '视频发送失败。');
+                }
                 return await dispatchVisible(() => services.qq.sendVideo(target, resourceFromBytes(fetched.body, fetched.contentType), context.signal), '视频已发送。', '视频发送失败。');
             }
             catch {

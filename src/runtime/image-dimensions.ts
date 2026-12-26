@@ -41,7 +41,7 @@ export function inspectImageDimensions (bytes: Uint8Array): ImageDimensions | nu
     return width > 0 && height > 0 ? { format: 'gif', width, height } : null
   }
 
-  if (bytes.byteLength >= 30 &&
+  if (bytes.byteLength >= 25 &&
     bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
     bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
     const chunk = String.fromCharCode(bytes[12]!, bytes[13]!, bytes[14]!, bytes[15]!)
@@ -74,6 +74,10 @@ export function inspectImageDimensions (bytes: Uint8Array): ImageDimensions | nu
         offset += 1
         continue
       }
+      while (offset + 1 < bytes.byteLength && bytes[offset + 1] === 0xff) {
+        offset += 1
+      }
+      if (offset + 9 >= bytes.byteLength) break
       const marker = bytes[offset + 1]!
       if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
         offset += 2

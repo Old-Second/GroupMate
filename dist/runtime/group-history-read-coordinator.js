@@ -209,32 +209,36 @@ export class GroupHistoryReadCoordinator {
         this.#onDiagnostic = options.onDiagnostic;
     }
     async read(input) {
-        let entry = this.#inFlight.get(input.key);
+        const boundedLimit = Number.isSafeInteger(input.limit)
+            ? Math.min(Math.max(input.limit, 1), MAX_HISTORY_ITEMS)
+            : MAX_HISTORY_ITEMS;
+        const scopedKey = `${input.key}\0${boundedLimit}`;
+        let entry = this.#inFlight.get(scopedKey);
         if (entry === undefined) {
             if (this.#inFlight.size >= this.#maxInFlight)
-                return this.#fallback(input.key, 'capacity');
+                return this.#fallback(scopedKey, 'capacity');
             const startedAt = this.#now();
             const expiresAt = startedAt + this.#cacheTtlMs;
             const operation = Promise.resolve()
                 .then(async () => snapshotRows(await input.load(), input, this.#maxEntryBytes))
                 .then(value => {
                 if (this.#now() < expiresAt) {
-                    this.#store(input.key, value, expiresAt);
+                    this.#store(scopedKey, value, expiresAt);
                 }
                 return value;
             });
             entry = { operation, waiters: 0 };
-            this.#inFlight.set(input.key, entry);
+            this.#inFlight.set(scopedKey, entry);
             void operation.then(() => {
-                if (this.#inFlight.get(input.key) === entry)
-                    this.#inFlight.delete(input.key);
+                if (this.#inFlight.get(scopedKey) === entry)
+                    this.#inFlight.delete(scopedKey);
             }, () => {
-                if (this.#inFlight.get(input.key) === entry)
-                    this.#inFlight.delete(input.key);
+                if (this.#inFlight.get(scopedKey) === entry)
+                    this.#inFlight.delete(scopedKey);
             });
         }
         if (entry.waiters >= MAX_WAITERS_PER_OPERATION)
-            return this.#fallback(input.key, 'capacity');
+            return this.#fallback(scopedKey, 'capacity');
         entry.waiters += 1;
         const operation = entry.operation;
         void operation.catch(() => undefined);
@@ -247,9 +251,9 @@ export class GroupHistoryReadCoordinator {
         }
         catch (error) {
             if (error === GROUP_HISTORY_TIMEOUT)
-                return this.#fallback(input.key, 'timeout');
+                return this.#fallback(scopedKey, 'timeout');
             this.#report('read_rejected');
-            return this.#cached(input.key) ?? Object.freeze([]);
+            return this.#cached(scopedKey) ?? Object.freeze([]);
         }
         finally {
             if (timer !== undefined)

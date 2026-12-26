@@ -285,6 +285,7 @@ export class ObservationHub {
         let timeout;
         const timed = new Promise(resolve => {
             timeout = setTimeout(() => resolve('timeout'), SUBSCRIBER_TIMEOUT_MS);
+            timeout.unref?.();
         });
         const outcome = await Promise.race([call, timed]);
         if (timeout !== undefined)

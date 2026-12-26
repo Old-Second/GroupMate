@@ -154,7 +154,8 @@ function messageTimeSeconds (raw: unknown): number | null {
   const record = recordOf(raw)
   if (record === null) return null
   const value = ownValue(record, 'time')
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null
+  return value >= 1e12 ? value / 1_000 : value
 }
 
 interface FormattedRow {
@@ -281,14 +282,16 @@ async function callChatHistory (
   }
   try {
     // icqq/oicq: an undefined cursor means "the newest messages".
-    return await read([undefined, limit])
+    const rows = await read([undefined, limit])
+    if (rows.length > 0) return rows
   } catch {
-    try {
-      // Shamrock-compatible adapters take an explicit zero cursor.
-      return await read([0, limit, false])
-    } catch {
-      return Object.freeze([])
-    }
+    // Fall through to explicit zero cursor below.
+  }
+  try {
+    // Shamrock-compatible adapters take an explicit zero cursor.
+    return await read([0, limit, false])
+  } catch {
+    return Object.freeze([])
   }
 }
 

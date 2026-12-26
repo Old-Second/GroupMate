@@ -199,6 +199,7 @@ export class CognitionService {
     #scopeEpoch = new Map();
     #activeTasks = new Set();
     #lastAccountId = '';
+    #nightlyRunning = false;
     #closed = false;
     #epochOf(scopeKey) {
         return this.#scopeEpoch.get(scopeKey) ?? 0;
@@ -506,57 +507,63 @@ export class CognitionService {
         }
     }
     async runNightlyDigestIfDue(accountId = '') {
-        if (this.#closed || this.#digestModel === undefined)
+        if (this.#closed || this.#digestModel === undefined || this.#nightlyRunning)
             return 0;
-        const resolvedAccountId = normalizeId(accountId) || this.#lastAccountId;
-        if (resolvedAccountId !== '')
-            this.#lastAccountId = resolvedAccountId;
-        if (resolvedAccountId === '')
-            return 0;
-        const cfg = this.currentConfig();
-        if (!cfg.enabled)
-            return 0;
-        const nowMs = this.#now();
-        const bj = beijingParts(nowMs);
-        if (bj.hour !== cfg.nightlyHour || bj.minute < 25)
-            return 0;
-        const privateThreshold = Math.min(cfg.minMessages, PRIVATE_MIN_NIGHTLY);
-        const scopes = this.#store.listGroupsWithBuffer(privateThreshold);
-        let digested = 0;
-        for (const scopeKey of scopes) {
-            if (this.#closed)
-                break;
-            const state = this.#store.getDigestState(scopeKey);
-            if (state?.lastDigestDay === bj.day)
-                continue;
-            const latestMs = this.#store.latestMessageObservedAtMs(scopeKey);
-            if (latestMs !== null && nowMs - latestMs < this.#quietGapMs && bj.minute < 50)
-                continue;
-            if (scopeKey.startsWith(`${PRIVATE_PROFILE_GROUP_KEY}:`)) {
-                const userId = normalizeId(scopeKey.slice(PRIVATE_PROFILE_GROUP_KEY.length + 1));
-                if (userId === '')
+        this.#nightlyRunning = true;
+        try {
+            const resolvedAccountId = normalizeId(accountId) || this.#lastAccountId;
+            if (resolvedAccountId !== '')
+                this.#lastAccountId = resolvedAccountId;
+            if (resolvedAccountId === '')
+                return 0;
+            const cfg = this.currentConfig();
+            if (!cfg.enabled)
+                return 0;
+            const nowMs = this.#now();
+            const bj = beijingParts(nowMs);
+            if (bj.hour !== cfg.nightlyHour || bj.minute < 25)
+                return 0;
+            const privateThreshold = Math.min(cfg.minMessages, PRIVATE_MIN_NIGHTLY);
+            const scopes = this.#store.listGroupsWithBuffer(privateThreshold);
+            let digested = 0;
+            for (const scopeKey of scopes) {
+                if (this.#closed)
+                    break;
+                const state = this.#store.getDigestState(scopeKey);
+                if (state?.lastDigestDay === bj.day)
                     continue;
-                if (this.#store.countNewBuffered(scopeKey) < privateThreshold)
+                const latestMs = this.#store.latestMessageObservedAtMs(scopeKey);
+                if (latestMs !== null && nowMs - latestMs < this.#quietGapMs && bj.minute < 50)
                     continue;
-                if (this.#isUserExcludedFromAutoDigest(resolvedAccountId, userId))
+                if (scopeKey.startsWith(`${PRIVATE_PROFILE_GROUP_KEY}:`)) {
+                    const userId = normalizeId(scopeKey.slice(PRIVATE_PROFILE_GROUP_KEY.length + 1));
+                    if (userId === '')
+                        continue;
+                    if (this.#store.countNewBuffered(scopeKey) < privateThreshold)
+                        continue;
+                    if (this.#isUserExcludedFromAutoDigest(resolvedAccountId, userId))
+                        continue;
+                    const ok = await this.digestPrivateUser(userId, resolvedAccountId);
+                    if (ok)
+                        digested += 1;
                     continue;
-                const ok = await this.digestPrivateUser(userId, resolvedAccountId);
+                }
+                if (this.#store.countNewBuffered(scopeKey) < cfg.minMessages)
+                    continue;
+                if (!this.isGroupAllowedByWhitelist(scopeKey))
+                    continue;
+                if (this.#isGroupMemoryEnabled !== undefined &&
+                    !this.#isGroupMemoryEnabled(resolvedAccountId, scopeKey))
+                    continue;
+                const ok = await this.digestGroup(scopeKey, resolvedAccountId, { markNightlyDay: true });
                 if (ok)
                     digested += 1;
-                continue;
             }
-            if (this.#store.countNewBuffered(scopeKey) < cfg.minMessages)
-                continue;
-            if (!this.isGroupAllowedByWhitelist(scopeKey))
-                continue;
-            if (this.#isGroupMemoryEnabled !== undefined &&
-                !this.#isGroupMemoryEnabled(resolvedAccountId, scopeKey))
-                continue;
-            const ok = await this.digestGroup(scopeKey, resolvedAccountId, { markNightlyDay: true });
-            if (ok)
-                digested += 1;
+            return digested;
         }
-        return digested;
+        finally {
+            this.#nightlyRunning = false;
+        }
     }
     async #runSingleGroupSlice(input) {
         const excludedUserIds = new Set();

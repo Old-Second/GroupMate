@@ -18,21 +18,24 @@ export async function* iterateResponseBytes(response, signal) {
     const body = response.body;
     if (body?.getReader) {
         const reader = body.getReader();
+        let done = false;
         try {
             while (true) {
                 if (signal.aborted)
                     throw signal.reason;
                 const next = await reader.read();
-                if (next.done)
+                if (next.done) {
+                    done = true;
                     return;
+                }
                 if (next.value !== undefined)
                     yield toBytes(next.value);
             }
         }
         finally {
-            if (signal.aborted) {
+            if (!done) {
                 try {
-                    void reader.cancel?.(signal.reason)?.catch?.(() => undefined);
+                    void reader.cancel?.(signal.aborted ? signal.reason : 'truncated')?.catch?.(() => undefined);
                 }
                 catch { /* ignore cancel error */ }
             }
@@ -76,7 +79,7 @@ export async function readBoundedResponseText(response, signal, maxBytes, option
         total += chunk.byteLength;
     }
     return Object.freeze({
-        text: new TextDecoder().decode(Buffer.concat(chunks.map(chunk => Buffer.from(chunk)))),
+        text: new TextDecoder().decode(Buffer.concat(chunks, total)),
         truncated
     });
 }

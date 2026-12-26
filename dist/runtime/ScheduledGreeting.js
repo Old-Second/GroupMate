@@ -9,6 +9,7 @@ const active = new Set();
 export async function runScheduledGreetings(ports) {
     const random = ports.random ?? Math.random;
     const seen = new Set();
+    let allOk = true;
     for (const rawGroup of ports.groups.slice(0, 64)) {
         if (!rawGroup)
             continue;
@@ -22,6 +23,8 @@ export async function runScheduledGreetings(ports) {
             seen.add(key);
             if (!bot.gl?.get(groupId) || Math.floor(random() * 100) >= ports.probability)
                 continue;
+            if (ports.canRender?.() === false)
+                return false;
             active.add(key);
             let lease;
             let sent = false;
@@ -31,19 +34,28 @@ export async function runScheduledGreetings(ports) {
                     continue;
                 const message = await ports.generate(bot, groupId);
                 const rendered = await ports.render(message);
-                if (rendered === null)
-                    return false;
+                if (rendered === null) {
+                    allOk = false;
+                    continue;
+                }
                 if (lease !== undefined && !lease.current())
                     continue;
                 sent = Boolean(await ports.send(bot, groupId, rendered, lease?.current));
             }
+            catch {
+                allOk = false;
+            }
             finally {
-                await lease?.finish(sent);
-                active.delete(key);
+                try {
+                    await lease?.finish(sent);
+                }
+                finally {
+                    active.delete(key);
+                }
             }
         }
     }
-    return true;
+    return allOk;
 }
 /** Legacy TTS returns a record segment; project only its media resource into the shared outbound port. */
 export async function sendScheduledGroupMessage(bot, groupId, message, current) {

@@ -26,9 +26,10 @@ local function currentGeneration()
 end
 
 local totalField = '__total'
+local metaBytesField = '__meta_bytes'
 
 local function currentDataBytes()
-  return tonumber(redis.call('HGET', bytesKey, '__total') or '0')
+  return tonumber(redis.call('HGET', bytesKey, totalField) or '0')
 end
 
 local function saveDataBytes(value)
@@ -39,13 +40,26 @@ local function saveDataBytes(value)
   end
 end
 
+local function saveMetaBytes(value)
+  if value <= 0 then
+    redis.call('HDEL', bytesKey, metaBytesField)
+  else
+    redis.call('HSET', bytesKey, metaBytesField, value)
+  end
+end
+
 local function entryMetadataBytes()
+  local cached = redis.call('HGET', bytesKey, metaBytesField)
+  if cached then return tonumber(cached) end
   local values = redis.call('HGETALL', bytesKey)
   local total = 0
   for index = 1, #values, 2 do
-    if values[index] ~= totalField then
+    if values[index] ~= totalField and values[index] ~= metaBytesField then
       total = total + string.len(values[index]) + string.len(values[index + 1])
     end
+  end
+  if total > 0 then
+    redis.call('HSET', bytesKey, metaBytesField, total)
   end
   return total
 end
@@ -69,10 +83,15 @@ local function currentNamespaceBytes()
 end
 
 local function removeKey(key)
-  local length = tonumber(redis.call('HGET', bytesKey, key) or '0')
+  local stored = redis.call('HGET', bytesKey, key)
+  local length = tonumber(stored or '0')
   redis.call('DEL', key)
   redis.call('ZREM', successIndex, key)
   redis.call('ZREM', failureIndex, key)
+  if stored then
+    local metaBytes = entryMetadataBytes()
+    saveMetaBytes(math.max(0, metaBytes - string.len(key) - string.len(stored)))
+  end
   redis.call('HDEL', bytesKey, key)
   return length
 end
@@ -171,9 +190,11 @@ if operation == 'upsert' then
   end
   local length = string.len(ARGV[4]) + (2 * string.len(KEYS[1]))
   if not ensureCapacity(KEYS[1], 0, length, 1, '') then return { 'capacity', ARGV[2] } end
+  local metaBytes = entryMetadataBytes()
   redis.call('SET', KEYS[1], ARGV[4])
   redis.call('PEXPIREAT', KEYS[1], tonumber(ARGV[5]))
   redis.call('HSET', bytesKey, KEYS[1], length)
+  saveMetaBytes(metaBytes + string.len(KEYS[1]) + string.len(tostring(length)))
   if ARGV[6] == 'failure' then
     redis.call('ZADD', failureIndex, tonumber(ARGV[5]), KEYS[1])
   else
@@ -191,16 +212,22 @@ if operation == 'append' then
   if not existing then return { 'not_found', ARGV[2] } end
   if existing ~= ARGV[4] then return { 'conflict', ARGV[2] } end
   if existing == ARGV[5] then return { 'unchanged', ARGV[2] } end
-  local oldLength = tonumber(redis.call('HGET', bytesKey, KEYS[1]) or '0')
+  local storedOld = redis.call('HGET', bytesKey, KEYS[1])
+  local oldLength = tonumber(storedOld or '0')
   if oldLength <= 0 then oldLength = string.len(existing) + (2 * string.len(KEYS[1])) end
   local newLength = string.len(ARGV[5]) + (2 * string.len(KEYS[1]))
   local delta = newLength - oldLength
   if delta > 0 and not ensureCapacity(KEYS[1], oldLength, newLength, 0, KEYS[1]) then
     return { 'capacity', ARGV[2] }
   end
+  local metaBytes = entryMetadataBytes()
+  if storedOld then
+    metaBytes = math.max(0, metaBytes - string.len(KEYS[1]) - string.len(storedOld))
+  end
   redis.call('SET', KEYS[1], ARGV[5])
   redis.call('PEXPIREAT', KEYS[1], tonumber(ARGV[6]))
   redis.call('HSET', bytesKey, KEYS[1], newLength)
+  saveMetaBytes(metaBytes + string.len(KEYS[1]) + string.len(tostring(newLength)))
   if ARGV[7] == 'failure' then
     redis.call('ZREM', successIndex, KEYS[1])
     redis.call('ZADD', failureIndex, tonumber(ARGV[6]), KEYS[1])

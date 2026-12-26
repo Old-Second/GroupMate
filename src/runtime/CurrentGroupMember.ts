@@ -48,6 +48,7 @@ async function attemptCurrentGroupMemberResult (
   const abort = (): void => controller.abort(signal.reason)
   signal.addEventListener('abort', abort, { once: true })
   const timer = setTimeout(() => controller.abort('member_lookup_timeout'), timeoutMs)
+  timer.unref?.()
   const id = (value: string): string | number => Number.isSafeInteger(Number(value)) ? Number(value) : value
   try {
     const pending = (async (): Promise<unknown> => {
@@ -58,6 +59,7 @@ async function attemptCurrentGroupMemberResult (
       const member = await bot.pickMember?.(id(groupId), id(userId))
       return typeof member?.getInfo === 'function' ? await member.getInfo(true) : null
     })()
+    pending.catch(() => undefined)
     const raw = await Promise.race([pending, new Promise<null>(resolve => {
       controller.signal.addEventListener('abort', () => resolve(null), { once: true })
     })]) as Record<string, any> | null
