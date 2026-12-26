@@ -1,7 +1,6 @@
-import lodash from 'lodash'
 import { Config } from './config.js'
 import { releaseBrowserAfterRender } from '../dist/runtime/browser-release.js'
-let puppeteer = {}
+let puppeteer = null
 const MAX_BROWSER_START_TIMEOUT_MS = 120_000
 
 function boundedBrowserTimeout () {
@@ -74,7 +73,7 @@ class Puppeteer {
   }
 
   async initPupp () {
-    if (!lodash.isEmpty(puppeteer)) return puppeteer
+    if (puppeteer) return puppeteer
     puppeteer = (await import('puppeteer')).default
     // const pluginStealth = StealthPlugin()
     // puppeteer.use(pluginStealth)

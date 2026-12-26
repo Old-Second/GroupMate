@@ -3009,7 +3009,7 @@ export class RunEngine {
     #deadlineExpired(checkpoint) {
         return this.#now().getTime() >= new Date(checkpoint.deadlineAt).getTime();
     }
-    #deadlineTimer(checkpoint, controller) {
+    #deadlineTimer(checkpoint, _controller) {
         const remaining = new Date(checkpoint.deadlineAt).getTime() - this.#now().getTime();
         if (remaining <= 0)
             return undefined;

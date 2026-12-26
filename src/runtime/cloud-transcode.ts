@@ -6,7 +6,7 @@ export async function withCloudTranscodeTimeout<T> (
 ): Promise<T> {
   const controller = new AbortController()
   let timeout: NodeJS.Timeout | undefined
-  const timeoutPromise = new Promise<never>((resolve, reject) => {
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
     timeout = setTimeout(() => {
       controller.abort()
       reject(controller.signal.reason)

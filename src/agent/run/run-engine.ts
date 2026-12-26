@@ -3866,7 +3866,7 @@ export class RunEngine {
 
   #deadlineTimer (
     checkpoint: RunCheckpoint,
-    controller: AbortController
+    _controller: AbortController
   ): ReturnType<typeof setTimeout> | undefined {
     const remaining = new Date(checkpoint.deadlineAt).getTime() - this.#now().getTime()
     if (remaining <= 0) return undefined

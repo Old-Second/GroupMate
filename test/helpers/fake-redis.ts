@@ -1,4 +1,4 @@
-import type { RedisSessionClient } from '../../src/agent/session/redis-session-store.js'
+import type { RedisSessionClient } from '../../src/agent/session/session-store.js'
 import {
   RUN_STORE_LUA_MARKER,
   RUN_STORE_MIGRATION_LUA_MARKER,

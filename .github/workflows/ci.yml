@@ -23,7 +23,8 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: pnpm run lint
+      - run: pnpm run build
+      - run: pnpm run lint:prune && git diff --exit-code eslint-suppressions.json
       - run: pnpm test
       - run: node scripts/check-dist-drift.mjs
       - name: syntax check entry points

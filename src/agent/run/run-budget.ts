@@ -76,7 +76,6 @@ export interface DefaultRunBudgetInput {
 
 const ACTIVE_RUNTIME_MS = 240_000
 const MAX_PROVIDER_TIMEOUT_MS = 120_000
-const MAX_MODEL_TURNS = 6
 const MAX_TOOL_CALLS = 8
 const MAX_ESTIMATED_TOKENS = 196_608
 const MAX_PROGRESS_EVENTS = 5

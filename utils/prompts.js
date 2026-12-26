@@ -1,4 +1,3 @@
-import _ from 'lodash'
 import fs from 'fs'
 import path from 'node:path'
 import { mkdirs } from './common.js'

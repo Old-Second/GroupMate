@@ -14,7 +14,7 @@ import { noteMemoryActivity, type MemoryActivity } from './observability/memory-
 import { captureSceneDependency, sceneBoundary, combineBoundaries } from './SceneBoundary.js'
 import type { ContextDependencyProof, MemoryDependency } from '../agent/context/ContextDependency.js'
 import { memoryContextBoundary, changedContextError, captureMemoryContextProof, provenMemoryContextBoundary } from './MemoryContextBoundary.js'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import {
   AgentError,
   serializeAgentError
@@ -64,7 +64,7 @@ import type {
 import { RedisRunStore, type RedisRunClient } from '../agent/run/redis-run-store.js'
 import { ToolScheduler } from '../agent/run/tool-scheduler.js'
 import { RedisAgentSessionStore } from '../agent/session/redis-agent-session-store.js'
-import type { RedisSessionClient } from '../agent/session/redis-session-store.js'
+import type { RedisSessionClient } from '../agent/session/session-store.js'
 import {
   AgentService,
   type ActivePresentationContext,

@@ -1,6 +1,5 @@
 import { Config } from './config.js'
 import fetch from 'node-fetch'
-import _ from 'lodash'
 import { wrapTextByLanguage } from './common.js'
 import { getProxy } from './proxy.js'
 import { buildVitsGenerateRequest } from '../dist/runtime/vits-gradio.js'
@@ -90,13 +89,13 @@ export async function generateVitsAudio (text, speaker = '随机', language = '�
     space = trimmedSpace
   }
   if (space.endsWith('/')) {
-    let trimmedSpace = _.trimEnd(space, '/')
+    let trimmedSpace = space.replace(/\/+$/, '')
     logger.warn('groupmate.tts.vits.endpoint_slash_normalized')
     space = trimmedSpace
   }
   let url = `${space}/api/generate`
   if (Config.huggingFaceReverseProxy) {
-    url = `${Config.huggingFaceReverseProxy}/api/generate?space=${_.trimStart(space, 'https://')}`
+    url = `${Config.huggingFaceReverseProxy}/api/generate?space=${space.replace(/^https?:\/\//i, '')}`
   }
   let response = await newFetch(url, {
     method: 'POST',
@@ -121,7 +120,7 @@ export async function generateVitsAudio (text, speaker = '随机', language = '�
       if (Config.debug) {
         logger.info('groupmate.tts.vits.reverse_proxy_enabled')
       }
-      let spaceHost = _.trimStart(space, 'https://')
+      let spaceHost = space.replace(/^https?:\/\//i, '')
       audioLink = `${Config.huggingFaceReverseProxy}/file=${audioInfo.name}?space=${spaceHost}`
     }
     return audioLink

@@ -31,7 +31,7 @@ import {
   createTraceCandidate,
   type TraceCandidateV1
 } from '../agent/run/run-trace.js'
-import type { RedisSessionClient } from '../agent/session/redis-session-store.js'
+import type { RedisSessionClient } from '../agent/session/session-store.js'
 import type { ToolResource } from '../tools/visible-tool-support.js'
 import type { YunzaiMessageEvent } from '../runtime/agent-service-bridge.js'
 import {
@@ -167,18 +167,6 @@ type ResourceRedisClient = RedisRunClient & RedisSessionClient & RedisToolClient
 
 function utf8Bytes (value: string | null | undefined): number {
   return value === null || value === undefined ? 0 : Buffer.byteLength(value, 'utf8')
-}
-
-function emptyRunUsage (): RunUsage {
-  return {
-    bytes: 0,
-    checkpoints: 0,
-    events: 0,
-    tombstones: 0,
-    indexes: 0,
-    references: 0,
-    tombstoneBytes: 0
-  }
 }
 
 /**
@@ -1092,7 +1080,7 @@ class ScenarioModel implements ProductionModelPort {
     this.#scenario = scenario
   }
 
-  async complete (request: ModelRequest): Promise<ModelTurn> {
+  async complete (_request: ModelRequest): Promise<ModelTurn> {
     if (this.#scenario === 'traceBasic') {
       throw new ModelProviderError({
         code: 'provider_unavailable',

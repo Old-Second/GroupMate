@@ -183,7 +183,6 @@ function modelDefinition (definition: ToolDefinition): ModelToolDefinition {
 }
 
 export class ToolRegistry {
-  readonly #definitions: ReadonlyMap<string, RegisteredTool>
   readonly #canonical: ReadonlyMap<string, RegisteredTool>
 
   constructor (definitions: readonly ToolDefinition[]) {
@@ -205,7 +204,6 @@ export class ToolRegistry {
       if (error instanceof ToolInputError) throw new ToolRegistryError('invalid_registry')
       throw error
     }
-    this.#definitions = names
     this.#canonical = canonical
   }
 

@@ -6,7 +6,8 @@
 
 | 闸门 | 命令 | 覆盖范围 |
 | --- | --- | --- |
-| Lint | `pnpm run lint` | `src/`、`test/`、`apps/`、`utils/`、`scripts/`、根入口文件（`eslint.config.js` 自动忽略本地工作目录 `.superpowers/`、`docs/superpowers/`、`docs/research/`、`data/`） |
+| 构建与类型 | `pnpm run build` | 使用 `strict`、`noImplicitReturns`、`noFallthroughCasesInSwitch`、`noUnusedLocals`、`noUnusedParameters` 编译 `src/` 到 `dist/` |
+| Lint 与基线收敛 | `pnpm run lint:prune && git diff --exit-code eslint-suppressions.json` | `src/`、`test/`、`apps/`、`utils/`、`scripts/`、根入口文件，并防止新增冗余抑制条目 |
 | 离线测试 | `pnpm test` | 先 `tsc` 编译 `src/` 与测试（`test:ts` 前后自动清理 `.test-dist`），再以单并发运行 `node:test` 全量离线套件 |
 | `dist/` 漂移 | `node scripts/check-dist-drift.mjs` | 已提交的 `dist/` 是否与当前 `src/` 的编译结果一致，并校验 `src/` 与 `dist/` 1:1 映射无孤儿文件 |
 | 入口语法 | `node --check`（`index.js`、`guoba.support.js`、`apps/**/*.js`、`utils/**/*.js`、`scripts/**/*.{js,mjs}`） | 不进入默认测试的脚本入口 |

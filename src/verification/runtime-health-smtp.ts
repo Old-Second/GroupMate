@@ -1,7 +1,6 @@
 import net from 'node:net'
 import tls from 'node:tls'
 import type {
-  RuntimeHealthEvent,
   RuntimeHealthReport,
   RuntimeHealthSignal,
   RuntimeHealthStatus

@@ -180,7 +180,7 @@ function validateInput (value: unknown): ResourceInput {
 }
 
 function scenarioReport (
-  scenario: Phase6ResourceScenarioName,
+  _scenario: Phase6ResourceScenarioName,
   entries: readonly Phase6ProcessSample[]
 ): Phase6ScenarioReport {
   const samples = entries.map(entry => entry.sample)

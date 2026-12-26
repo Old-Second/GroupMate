@@ -1,13 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import ts from 'typescript'
-import { createRequire } from 'node:module'
 import { createBrowserRenderPorts, type PictureBrowserManager } from '../../src/runtime/presentation/browser-render-ports.js'
 import * as release from '../../src/runtime/browser-release.js'
 import { findProjectRoot } from './project-root.js'
 
 const root = findProjectRoot(import.meta.url)
-const requireFromEntry = createRequire(join(root, 'index.js'))
 
 // Run the real legacy launcher without booting the host. Its dynamic Puppeteer import
 // must always resolve inside the per-test fake, including after a timed-out launch.
@@ -26,7 +24,6 @@ export function browserRenderHost (puppeteer: { connect?: () => Promise<unknown>
     if (name === './config.js') return { Config }
     if (name === 'puppeteer') return puppeteer
     if (name === '../dist/runtime/browser-release.js') return release
-    if (name === 'lodash') return requireFromEntry(name)
     throw new Error('Unexpected render dependency: ' + name)
   }
   loadManager(resolve, mod, logger)

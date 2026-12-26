@@ -1,5 +1,4 @@
 import crypto from 'node:crypto'
-import lodash from 'lodash'
 import fs from 'node:fs'
 import path from 'node:path'
 import puppeteer from '../../../lib/puppeteer/puppeteer.js'
@@ -57,7 +56,7 @@ export async function getMasterQQ () {
 export async function render (e, pluginKey, htmlPath, data = {}, renderCfg = {}) {
   // 处理传入的path
   htmlPath = htmlPath.replace(/.html$/, '')
-  let paths = lodash.filter(htmlPath.split('/'), (p) => !!p)
+  let paths = htmlPath.split('/').filter(Boolean)
   htmlPath = paths.join('/')
   // 创建目录
   const mkdir = (check) => {
@@ -72,7 +71,7 @@ export async function render (e, pluginKey, htmlPath, data = {}, renderCfg = {})
   }
   mkdir(`html/${pluginKey}/${htmlPath}`)
   // 自动计算pluResPath
-  let pluResPath = `../../../${lodash.repeat('../', paths.length)}plugins/${pluginKey}/resources/`
+  let pluResPath = `../../../${'../'.repeat(paths.length)}plugins/${pluginKey}/resources/`
   // 渲染data
   data = {
     ...data,

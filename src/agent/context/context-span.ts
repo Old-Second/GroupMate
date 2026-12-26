@@ -6,7 +6,6 @@ import {
   inspectContextArray,
   inspectContextRecord,
   invalidContextValue,
-  normalizeContextString,
   requireContextAscii,
   requireContextHash,
   requireSafeInteger,

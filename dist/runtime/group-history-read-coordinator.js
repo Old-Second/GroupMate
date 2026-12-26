@@ -117,8 +117,8 @@ function snapshotRow(raw, botId, groupId) {
     const messageId = identifierText(ownData(raw, 'message_id') ?? ownData(raw, 'seq'));
     const rawMessage = ownData(raw, 'raw_message');
     const structured = ownData(raw, 'message');
-    // raw_message renders a forward as an opaque CQ code (NapCat even inlines
-    // "[object Object]"), so readable nodes win over the raw string.
+    // raw_message renders a forward as an opaque CQ code (some OneBot adapters such as LLBot/NapCat
+    // even inline "[object Object]"), so readable nodes win over the raw string.
     const text = boundedCharacters(typeof rawMessage === 'string' && !hasForwardSegment(structured)
         ? rawMessage
         : messageText(structured), MAX_HISTORY_TEXT).trim();

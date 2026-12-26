@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto'
 import type { SessionAddress } from '../agent/contracts/identity.js'
 import {
   isApprovalActorEligible,
-  parseApprovalInterruption,
   parseApprovalReplyText,
   type ApprovalActorReference,
   type ApprovalInterruption

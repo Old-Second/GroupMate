@@ -85,7 +85,7 @@ export class ParticipationState {
             return null;
         if (scope.candidate === null && this.#candidateCount >= PARTICIPATION_LIMITS.candidates) {
             let evicted = false;
-            for (const [key, value] of this.#scopes) {
+            for (const [, value] of this.#scopes) {
                 if (value.candidate !== null && value.candidate.source !== 'direct') {
                     value.candidate = null;
                     this.#candidateCount--;

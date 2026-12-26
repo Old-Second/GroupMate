@@ -12,7 +12,6 @@ import {
   type StoredRunTraceEventV1,
   type TraceCandidateV1,
   type TraceTruncatedEventV1,
-  type UnknownOptionalTraceEventV1
 } from '../../agent/run/run-trace.js'
 import {
   parseFrozenObservationPolicy,

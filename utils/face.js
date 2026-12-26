@@ -1,4 +1,3 @@
-import _ from 'lodash'
 import { QQ_FACE_NAME_TO_ID } from '../dist/runtime/qq-face-table.js'
 // import {segment} from "oicq";
 export const faceMapReverse = QQ_FACE_NAME_TO_ID
@@ -60,11 +59,12 @@ export async function convertFaces (msg, handleAt = false, e) {
         tmpFace += msg[i]
       } else {
         foundFace = false
-        if (faceMapReverse[tmpFace] || faceMapReverse['/' + tmpFace] || faceMapReverse[_.trimStart(tmpFace, '/')]) {
+        const strippedFace = tmpFace.replace(/^\/+/, '')
+        if (faceMapReverse[tmpFace] || faceMapReverse['/' + tmpFace] || faceMapReverse[strippedFace]) {
           if (tmpMsg) {
             msgs.push(tmpMsg)
           }
-          msgs.push(segment.face(parseInt(faceMapReverse[tmpFace] || faceMapReverse['/' + tmpFace] || faceMapReverse[_.trimStart(tmpFace, '/')])))
+          msgs.push(segment.face(parseInt(faceMapReverse[tmpFace] || faceMapReverse['/' + tmpFace] || faceMapReverse[strippedFace])))
           tmpMsg = ''
         } else {
           tmpMsg += `[${tmpFace}]`

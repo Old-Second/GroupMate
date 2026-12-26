@@ -91,7 +91,6 @@
   "azureTTSEmotion": false,
   "enhanceAzureTTSEmotion": false,
   "autoJapanese": false,
-  "enableGenerateContents": false,
   "amapKey": "",
   "tavilyApiKey": "",
   "braveSearchApiKey": "",

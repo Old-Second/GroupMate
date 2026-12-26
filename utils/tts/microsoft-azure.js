@@ -46,7 +46,9 @@ async function generateAudio (pendingText, option = {}, ssml = '', signal) {
       synthesizer = new sdk.SpeechSynthesizer(speechConfig, audioConfig)
       await speakSsmlAsync(synthesizer, ssml, signal)
     } else { // 打招呼用
-      speechConfig.speechSynthesisLanguage = option?.language || supportConfigurations.find(config => config.code === speaker).language
+      const voiceMeta = supportConfigurations.find(config => config.code === speaker)
+      if (!voiceMeta) throw new Error('Azure TTS speaker is invalid')
+      speechConfig.speechSynthesisLanguage = option?.language || voiceMeta.language
       speechConfig.speechSynthesisVoiceName = speaker
       synthesizer = new sdk.SpeechSynthesizer(speechConfig, audioConfig)
       await speakTextAsync(synthesizer, context, signal)

@@ -256,18 +256,6 @@ async function auditSourceDist(root, readSource, findings) {
         await rm(temporary, { recursive: true, force: true });
     }
 }
-function gitChanged(root, arguments_) {
-    const result = spawnSync('git', arguments_, {
-        cwd: root,
-        encoding: 'utf8',
-        timeout: 10_000,
-        maxBuffer: 256 * 1024,
-        stdio: ['ignore', 'pipe', 'pipe']
-    });
-    if (result.error !== undefined || result.status === null || result.status > 1)
-        return 'unavailable';
-    return result.status === 1 || result.stdout.trim() !== '';
-}
 export async function auditPhase6SecurityBoundaries(projectRoot, options = {}) {
     const root = validateRoot(projectRoot);
     const overrides = validateOverrides(options.sourceOverrides);

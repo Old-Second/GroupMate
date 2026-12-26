@@ -53,9 +53,9 @@ async function generateAudio (text, options = {}) {
   if (!speaker) throw new Error('VOICEVOX speaker is invalid')
   let speakerId
   if (style) {
-    speakerId = speaker.styles.find(s => s.name === style).id
+    speakerId = speaker.styles.find(s => s.name === style)?.id
   } else {
-    speakerId = speaker.styles[Math.floor(Math.random() * speaker?.styles.length)].id
+    speakerId = speaker.styles[Math.floor(Math.random() * speaker?.styles.length)]?.id
   }
   if (!Number.isSafeInteger(speakerId)) {
     throw new Error('VOICEVOX speaker is invalid')

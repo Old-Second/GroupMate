@@ -1,4 +1,3 @@
-import { createRequire } from 'node:module'
 import type {
   TtsMode,
   TtsPresentationSettings
@@ -17,7 +16,8 @@ interface TtsTextCopyInput {
 }
 
 const VITS_MODE = 'vits-uma-genshin-honkai'
-const emojiStrip = createRequire(import.meta.url)('emoji-strip') as (value: string) => string
+const EMOJI_PATTERN = /(?:\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*|\p{Regional_Indicator}{2}|[#*0-9]\uFE0F?\u20E3)/gu
+const emojiStrip = (value: string): string => value.replace(EMOJI_PATTERN, '')
 const EMOTION_MARKER_SOURCE = String.raw`\[\s*['\x60’‘]?([\p{L}\p{N}_]+)[\x60’‘']?\s*[,，、]\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*\]`
 const MIN_AZURE_EMOTION_DEGREE = 0.01
 const MAX_AZURE_EMOTION_DEGREE = 2

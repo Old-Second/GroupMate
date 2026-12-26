@@ -23,7 +23,6 @@ import {
   timestamp,
   type ProjectionBudget,
   type ProjectedJournalEvent,
-  type UnknownRecord
 } from './content-journal-projection.js'
 
 /**

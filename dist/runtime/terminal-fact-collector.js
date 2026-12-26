@@ -53,7 +53,7 @@ export class TerminalFactCollector {
         }
         return entry;
     }
-    #commit(observationId, entry) {
+    #commit(_observationId, entry) {
         if (entry.committed || entry.snapshot === undefined || entry.receipt === undefined)
             return;
         if (entry.snapshot.observationId !== entry.receipt.observationId ||

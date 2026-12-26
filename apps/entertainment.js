@@ -8,7 +8,6 @@ import { generateVitsAudio } from '../utils/tts.js'
 import fs from 'fs'
 import { emojiRegex } from '../dist/runtime/emoji-kitchen.js'
 import { getImageOcrText, getImg, makeForwardMsg, mkdirs, render } from '../utils/common.js'
-import uploadRecord from '../utils/uploadRecord.js'
 import { makeWordcloud } from '../dist/runtime/wordcloud.js'
 import { translate, translateLangSupports } from '../dist/runtime/translation-service.js'
 import AzureTTS from '../utils/tts/microsoft-azure.js'
@@ -27,13 +26,6 @@ import {
   resolveNamedWordcloudDurationHours
 } from '../dist/runtime/yunzai-entertainment-controller.js'
 
-let useSilk = false
-try {
-  await import('node-silk')
-  useSilk = true
-} catch (e) {
-  useSilk = false
-}
 export class Entertainment extends plugin {
   constructor (e) {
     super({
@@ -459,15 +451,6 @@ export class Entertainment extends plugin {
             }
           }
           if (!audio) return null
-          if (useSilk) {
-            try {
-              return await uploadRecord(audio)
-            } finally {
-              if (isAzureTemp && typeof audio === 'string') {
-                await fs.promises.unlink(audio).catch(() => undefined)
-              }
-            }
-          }
           try {
             const payload = segment.record(audio)
             if (isAzureTemp && typeof audio === 'string') pendingTempAudio = audio

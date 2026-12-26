@@ -16,9 +16,8 @@ import {
   legacySessionCodec,
   type LegacyConversationState
 } from './legacy-session-codec.js'
-import type { RedisSessionClient } from './redis-session-store.js'
 import type { SessionRecord, SessionSummary } from './session-record.js'
-import type { SessionStore } from './session-store.js'
+import type { RedisSessionClient, SessionStore } from './session-store.js'
 
 export const AGENT_SESSION_NAMESPACE = 'GROUPMATE:SESSION:v2:'
 const V1_NAMESPACE = 'GROUPMATE:SESSION:v1:'

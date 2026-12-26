@@ -77,7 +77,7 @@ export class TerminalFactCollector {
     return entry
   }
 
-  #commit (observationId: string, entry: TerminalFactEntry): void {
+  #commit (_observationId: string, entry: TerminalFactEntry): void {
     if (entry.committed || entry.snapshot === undefined || entry.receipt === undefined) return
     if (entry.snapshot.observationId !== entry.receipt.observationId ||
       entry.snapshot.runRef !== entry.receipt.runRef ||

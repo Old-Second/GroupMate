@@ -88,7 +88,7 @@ function validateInput(value) {
     }
     return Object.freeze(result);
 }
-function scenarioReport(scenario, entries) {
+function scenarioReport(_scenario, entries) {
     const samples = entries.map(entry => entry.sample);
     const baselines = samples.map(sample => sample.baselineRssBytes);
     const retained = samples.map(sample => sample.retainedRssBytes);

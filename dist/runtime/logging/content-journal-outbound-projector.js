@@ -1,5 +1,5 @@
 import { types as utilTypes } from 'node:util';
-import { boundedRecord, CONTENT_JOURNAL_JSON_NODE_LIMIT, createProjectionBudget, exactKeys, ownDataArray, ownDataRecord, projectSessionAddress, safeHttpUrl, safeInteger, text, timestamp } from './content-journal-projection.js';
+import { boundedRecord, CONTENT_JOURNAL_JSON_NODE_LIMIT, createProjectionBudget, exactKeys, ownDataArray, ownDataRecord, projectSessionAddress, safeHttpUrl, safeInteger, text, timestamp, } from './content-journal-projection.js';
 /**
  * Outbound QQ messages are far smaller than a model response, so their journal
  * budget stays at 1 MiB even though the provider response ceiling grew for

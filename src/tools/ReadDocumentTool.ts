@@ -48,7 +48,6 @@ const OPEN_DOCUMENT_POLICY: NetworkRequestPolicy = Object.freeze({
   ])
 })
 
-const MAX_OUTPUT_CHARS = 12_000
 
 function guessMimeType (filename: string, contentType: string): string {
   const lower = filename.toLowerCase()

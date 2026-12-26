@@ -25,7 +25,6 @@ const OPEN_DOCUMENT_POLICY = Object.freeze({
         'application/octet-stream'
     ])
 });
-const MAX_OUTPUT_CHARS = 12_000;
 function guessMimeType(filename, contentType) {
     const lower = filename.toLowerCase();
     if (lower.endsWith('.pdf'))

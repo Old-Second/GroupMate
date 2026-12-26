@@ -136,7 +136,6 @@ function modelDefinition(definition) {
     });
 }
 export class ToolRegistry {
-    #definitions;
     #canonical;
     constructor(definitions) {
         const names = new Map();
@@ -161,7 +160,6 @@ export class ToolRegistry {
                 throw new ToolRegistryError('invalid_registry');
             throw error;
         }
-        this.#definitions = names;
         this.#canonical = canonical;
     }
     createSnapshot(input) {

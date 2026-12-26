@@ -105,7 +105,6 @@ import {
   type YunzaiBymController
 } from './yunzai-bym-controller.js'
 import type { ButtonCompatibilityPort } from './yunzai-button-content.js'
-import { resolveConversationCommandAddress, type ConversationCommandEvent } from './conversation-manager.js'
 import {
   chatEntryAuthorized,
   createYunzaiChatController,

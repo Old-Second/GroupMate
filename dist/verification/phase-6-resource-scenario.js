@@ -57,17 +57,6 @@ export const PHASE_6_REDIS_RESOURCE_KINDS = Object.freeze([
 function utf8Bytes(value) {
     return value === null || value === undefined ? 0 : Buffer.byteLength(value, 'utf8');
 }
-function emptyRunUsage() {
-    return {
-        bytes: 0,
-        checkpoints: 0,
-        events: 0,
-        tombstones: 0,
-        indexes: 0,
-        references: 0,
-        tombstoneBytes: 0
-    };
-}
 /**
  * This fake executes only the two checked production Lua protocols. Direct
  * GET/SET support is shared by the real session and tool idempotency adapters.
@@ -897,7 +886,7 @@ class ScenarioModel {
     constructor(scenario) {
         this.#scenario = scenario;
     }
-    async complete(request) {
+    async complete(_request) {
         if (this.#scenario === 'traceBasic') {
             throw new ModelProviderError({
                 code: 'provider_unavailable',
