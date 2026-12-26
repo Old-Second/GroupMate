@@ -320,7 +320,6 @@ async function withLookupTimeout<T> (promise: Promise<T>, timeoutMs = REPLY_LOOK
       promise,
       new Promise<undefined>(resolve => {
         timer = setTimeout(() => resolve(undefined), timeoutMs)
-        timer.unref?.()
       })
     ])
   } finally {

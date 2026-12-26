@@ -253,7 +253,6 @@ function raceHost(invoke, timeoutMs, signal) {
         const onAbort = () => finish({ kind: 'abort' });
         signal?.addEventListener('abort', onAbort, { once: true });
         const timer = setTimeout(() => finish({ kind: 'timeout' }), timeoutMs);
-        timer.unref?.();
         try {
             void invoke().then(value => finish({ kind: 'fulfilled', value }), () => finish({ kind: 'exception' }));
         }

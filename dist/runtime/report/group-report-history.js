@@ -7,7 +7,6 @@ function timedCall(promise, timeoutMs) {
         const timer = setTimeout(() => {
             reject(new DOMException('group history page timed out', 'TimeoutError'));
         }, Math.max(100, timeoutMs));
-        timer.unref?.();
         promise.then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(error); });
     });
 }

@@ -181,7 +181,6 @@ function raceBackend(invoke, signal) {
             controller.abort(new DOMException('tts synthesis timed out', 'TimeoutError'));
             finish(Object.freeze({ kind: 'timeout' }));
         }, TTS_SYNTHESIS_TIMEOUT_MS);
-        timer.unref?.();
         try {
             void invoke(controller.signal).then(value => finish(Object.freeze({ kind: 'fulfilled', value })), () => finish(Object.freeze({ kind: 'exception' })));
         }

@@ -75,7 +75,6 @@ async function boundedRedis<T> (operation: Promise<T>): Promise<T> {
   try {
     return await Promise.race([operation, new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(new Error('quota unavailable')), 1_500)
-      timer.unref?.()
     })])
   } finally { clearTimeout(timer) }
 }

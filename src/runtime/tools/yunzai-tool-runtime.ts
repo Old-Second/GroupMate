@@ -1399,7 +1399,6 @@ export function createYunzaiToolRuntimeBridge (
                 callPromise,
                 new Promise<symbol>(resolve => {
                   timer = setTimeout(() => resolve(Symbol.for('timeout')), 5_000)
-                  timer.unref?.()
                 })
               ])
             } finally {

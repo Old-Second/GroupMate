@@ -211,7 +211,6 @@ async function withLookupTimeout(promise, timeoutMs = REPLY_LOOKUP_TIMEOUT_MS) {
             promise,
             new Promise(resolve => {
                 timer = setTimeout(() => resolve(undefined), timeoutMs);
-                timer.unref?.();
             })
         ]);
     }

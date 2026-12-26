@@ -33,7 +33,6 @@ async function attemptCurrentGroupMemberResult(bot, groupId, userId, signal, tim
     const abort = () => controller.abort(signal.reason);
     signal.addEventListener('abort', abort, { once: true });
     const timer = setTimeout(() => controller.abort('member_lookup_timeout'), timeoutMs);
-    timer.unref?.();
     const id = (value) => Number.isSafeInteger(Number(value)) ? Number(value) : value;
     try {
         const pending = (async () => {
