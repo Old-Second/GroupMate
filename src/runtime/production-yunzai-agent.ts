@@ -711,7 +711,6 @@ async function interruptibleSleep (
       reject(signal?.reason)
     }
     signal?.addEventListener('abort', abort, { once: true })
-    timer.unref?.()
   })
 }
 

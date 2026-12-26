@@ -457,7 +457,6 @@ async function interruptibleSleep(milliseconds, signal) {
             reject(signal?.reason);
         };
         signal?.addEventListener('abort', abort, { once: true });
-        timer.unref?.();
     });
 }
 function terminalPresentation(options, presenter) {
