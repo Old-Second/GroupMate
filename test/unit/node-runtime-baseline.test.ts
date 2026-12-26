@@ -6,12 +6,12 @@ import { test } from 'node:test'
 
 const root = process.cwd()
 
-test('development and the first CI job target Node 26 LTS alongside both compatibility jobs', async () => {
+test('development and CI target Node 26 LTS exclusively', async () => {
   const version = (await readFile(path.join(root, '.nvmrc'), 'utf8')).trim()
   assert.match(version, /^26\.\d+\.\d+$/)
   const workflow = await readFile(path.join(root, '.github/workflows/ci.yml'), 'utf8')
   const matrix = workflow.match(/^\s*node:\s*\[([^\]]+)\]\s*$/m)?.[1]?.split(',').map(value => value.trim())
-  assert.deepEqual(matrix, [version, '24', '22.23.1'])
+  assert.deepEqual(matrix, [version])
 })
 
 test('package retains the minimum supported Node runtime and its type baseline', async () => {
@@ -22,16 +22,16 @@ test('package retains the minimum supported Node runtime and its type baseline',
     devDependencies?: Record<string, string>
   }
 
-  assert.equal(packageJson.engines?.node, '>=22.23.1')
-  assert.equal(packageJson.devDependencies?.['@types/node'], '22.14.0')
+  assert.equal(packageJson.engines?.node, '>=26.15.0')
+  assert.equal(packageJson.devDependencies?.['@types/node'], '26.6.12')
 })
 
 test('pnpm lockfile pins the same Node type baseline', async () => {
   const lockfile = await readFile(path.join(root, 'pnpm-lock.yaml'), 'utf8')
 
-  assert.match(lockfile, /'@types\/node':\n\s+specifier: 22\.14\.0\n\s+version: 22\.14\.0/)
-  assert.match(lockfile, /^  '@types\/node@22\.14\.0':$/m)
-  assert.doesNotMatch(lockfile, /@types\/node@18\.19\.130/)
+  assert.match(lockfile, /'@types\/node':\n\s+specifier: 26\.6\.12\n\s+version: 26\.6\.12/)
+  assert.match(lockfile, /^  '@types\/node@26\.6\.12':$/m)
+  assert.doesNotMatch(lockfile, /@types\/node@(?:18\.19\.130|22\.14\.0)/)
 })
 
 test('the declared runtime baseline exposes node:sqlite with FTS5 search', () => {
