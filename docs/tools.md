@@ -5,7 +5,7 @@
 | 能力 | 工具 | 必要条件 |
 | --- | --- | --- |
 | 网络查询 | search、searchImage、website、github、searchMusic、searchVideo | 相应公网服务可用；配置需要密钥的搜索后端时须提供对应密钥 |
-| 表情包与互动 | searchStickers、sendSticker、reactToMessage、saveNote | 群表情池有就绪项时开放搜索与发图（`asface` 本地单张上限 16 MiB，已拦截表情保留磁盘记录防复审）；`reactToMessage` 仅限群聊；`saveNote` 面向所有用户 |
+| 表情包与互动 | searchStickers、sendSticker、reactToMessage、saveNote | 群表情池有就绪项且未在冷却/上限内时，每轮动态上下文自动预检可选表情摘要供 `sendSticker` 一步直发（也可 `searchStickers` 搜更多；`asface` 本地单张上限 16 MiB，默认出现 2 次入队打标，已拦截表情保留磁盘记录防复审）；`reactToMessage` 仅限群聊；`saveNote` 面向所有用户 |
 | 文档与视频阅读 | readDocument、readBilibiliVideo | `readDocument` 依赖 `enableDeepSeekOcr` 开启（非文本二进制上限 16 MiB）；`readBilibiliVideo` 自动解析 `b23.tv` 重定向 |
 | 绘图、处理、识别 | draw、processPicture、imageCaption | 绘图适配器或 ap-plugin 入口；处理需要有效 HTTPS 扩展服务；`imageCaption` 未配 `extraUrl` 时自动回落至当前 OpenAI-compatible 视觉模型，并支持 `#<id>` 回看本会话懒加载历史图片 |
 | 图片与头像发送 | sendPicture、sendAvatar | 明确请求或已搜得候选图；单次最多 4 张、单张上限 8 MiB；头像须核验请求主体一致 |

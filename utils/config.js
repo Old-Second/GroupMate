@@ -216,7 +216,7 @@ const defaultConfig = {
   stickerMaxCount: 5000,
   stickerMaxDiskMiB: 1536,
   stickerPendingTtlDays: 14,
-  stickerTagMinSightings: 3,
+  stickerTagMinSightings: 2,
   stickerTagBatchSize: 32,
   stickerTagBatchIntervalSeconds: 3600,
   stickerTagDailyLimit: 1000,

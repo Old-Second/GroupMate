@@ -23,7 +23,7 @@ export const DEFAULT_STICKER_RUNTIME_CONFIG: StickerRuntimeConfig = Object.freez
   maxCount: 2_000,
   maxDiskMiB: 256,
   pendingTtlDays: 3,
-  tagMinSightings: 3,
+  tagMinSightings: 2,
   tagBatchSize: 32,
   tagBatchIntervalSeconds: 3_600,
   tagDailyLimit: 1_000,

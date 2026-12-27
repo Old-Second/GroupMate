@@ -25,7 +25,7 @@ const searchInputSchema = {
 const sendInputSchema = {
   type: 'object',
   properties: {
-    stickerId: { type: 'integer', description: 'searchStickers 返回的可用表情编号' }
+    stickerId: { type: 'integer', description: '本轮可选表情包摘要或 searchStickers 返回的可用表情编号' }
   },
   required: ['stickerId'] as const,
   additionalProperties: false
@@ -34,7 +34,7 @@ const sendInputSchema = {
 export function createSearchStickersTool (stickerService?: StickerService): ToolDefinition {
   return readOnlyDefinition({
     name: 'searchStickers',
-    description: '在本地表情包库里按语境、画面或情绪检索已打标的合规表情包（优先展示本群常见表情，也可复用跨群池）。返回纯文字标签与编号；觉得语境合适想发一张表情活跃气氛时可先查再调用 sendSticker 发送，不需要每次回复都强行发图。',
+    description: '在本地表情包库里按语境、画面或情绪检索更多已打标的合规表情包（优先展示本群常见表情，也可复用跨群池）。若本轮上下文给出的可选表情里没有合适项，可先搜再调用 sendSticker 发送。',
     inputSchema: searchInputSchema,
     network: 'none',
     retrySafe: true,
@@ -79,7 +79,7 @@ export function createSendStickerTool (
 ): ToolDefinition {
   return visibleDefinition({
     name: 'sendSticker',
-    description: '向当前群发送一张由本次 searchStickers 检索出的本地表情包（动画表情形式）。不能与 searchStickers 同批，只能使用已检索到的编号，且受群冷却与单日上限约束；发送后可配合简短文字回复，也可单独用表情回应。',
+    description: '向当前群发送一张本地表情包（动画表情形式）。可直接发送本轮上下文给出的可选表情编号，也可使用之前 searchStickers 返回的编号（但不可与 searchStickers 同一批调用）；受群冷却与单日上限约束，发送后可配简短文字或单独用表情回应。',
     inputSchema: sendInputSchema,
     network: 'none',
     resourceKeys: currentChannelResourceKeys,

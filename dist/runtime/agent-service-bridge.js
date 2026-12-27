@@ -42,6 +42,7 @@ import { materializeYunzaiMagicSegment } from './presentation/yunzai-magic-segme
 import { plainTextPart } from './presentation/text-presentation.js';
 import { PLAIN_TEXT_PRESENTATION_HOOKS } from './runtime-presentation-hooks.js';
 import { createRunPresentationLifecycle } from './run-presentation-lifecycle.js';
+import { formatTurnStickerCandidates } from './stickers/sticker-service.js';
 import { createYunzaiToolRuntimeBridge } from './tools/yunzai-tool-runtime.js';
 import { PolicyFetch } from './tools/policy-fetch.js';
 import { adaptYunzaiRequest } from './yunzai-request-adapter.js';
@@ -300,9 +301,20 @@ async function outboundValue(receiver, segment, part) {
         return values.length === 1 ? values[0] : values;
     }
     if (part.media === 'picture') {
+        const file = outboundResource(part.resource);
+        const isSticker = part.resource.kind === 'local_path' && part.resource.asface === true;
+        if (isSticker) {
+            if (typeof segment.image === 'function') {
+                const seg = Reflect.apply(segment.image, segment, [file]);
+                if (seg !== null && typeof seg === 'object') {
+                    return { ...seg, asface: true, sub_type: 1, summary: '[动画表情]' };
+                }
+            }
+            return { type: 'image', file, asface: true, sub_type: 1, summary: '[动画表情]' };
+        }
         return typeof segment.image === 'function'
-            ? Reflect.apply(segment.image, segment, [outboundResource(part.resource)])
-            : { type: 'image', file: outboundResource(part.resource) };
+            ? Reflect.apply(segment.image, segment, [file])
+            : { type: 'image', file };
     }
     if (part.media === 'voice') {
         return typeof segment.record === 'function'
@@ -648,12 +660,48 @@ export class YunzaiAgentServiceBridge {
                     })
                 });
             });
+            const stickerFacts = (() => {
+                const stickerService = this.#options.stickerService;
+                if (stickerService === undefined || request.channel.kind !== 'group')
+                    return Object.freeze([]);
+                if (!toolRun.snapshot.manifest.some(entry => entry.name === 'sendSticker'))
+                    return Object.freeze([]);
+                try {
+                    const hits = stickerService.suggestForTurn(request.channel.groupId, messageEvidence.prompt, 4);
+                    const text = formatTurnStickerCandidates(hits);
+                    if (text === '')
+                        return Object.freeze([]);
+                    const id = `runtime-stickers:${requestId}`;
+                    return Object.freeze([Object.freeze({
+                            id,
+                            source: 'runtime_fact',
+                            message: Object.freeze({
+                                id,
+                                role: 'user',
+                                parts: Object.freeze([{ type: 'text', text }]),
+                                createdAt: request.createdAt,
+                                provenance: Object.freeze({
+                                    source: 'qq_runtime_metadata',
+                                    trust: 'untrusted',
+                                    sensitivity: 'group',
+                                    sourceId: id,
+                                    createdAt: request.createdAt
+                                })
+                            })
+                        })]);
+                }
+                catch {
+                    // Best-effort sticker suggestions must never fail a turn.
+                    return Object.freeze([]);
+                }
+            })();
             this.#prepared.set(requestId, Object.freeze({
                 memoryTurn,
                 run: toolRun,
                 runtimeFacts: Object.freeze([
                     ...preferenceFacts,
                     ...extraFacts,
+                    ...stickerFacts,
                     runtimeIdentityItem(request, event, messageEvidence)
                 ]),
                 groupContext,

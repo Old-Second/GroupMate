@@ -137,7 +137,7 @@
   "stickerMaxCount": 2000,
   "stickerMaxDiskMiB": 256,
   "stickerPendingTtlDays": 3,
-  "stickerTagMinSightings": 3,
+  "stickerTagMinSightings": 2,
   "stickerTagBatchSize": 32,
   "stickerTagBatchIntervalSeconds": 3600,
   "stickerTagDailyLimit": 1000,
