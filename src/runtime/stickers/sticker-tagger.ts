@@ -8,7 +8,10 @@ import {
 } from '../../agent/model/model-adapter.js'
 import { MODEL_TASK_POLICIES, resolveReasoningOutputLimit } from '../reasoning-tier.js'
 import { detectImageMagic } from './sticker-ingestor.js'
-import { inspectImageDimensions } from '../image-dimensions.js'
+import {
+  prepareBoundedImageDataUrl,
+  type BoundedImageDataUrlOptions
+} from '../image-dimensions.js'
 import type { StickerRecord, StickerTagUpdate } from './sticker-store.js'
 
 export interface StickerTagModelPort {
@@ -16,6 +19,7 @@ export interface StickerTagModelPort {
   readonly model: () => string
   readonly reasoning?: () => ModelReasoningOptions
   readonly maxVisionImageDimension?: () => number
+  readonly resizeImage?: BoundedImageDataUrlOptions['resizeWithBrowser']
   readonly timeoutMs?: number
   readonly resolveBlobPath?: (record: StickerRecord) => string
   readonly onUsage?: (usage: ModelUsage | undefined, batchCount: number) => void
@@ -23,8 +27,10 @@ export interface StickerTagModelPort {
 }
 
 const MAX_INLINE_BLOB_BYTES = 4 * 1_024 * 1_024
+const MAX_RESIZABLE_BLOB_BYTES = 16 * 1_024 * 1_024
 const MAX_CHUNK_INLINE_BYTES = 3 * 1_024 * 1_024
 const INLINE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+const SAFE_ERROR_TOKEN = /^[a-z0-9_.-]{1,64}$/i
 
 interface PreparedStickerMedia {
   readonly record: StickerRecord
@@ -36,7 +42,16 @@ interface PreparedStickerMedia {
 export interface StickerBatchTagItemResult {
   readonly stickerId: number
   readonly ok: boolean
+  readonly transient?: boolean
   readonly update?: StickerTagUpdate
+}
+
+export interface StickerTagErrorSummary {
+  readonly errorCode: string
+  readonly statusCode: number | null
+  readonly providerCode: string | null
+  readonly profileCode: string | null
+  readonly transient: boolean
 }
 
 const SYSTEM_PROMPT = [
@@ -110,39 +125,44 @@ function parseItem (raw: unknown): { readonly index: number; readonly update: St
   })
 }
 
-function prepareStickerMedia (
+async function prepareStickerMedia (
   record: StickerRecord,
   port: StickerTagModelPort
-): PreparedStickerMedia | null {
+): Promise<PreparedStickerMedia | null> {
   const blobPath = port.resolveBlobPath?.(record)
   if (typeof blobPath === 'string' && blobPath !== '' && existsSync(blobPath)) {
     try {
       const stat = statSync(blobPath)
-      if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_INLINE_BLOB_BYTES) {
-        // Local blob exists but exceeds inline vision cap; do not fall back to likely-expired rkey URLs.
+      if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_RESIZABLE_BLOB_BYTES) {
+        // Local blob is missing, empty, or exceeds resizable ceiling; do not fall back to likely-expired rkey URLs.
         return null
       }
       const bytes = readFileSync(blobPath)
       const detected = detectImageMagic(bytes)
       const mime = detected?.mimeType ?? record.mimeType
-      const dims = inspectImageDimensions(bytes)
+      if (!INLINE_MIME_TYPES.has(mime)) return null
+      if (mime === 'image/gif' && bytes.byteLength > MAX_INLINE_BLOB_BYTES) {
+        return null
+      }
       const rawMaxDim = port.maxVisionImageDimension?.()
       const maxDim = typeof rawMaxDim === 'number' && Number.isFinite(rawMaxDim)
         ? Math.min(4_096, Math.max(512, Math.floor(rawMaxDim)))
         : 2_048
-      if (dims !== null && dims.format !== 'gif' && (dims.width > maxDim || dims.height > maxDim)) {
-        // Oversized static image would fail or blow vision budgets; do not fall back to expired URLs.
+      const bounded = await prepareBoundedImageDataUrl(bytes, mime, {
+        maxDimension: maxDim,
+        maxBytes: MAX_INLINE_BLOB_BYTES,
+        ...(port.resizeImage === undefined ? {} : { resizeWithBrowser: port.resizeImage })
+      })
+      if (!bounded.ok) {
+        // Oversized image could not be bounded locally; do not fall back to expired URLs.
         return null
       }
-      if (INLINE_MIME_TYPES.has(mime)) {
-        return Object.freeze({
-          record,
-          transport: 'data_url' as const,
-          payload: `data:${mime};base64,${bytes.toString('base64')}`,
-          rawBytes: bytes.byteLength
-        })
-      }
-      return null
+      return Object.freeze({
+        record,
+        transport: 'data_url' as const,
+        payload: bounded.dataUrl,
+        rawBytes: bounded.bytes
+      })
     } catch {
       return null
     }
@@ -159,14 +179,70 @@ function prepareStickerMedia (
   return null
 }
 
+function readDataProp (value: unknown, key: PropertyKey): unknown {
+  if ((typeof value !== 'object' || value === null) && typeof value !== 'function') return undefined
+  let current: object | null = value as object
+  for (let depth = 0; current && depth < 4; depth += 1) {
+    let descriptor: PropertyDescriptor | undefined
+    try {
+      descriptor = Object.getOwnPropertyDescriptor(current, key)
+    } catch {
+      return undefined
+    }
+    if (descriptor) {
+      return Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined
+    }
+    try {
+      current = Object.getPrototypeOf(current)
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
+}
+
+function readSafeToken (value: unknown): string | null {
+  return typeof value === 'string' && SAFE_ERROR_TOKEN.test(value) ? value : null
+}
+
+function readValidStatus (value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599
+    ? value
+    : null
+}
+
+export function describeStickerTagError (error: unknown): StickerTagErrorSummary {
+  const details = readDataProp(error, 'details')
+  const rawCode = readDataProp(error, 'code')
+  const rawName = readDataProp(error, 'name')
+  const statusCode =
+    readValidStatus(readDataProp(error, 'statusCode')) ??
+    readValidStatus(readDataProp(error, 'status')) ??
+    readValidStatus(readDataProp(details, 'statusCode')) ??
+    readValidStatus(readDataProp(details, 'status'))
+  const providerCode =
+    readSafeToken(readDataProp(details, 'providerCode')) ??
+    readSafeToken(readDataProp(error, 'providerCode'))
+  const profileCode =
+    readSafeToken(readDataProp(details, 'profileCode')) ??
+    readSafeToken(readDataProp(error, 'profileCode'))
+  const errorCode = readSafeToken(rawCode) ?? readSafeToken(rawName) ?? 'unknown'
+  const codeText = typeof rawCode === 'string' ? rawCode : ''
+  const nameText = typeof rawName === 'string' ? rawName : ''
+  const transient =
+    statusCode === 402 ||
+    statusCode === 429 ||
+    (statusCode !== null && statusCode >= 500 && statusCode <= 599) ||
+    profileCode === 'deepseek_balance_insufficient' ||
+    providerCode === 'insufficient_balance_error' ||
+    /rate_limit|timeout|network|unavailable|overloaded|balance_insufficient|insufficient_balance/i.test(
+      `${codeText} ${nameText} ${providerCode ?? ''} ${profileCode ?? ''}`
+    )
+  return Object.freeze({ errorCode, statusCode, providerCode, profileCode, transient })
+}
+
 function isTransientTagError (error: unknown): boolean {
-  if (error === null || typeof error !== 'object') return false
-  const rec = error as Record<string, unknown>
-  const status = Number(rec.statusCode ?? rec.status)
-  if (status === 429 || (Number.isFinite(status) && status >= 500)) return true
-  const code = String(rec.code ?? '')
-  const name = String(rec.name ?? '')
-  return /rate_limit|timeout|network|unavailable|overloaded/i.test(`${code} ${name}`)
+  return describeStickerTagError(error).transient
 }
 
 async function runSingleVisionCall (
@@ -304,7 +380,7 @@ export async function tagStickerBatch (
   const allResults: StickerBatchTagItemResult[] = []
   const prepared: PreparedStickerMedia[] = []
   for (const record of batch) {
-    const media = prepareStickerMedia(record, port)
+    const media = await prepareStickerMedia(record, port)
     if (media === null) {
       allResults.push(Object.freeze({ stickerId: record.id, ok: false }))
     } else {
@@ -319,9 +395,9 @@ export async function tagStickerBatch (
       continue
     }
     if (chunkOutcome.kind === 'transient') {
-      // Stop early on rate-limit/5xx/timeout outages to avoid a 9x single-item retry storm.
+      // Stop early on balance/rate-limit/5xx/timeout outages to avoid a 9x single-item retry storm.
       for (const item of chunk) {
-        allResults.push(Object.freeze({ stickerId: item.record.id, ok: false }))
+        allResults.push(Object.freeze({ stickerId: item.record.id, ok: false, transient: true }))
       }
       break
     }
@@ -337,7 +413,11 @@ export async function tagStickerBatch (
       if (single.kind === 'ok' && single.results.length === 1) {
         allResults.push(single.results[0]!)
       } else {
-        allResults.push(Object.freeze({ stickerId: item.record.id, ok: false }))
+        allResults.push(Object.freeze({
+          stickerId: item.record.id,
+          ok: false,
+          ...(single.kind === 'transient' ? { transient: true } : {})
+        }))
         if (single.kind === 'transient') break
       }
     }

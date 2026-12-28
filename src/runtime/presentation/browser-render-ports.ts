@@ -5,25 +5,99 @@ import {
   type BrowserReleaseResult
 } from '../browser-release.js'
 import { finiteInteger } from '../host/host-config-values.js'
+import {
+  detectBlockedWebPage,
+  isSafeSubresourceUrl
+} from '../web-preview/web-preview-classifier.js'
 import type { BrowserPicturePort, PictureRenderResult } from './groupmate-picture-renderer.js'
 import type { RemotePageBrowserPort } from './remote-picture-renderer.js'
 
 const BROWSER_RELEASE_TIMEOUT_MS = 5_000
 const MAX_PICTURE_RASTER_BYTES = 32 * 1024 * 1024
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024
+const MAX_RESIZE_INPUT_BYTES = 16 * 1024 * 1024
+const DEFAULT_RESIZE_TIMEOUT_MS = 15_000
+const DEFAULT_RESIZE_MAX_BYTES = 4 * 1024 * 1024
+const DEFAULT_CAPTURE_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 
 type Viewport = { width: number, height: number, deviceScaleFactor: number }
-type Navigation = { waitUntil: 'networkidle0', timeout: number }
+type Navigation = { waitUntil: 'networkidle0' | 'domcontentloaded', timeout: number }
+
+interface PageResponseLike {
+  status?(): number
+  url?(): string
+}
+
+interface InterceptedRequestLike {
+  url(): string
+  isNavigationRequest?(): boolean
+  frame?(): unknown
+  continue(): Promise<void>
+  abort(errorCode?: string): Promise<void>
+}
 
 interface Page {
   isClosed?(): boolean
   close(): Promise<void>
   setViewport(view: Viewport): Promise<void>
   setContent(html: string, options: Navigation): Promise<unknown>
-  goto(url: string, options: Navigation): Promise<unknown>
-  evaluate(script: () => number): Promise<number>
-  screenshot(options: { type: 'png', fullPage: true }): Promise<Uint8Array>
+  goto(url: string, options: Navigation): Promise<PageResponseLike | null | undefined | unknown>
+  url?(): string
+  setUserAgent?(ua: string): Promise<void>
+  setRequestInterception?(enabled: boolean): Promise<void>
+  on?(event: string, listener: (...args: any[]) => void): void
+  off?(event: string, listener: (...args: any[]) => void): void
+  mainFrame?(): unknown
+  evaluate<T = number, A extends unknown[] = []>(script: (...args: A) => T | Promise<T>, ...args: A): Promise<T>
+  screenshot(options: {
+    type: 'png' | 'jpeg'
+    fullPage?: boolean
+    clip?: { x: number, y: number, width: number, height: number }
+    quality?: number
+  }): Promise<Uint8Array>
 }
+
+export type BrowserImageResizeFn = (
+  bytes: Uint8Array,
+  mimeType: string,
+  maxDimension: number,
+  maxBytes?: number,
+  signal?: AbortSignal
+) => Promise<{ readonly bytes: Uint8Array; readonly mimeType: string } | null>
+
+export interface WebPageCaptureInput {
+  readonly url: string
+  readonly viewportWidth?: number
+  readonly viewportHeight?: number
+  readonly maxCaptureHeightPx?: number
+  readonly deviceScaleFactor?: number
+  readonly timeoutMs?: number
+  readonly settleMs?: number
+  readonly userAgent?: string
+  readonly authorizeUrl: (url: string, signal: AbortSignal) => Promise<boolean>
+  readonly closeBrowserAfterRender: boolean
+}
+
+export type WebPageCaptureResult =
+  | Readonly<{
+      kind: 'captured'
+      finalUrl: string
+      status: number | null
+      title: string
+      textSample: string
+      hasCaptchaDom: boolean
+      png: Uint8Array
+    }>
+  | Readonly<{
+      kind: 'blocked_page'
+      finalUrl: string
+      status: number | null
+      title: string
+      textSample: string
+      hasCaptchaDom: boolean
+    }>
+  | Readonly<{ kind: 'failed'; code: 'ssrf_denied' | 'unavailable' | 'timeout' | 'render_failed' }>
 
 interface Browser extends BrowserHandle {
   newPage(): Promise<Page>
@@ -130,6 +204,8 @@ function boundedScreenshotDpr (width: number, height: number, requested: number)
 export function createBrowserRenderPorts (host: BrowserHost): {
   readonly local: BrowserPicturePort
   readonly remote: RemotePageBrowserPort
+  readonly resizeImage: BrowserImageResizeFn
+  readonly captureWebPage: (input: WebPageCaptureInput, signal?: AbortSignal) => Promise<WebPageCaptureResult>
 } {
   // Concurrent captures share the manager's cached handle, never the page.
   const usage = new WeakMap<Browser, { active: number, release: boolean, closing: boolean }>()
@@ -221,5 +297,261 @@ export function createBrowserRenderPorts (host: BrowserHost): {
     }
   }
 
-  return Object.freeze({ local: Object.freeze({ render: capture }), remote: Object.freeze({ capture }) })
+  async function resizeImage (
+    bytes: Uint8Array,
+    mimeType: string,
+    maxDimension: number,
+    maxBytes = DEFAULT_RESIZE_MAX_BYTES,
+    signal?: AbortSignal
+  ): Promise<{ readonly bytes: Uint8Array; readonly mimeType: string } | null> {
+    if (signal?.aborted) return null
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_RESIZE_INPUT_BYTES) return null
+    if (mimeType === 'image/gif') return null
+    const safeMaxDim = Math.min(Math.max(Math.trunc(maxDimension || 2_048), 512), 4_096)
+    const safeMaxBytes = Math.min(Math.max(Math.trunc(maxBytes || DEFAULT_RESIZE_MAX_BYTES), 64 * 1024), MAX_IMAGE_BYTES)
+    const boundary = createBrowserOperationBoundary(DEFAULT_RESIZE_TIMEOUT_MS, signal)
+    const active = boundary.signal
+    let lease: Awaited<ReturnType<typeof acquire>>
+    let page: Page | undefined
+    try {
+      const manager = await step(active, () => host.manager())
+      lease = await step(active, () => acquire(manager), async late => await late?.finish(true))
+      if (!lease) return null
+      const { browser } = lease
+      const current = await step(active, () => browser.newPage(), async late => { await closePageWithinBoundary(late) })
+      page = current
+      const dataUrl = `data:${mimeType};base64,${Buffer.from(bytes).toString('base64')}`
+      const encoded = await step(active, () => current.evaluate(async (payload: {
+        dataUrl: string
+        sourceMime: string
+        maxDim: number
+        maxBytes: number
+      }) => {
+        const img = new Image()
+        const loaded = await new Promise<boolean>(resolve => {
+          img.onload = () => resolve(true)
+          img.onerror = () => resolve(false)
+          img.src = payload.dataUrl
+        })
+        if (!loaded || img.naturalWidth <= 0 || img.naturalHeight <= 0) return null
+        const scale = Math.min(1, payload.maxDim / Math.max(img.naturalWidth, img.naturalHeight))
+        const targetW = Math.max(1, Math.round(img.naturalWidth * scale))
+        const targetH = Math.max(1, Math.round(img.naturalHeight * scale))
+        const canvas = document.createElement('canvas')
+        canvas.width = targetW
+        canvas.height = targetH
+        const ctx = canvas.getContext('2d')
+        if (!ctx) return null
+        const estimateBytes = (uri: string): number => {
+          const comma = uri.indexOf(',')
+          if (comma < 0) return Number.POSITIVE_INFINITY
+          const b64 = uri.slice(comma + 1)
+          const pad = b64.endsWith('==') ? 2 : (b64.endsWith('=') ? 1 : 0)
+          return Math.floor((b64.length * 3) / 4) - pad
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH)
+        if (payload.sourceMime === 'image/png') {
+          const pngUri = canvas.toDataURL('image/png')
+          if (estimateBytes(pngUri) <= payload.maxBytes) {
+            return { mimeType: 'image/png', base64: pngUri.slice(pngUri.indexOf(',') + 1) }
+          }
+        }
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(0, 0, targetW, targetH)
+        ctx.drawImage(img, 0, 0, targetW, targetH)
+        for (const q of [0.88, 0.78, 0.68, 0.58]) {
+          const jpgUri = canvas.toDataURL('image/jpeg', q)
+          if (estimateBytes(jpgUri) <= payload.maxBytes) {
+            return { mimeType: 'image/jpeg', base64: jpgUri.slice(jpgUri.indexOf(',') + 1) }
+          }
+        }
+        return null
+      }, { dataUrl, sourceMime: mimeType, maxDim: safeMaxDim, maxBytes: safeMaxBytes }))
+      if (encoded === null || typeof encoded !== 'object') return null
+      const outBytes = new Uint8Array(Buffer.from(encoded.base64, 'base64'))
+      if (outBytes.byteLength === 0 || outBytes.byteLength > safeMaxBytes) return null
+      return Object.freeze({ bytes: outBytes, mimeType: encoded.mimeType })
+    } catch {
+      return null
+    } finally {
+      try {
+        const pageClosed = !page || await closePageWithinBoundary(page)
+        await lease?.finish(!pageClosed || active.aborted || host.closeRemoteBrowser())
+      } finally {
+        boundary.dispose()
+      }
+    }
+  }
+
+  async function sleepWithSignal (ms: number, signal: AbortSignal): Promise<void> {
+    if (ms <= 0 || signal.aborted) return
+    await new Promise<void>(resolve => {
+      const done = () => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', done)
+        resolve()
+      }
+      const timer = setTimeout(done, ms)
+      timer.unref?.()
+      signal.addEventListener('abort', done, { once: true })
+    })
+  }
+
+  async function captureWebPage (
+    input: WebPageCaptureInput,
+    signal?: AbortSignal
+  ): Promise<WebPageCaptureResult> {
+    if (signal?.aborted) return Object.freeze({ kind: 'failed', code: 'timeout' })
+    const timeout = finiteInteger(host.timeout(), input.timeoutMs ?? 20_000, 1_000, 30_000)
+    const boundary = createBrowserOperationBoundary(timeout, signal)
+    const active = boundary.signal
+    let lease: Awaited<ReturnType<typeof acquire>>
+    let page: Page | undefined
+    let reqListener: ((req: InterceptedRequestLike) => void) | undefined
+    try {
+      const initialAllowed = await step(active, () => input.authorizeUrl(input.url, active))
+      if (!initialAllowed) return Object.freeze({ kind: 'failed', code: 'ssrf_denied' })
+
+      const manager = await step(active, () => host.manager())
+      lease = await step(active, () => acquire(manager), async late => await late?.finish(true))
+      if (!lease) return Object.freeze({ kind: 'failed', code: 'unavailable' })
+
+      const current = await step(active, () => lease!.browser.newPage(), async late => { await closePageWithinBoundary(late) })
+      page = current
+
+      const viewportWidth = Math.min(Math.max(Math.trunc(input.viewportWidth ?? 1_280), 320), 1_920)
+      const viewportHeight = Math.min(Math.max(Math.trunc(input.viewportHeight ?? 800), 320), 1_440)
+      const maxCaptureHeightPx = Math.min(Math.max(Math.trunc(input.maxCaptureHeightPx ?? 2_400), viewportHeight), 4_096)
+      const dpr = Math.min(Math.max(input.deviceScaleFactor ?? 1.25, 0.5), 2)
+
+      await step(active, () => current.setViewport({ width: viewportWidth, height: viewportHeight, deviceScaleFactor: dpr }))
+      if (typeof current.setUserAgent === 'function') {
+        await step(active, () => current.setUserAgent!(input.userAgent ?? DEFAULT_CAPTURE_USER_AGENT))
+      }
+
+      if (typeof current.setRequestInterception === 'function' && typeof current.on === 'function') {
+        await step(active, () => current.setRequestInterception!(true))
+        const mainFrame = typeof current.mainFrame === 'function' ? current.mainFrame() : null
+        reqListener = (req: InterceptedRequestLike) => {
+          void (async () => {
+            try {
+              if (active.aborted) {
+                await req.abort('aborted').catch(() => undefined)
+                return
+              }
+              const reqUrl = req.url()
+              if (!isSafeSubresourceUrl(reqUrl)) {
+                await req.abort('blockedbyclient').catch(() => undefined)
+                return
+              }
+              const isNav = req.isNavigationRequest?.() === true
+              const isMain = mainFrame !== null && req.frame?.() === mainFrame
+              if ((isNav || isMain) && (reqUrl.startsWith('http://') || reqUrl.startsWith('https://'))) {
+                const allowed = await input.authorizeUrl(reqUrl, active).catch(() => false)
+                if (!allowed) {
+                  await req.abort('blockedbyclient').catch(() => undefined)
+                  return
+                }
+              }
+              await req.continue().catch(() => undefined)
+            } catch {
+              await req.abort('failed').catch(() => undefined)
+            }
+          })()
+        }
+        current.on('request', reqListener)
+      }
+
+      const response = await step(active, () => current.goto(input.url, { waitUntil: 'domcontentloaded', timeout })) as PageResponseLike | null | undefined
+      const settleMs = Math.min(Math.max(Math.trunc(input.settleMs ?? 1_200), 0), 3_000)
+      await sleepWithSignal(settleMs, active)
+      if (active.aborted) return Object.freeze({ kind: 'failed', code: 'timeout' })
+
+      const meta = await step(active, () => current.evaluate(() => {
+        const selectors = [
+          'iframe[src*="turnstile"]',
+          'iframe[src*="recaptcha"]',
+          'iframe[src*="hcaptcha"]',
+          'iframe[src*="captcha"]',
+          '#challenge-running',
+          '#challenge-stage',
+          '.cf-turnstile',
+          '.geetest_holder',
+          '.geetest_panel',
+          '#tcaptcha_transform',
+          '.passMod_dialog-wrapper',
+          '#sec-cpt-if',
+          '.nc-container',
+          '#baxia-dialog-content'
+        ].join(',')
+        return {
+          title: document.title || '',
+          finalUrl: location.href || '',
+          textSample: (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 1_200),
+          scrollHeight: Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0),
+          hasCaptchaDom: Boolean(document.querySelector(selectors))
+        }
+      }))
+
+      const statusRaw = typeof response?.status === 'function' ? response.status() : null
+      const status = typeof statusRaw === 'number' && Number.isInteger(statusRaw) ? statusRaw : null
+      const respUrl = typeof response?.url === 'function' ? response.url() : ''
+      const finalUrl = meta.finalUrl || respUrl || (typeof current.url === 'function' ? current.url() : '') || input.url
+
+      const blockCheck = detectBlockedWebPage({
+        status,
+        finalUrl,
+        title: meta.title,
+        textSample: meta.textSample,
+        hasCaptchaDom: meta.hasCaptchaDom
+      })
+      if (blockCheck.blocked) {
+        return Object.freeze({
+          kind: 'blocked_page',
+          finalUrl,
+          status,
+          title: meta.title,
+          textSample: meta.textSample,
+          hasCaptchaDom: meta.hasCaptchaDom
+        })
+      }
+
+      const clipHeight = Math.min(Math.max(meta.scrollHeight || viewportHeight, viewportHeight), maxCaptureHeightPx)
+      const png = await step(active, () => current.screenshot({
+        type: 'png',
+        clip: { x: 0, y: 0, width: viewportWidth, height: clipHeight }
+      }))
+      if (active.aborted || !png.byteLength || png.byteLength > MAX_IMAGE_BYTES) {
+        return Object.freeze({ kind: 'failed', code: active.aborted ? 'timeout' : 'render_failed' })
+      }
+      return Object.freeze({
+        kind: 'captured',
+        finalUrl,
+        status,
+        title: meta.title,
+        textSample: meta.textSample,
+        hasCaptchaDom: meta.hasCaptchaDom,
+        png: new Uint8Array(png)
+      })
+    } catch {
+      return Object.freeze({ kind: 'failed', code: active.aborted ? 'timeout' : 'render_failed' })
+    } finally {
+      try {
+        if (page !== undefined && reqListener !== undefined && typeof page.off === 'function') {
+          try { page.off('request', reqListener) } catch { /* ignore listener detach errors */ }
+        }
+        const pageClosed = !page || await closePageWithinBoundary(page)
+        await lease?.finish(!pageClosed || active.aborted || input.closeBrowserAfterRender)
+      } finally {
+        boundary.dispose()
+      }
+    }
+  }
+
+  return Object.freeze({
+    local: Object.freeze({ render: capture }),
+    remote: Object.freeze({ capture }),
+    resizeImage,
+    captureWebPage
+  })
 }

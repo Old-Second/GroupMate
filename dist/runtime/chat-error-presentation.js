@@ -170,16 +170,33 @@ function readStringProperty(value, property) {
     const candidate = readDataProperty(value, property);
     return typeof candidate === 'string' ? candidate : undefined;
 }
-function getStatusCode(error) {
-    const statusCode = readDataProperty(error, 'statusCode');
-    const status = readDataProperty(error, 'status');
-    const candidate = Number.isInteger(statusCode) ? statusCode : status;
+function readDetailProperty(value, property) {
+    const details = readDataProperty(value, 'details');
+    return readDataProperty(details, property);
+}
+function readDetailStringProperty(value, property) {
+    const candidate = readDetailProperty(value, property);
+    return typeof candidate === 'string' ? candidate : undefined;
+}
+function validStatusCode(candidate) {
     return typeof candidate === 'number' &&
         Number.isInteger(candidate) &&
         candidate >= 100 &&
         candidate <= 599
         ? candidate
         : null;
+}
+function getStatusCode(error) {
+    const topStatusCode = validStatusCode(readDataProperty(error, 'statusCode'));
+    if (topStatusCode !== null)
+        return topStatusCode;
+    const topStatus = validStatusCode(readDataProperty(error, 'status'));
+    if (topStatus !== null)
+        return topStatus;
+    const detailStatusCode = validStatusCode(readDetailProperty(error, 'statusCode'));
+    if (detailStatusCode !== null)
+        return detailStatusCode;
+    return validStatusCode(readDetailProperty(error, 'status'));
 }
 function getSafeToken(value) {
     return value && SAFE_TOKEN.test(value) ? value : 'unknown';
@@ -199,6 +216,17 @@ export function getChatErrorPresentation(error) {
         return createPresentation('conversation_not_found', '当前对话异常，已经清除，请重试', null, true);
     }
     const code = readStringProperty(error, 'code');
+    if (code === 'provider_invalid_request') {
+        const statusCode = getStatusCode(error);
+        const profileCode = readDetailStringProperty(error, 'profileCode') ?? readStringProperty(error, 'profileCode');
+        const providerCode = readDetailStringProperty(error, 'providerCode') ?? readStringProperty(error, 'providerCode');
+        if (statusCode === 402 || profileCode === 'deepseek_balance_insufficient' || providerCode === 'insufficient_balance_error') {
+            return { ...STATUS_PRESENTATIONS.get(402), statusCode: statusCode ?? 402 };
+        }
+        if (statusCode === 422 || profileCode === 'deepseek_invalid_parameters') {
+            return { ...STATUS_PRESENTATIONS.get(422), statusCode: statusCode ?? 422 };
+        }
+    }
     const stablePresentation = code === undefined
         ? undefined
         : STABLE_ERROR_PRESENTATIONS.get(code);

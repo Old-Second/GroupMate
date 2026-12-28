@@ -105,7 +105,7 @@ export async function prepareBoundedImageDataUrl(inputBytes, mimeType, options =
         };
     }
     if (dims?.format !== 'gif' && options.resizeWithBrowser !== undefined) {
-        const resized = await options.resizeWithBrowser(inputBytes, mimeType, maxDimension);
+        const resized = await options.resizeWithBrowser(inputBytes, mimeType, maxDimension, maxBytes);
         if (resized !== null && resized.bytes.byteLength > 0 && resized.bytes.byteLength <= maxBytes) {
             return {
                 ok: true,

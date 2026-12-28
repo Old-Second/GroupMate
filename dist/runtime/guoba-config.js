@@ -239,11 +239,31 @@ export function normalizeGuobaConfigValue(key, value) {
         return Object.freeze([...value]);
     }
     if (key === 'aiHeavyFeatureWhitelistGroups' || key === 'cognitionWhitelistGroups' ||
-        key === 'stickerWhitelistGroups' || key === 'groupReportWhitelistGroups') {
+        key === 'stickerWhitelistGroups' || key === 'groupReportWhitelistGroups' ||
+        key === 'webPreviewDisableGroups') {
         if (!Array.isArray(value) || value.length > 128 || value.some(group => typeof group !== 'string' || !/^[1-9]\d{0,19}$/.test(group)) ||
             new Set(value).size !== value.length)
             throw new TypeError('高消耗 AI 功能群白名单配置无效，请填入有效群号且勿重复。');
         return Object.freeze([...value]);
+    }
+    if (key === 'webPreviewIgnoreDomains') {
+        if (!Array.isArray(value) || value.length > 128) {
+            throw new TypeError('自动预览忽略域名列表无效，最多支持 128 个域名。');
+        }
+        const normalized = [];
+        for (const item of value) {
+            if (typeof item !== 'string')
+                throw new TypeError('自动预览忽略域名配置无效。');
+            const clean = item.trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+            if (clean === '' || clean.length > 253 || !/^[a-z0-9.-]+$/.test(clean) || !clean.includes('.')) {
+                throw new TypeError('自动预览忽略域名格式无效。');
+            }
+            normalized.push(clean);
+        }
+        if (new Set(normalized).size !== normalized.length) {
+            throw new TypeError('自动预览忽略域名存在重复项。');
+        }
+        return Object.freeze(normalized);
     }
     if (key === 'personalMemoryRecallMaxItems') {
         return boundedPersonalMemoryInteger(value, 12);
@@ -331,7 +351,8 @@ export function normalizeGuobaConfigValue(key, value) {
         return value;
     }
     if (key === 'lazyHistoryImages' || key === 'naturalBubbleSplit' || key === 'enablePokeReply' ||
-        key === 'bymSmartGateEnabled' || key === 'groupReportEnabled' || key === 'atMeTrackerEnabled') {
+        key === 'bymSmartGateEnabled' || key === 'groupReportEnabled' || key === 'atMeTrackerEnabled' ||
+        key === 'webPreviewEnabled' || key === 'webPreviewAutoInGroup') {
         if (typeof value !== 'boolean') {
             throw new TypeError('聊天交互开关配置无效。');
         }
@@ -352,7 +373,8 @@ export function normalizeGuobaConfigValue(key, value) {
         pokeBackProbability: [0, 100, '戳一戳反戳概率'],
         bymCooldownSeconds: [0, 600, '随机参与礼貌冷却'],
         bymGateSampleRate: [0, 100, '智能门控预筛采样率'],
-        groupReportAutoHour: [0, 23, '群聊日报自动推送小时']
+        groupReportAutoHour: [0, 23, '群聊日报自动推送小时'],
+        webPreviewCooldownSeconds: [0, 600, '群内自动预览冷却']
     };
     const interactionBound = interactionBounds[key];
     if (interactionBound !== undefined) {

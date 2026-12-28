@@ -3,7 +3,10 @@ import type { ToolDefinition } from '../agent/tools/tool-definition.js'
 import { PolicyFetch } from '../runtime/tools/policy-fetch.js'
 import { readResourceKeys } from '../agent/tools/resource-key.js'
 import { detectImageMagic } from '../runtime/stickers/sticker-ingestor.js'
-import { prepareBoundedImageDataUrl } from '../runtime/image-dimensions.js'
+import {
+  prepareBoundedImageDataUrl,
+  type BoundedImageDataUrlOptions
+} from '../runtime/image-dimensions.js'
 import { MODEL_TASK_POLICIES, resolveTaskOutputLimit } from '../runtime/reasoning-tier.js'
 import {
   clipToolTextByBytes, decodeText, fixedOriginPolicy, isToolResult, openImagePolicy, readOnlyDefinition,
@@ -22,9 +25,11 @@ export interface ImageCaptionToolOptions {
   readonly visionModel?: ImageCaptionVisionModelPort
   readonly resolveImageRef?: (ref: string) => string | null
   readonly maxVisionImageDimension?: number
+  readonly resizeWithBrowser?: BoundedImageDataUrlOptions['resizeWithBrowser']
 }
 
 const MAX_VISION_INLINE_BYTES = 6 * 1_024 * 1_024
+const MAX_VISION_RESIZABLE_BYTES = 16 * 1_024 * 1_024
 const SUPPORTED_VISION_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
 const inputSchema = {
@@ -87,7 +92,7 @@ export function createImageCaptionTool (options: ImageCaptionToolOptions): ToolD
       if (image.status < 200 || image.status >= 300) return upstreamFailure('图片暂时无法读取。')
 
       if (useBuiltinVision) {
-        if (image.body.byteLength === 0 || image.body.byteLength > MAX_VISION_INLINE_BYTES) {
+        if (image.body.byteLength === 0 || image.body.byteLength > MAX_VISION_RESIZABLE_BYTES) {
           return upstreamFailure('图片体积过大或为空，暂时无法识别。', false)
         }
         const detected = detectImageMagic(image.body)
@@ -97,7 +102,10 @@ export function createImageCaptionTool (options: ImageCaptionToolOptions): ToolD
         }
         const bounded = await prepareBoundedImageDataUrl(image.body, mime, {
           maxDimension: options.maxVisionImageDimension ?? 2_048,
-          maxBytes: MAX_VISION_INLINE_BYTES
+          maxBytes: MAX_VISION_INLINE_BYTES,
+          ...(options.resizeWithBrowser === undefined
+            ? {}
+            : { resizeWithBrowser: options.resizeWithBrowser })
         })
         if (!bounded.ok) {
           return upstreamFailure(

@@ -11,6 +11,7 @@ import {
 import { ToolPolicyEngine } from '../../src/agent/tools/policy-engine.js'
 import type { AuthorizedToolContext, ToolRuntimeFacts } from '../../src/agent/tools/tool-context.js'
 import { extractIntentEvidence } from '../../src/runtime/tools/intent-evidence.js'
+import { AgentError } from '../../src/agent/contracts/error.js'
 import {
   DEFAULT_STICKER_RUNTIME_CONFIG,
   resolveStickerRuntimeConfig
@@ -615,6 +616,129 @@ test('inlineModelImageDataUrl validates allowed base64 image data URIs and maste
     assert.match(replies[0] ?? '', /已完成 1 张/)
     assert.equal(store.getStats('30001', Date.now()).readyCount, 1)
     assert.equal(store.getStats('30001', Date.now()).tagFailedCount, 0)
+  } finally {
+    service.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('sticker tagging treats HTTP 402 balance errors as transient without incrementing tag_failed and logs redacted status metadata', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gm-sticker-402-'))
+  const store = new StickerStore(path.join(dir, 'stickers.sqlite'), path.join(dir, 'blobs'))
+  const diagnostics: Readonly<Record<string, unknown>>[] = []
+  let completeCalls = 0
+  let shouldFail402 = true
+  const service = new StickerService({
+    store,
+    config: () => ({ stickerTagMinSightings: 1, stickerTagBatchSize: 10, stickerTagBatchIntervalSeconds: 60 }),
+    fetchFn: mockFetchFromMap(new Map([
+      ['https://qq.example/b1.gif', makeGifBytes('b1')],
+      ['https://qq.example/b2.gif', makeGifBytes('b2')],
+      ['https://qq.example/b3.gif', makeGifBytes('b3')]
+    ])),
+    enableFlushTimer: false,
+    onDiagnostic: entry => diagnostics.push(entry),
+    tagModel: {
+      model: () => 'vision-model',
+      adapter: {
+        async complete (): Promise<ModelTurn> {
+          completeCalls += 1
+          if (shouldFail402) {
+            throw new AgentError({
+              code: 'provider_invalid_request',
+              stage: 'model.response',
+              retryable: false,
+              userMessage: 'AI 服务余额不足，请联系机器人主人。',
+              details: {
+                status: 402,
+                providerCode: 'insufficient_balance_error',
+                profileCode: 'deepseek_balance_insufficient'
+              }
+            })
+          }
+          return {
+            text: JSON.stringify([
+              { index: 1, summary: '表情一', textInImage: '', emotions: ['开心'], usage: '接梗', safe: true, safetyReason: '' },
+              { index: 2, summary: '表情二', textInImage: '', emotions: ['赞'], usage: '附和', safe: true, safetyReason: '' },
+              { index: 3, summary: '表情三', textInImage: '', emotions: ['笑'], usage: '吐槽', safe: true, safetyReason: '' }
+            ]),
+            toolCalls: [],
+            finishReason: 'stop'
+          }
+        }
+      }
+    }
+  })
+  try {
+    await service.ingestCandidates('30001', [
+      'https://qq.example/b1.gif',
+      'https://qq.example/b2.gif',
+      'https://qq.example/b3.gif'
+    ])
+    for (let i = 0; i < 4; i += 1) {
+      assert.equal(await service.flushTagBatch(), 0)
+    }
+    assert.equal(completeCalls, 4)
+    const statsAfterOutage = store.getStats('30001', Date.now())
+    assert.equal(statsAfterOutage.tagFailedCount, 0)
+    assert.equal(statsAfterOutage.queuedCount, 3)
+    const failDiag = diagnostics.find(d => d.action === 'tag_call_failed')
+    assert.equal(failDiag?.statusCode, 402)
+    assert.equal(failDiag?.providerCode, 'insufficient_balance_error')
+    assert.equal(failDiag?.profileCode, 'deepseek_balance_insufficient')
+    assert.equal(failDiag?.transient, true)
+
+    shouldFail402 = false
+    assert.equal(await service.flushTagBatch(), 3)
+    const statsRecovered = store.getStats('30001', Date.now())
+    assert.equal(statsRecovered.readyCount, 3)
+    assert.equal(statsRecovered.tagFailedCount, 0)
+  } finally {
+    service.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('sticker tagging downscales oversized static PNG stickers via resizeImage before calling vision model', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gm-sticker-resize-'))
+  const store = new StickerStore(path.join(dir, 'stickers.sqlite'), path.join(dir, 'blobs'))
+  const bigPng = Buffer.alloc(64)
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bigPng, 0)
+  bigPng.writeUInt32BE(13, 8)
+  bigPng.write('IHDR', 12, 'ascii')
+  bigPng.writeUInt32BE(3200, 16)
+  bigPng.writeUInt32BE(2400, 20)
+  const smallPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52])
+  let resizedCount = 0
+  const service = new StickerService({
+    store,
+    config: () => ({ stickerTagMinSightings: 1, stickerTagBatchSize: 10 }),
+    fetchFn: mockFetchFromMap(new Map([['https://qq.example/big.png', bigPng]])),
+    enableFlushTimer: false,
+    tagModel: {
+      model: () => 'vision-model',
+      resizeImage: async () => {
+        resizedCount += 1
+        return { bytes: smallPng, mimeType: 'image/png' }
+      },
+      adapter: {
+        async complete (): Promise<ModelTurn> {
+          return {
+            text: JSON.stringify([{
+              index: 1, summary: '大图缩略成功', textInImage: '', emotions: ['得意'], usage: '接话', safe: true, safetyReason: ''
+            }]),
+            toolCalls: [],
+            finishReason: 'stop'
+          }
+        }
+      }
+    }
+  })
+  try {
+    await service.ingestCandidates('30001', ['https://qq.example/big.png'])
+    assert.equal(await service.flushTagBatch(), 1)
+    assert.equal(resizedCount, 1)
+    assert.equal(store.getStats('30001', Date.now()).readyCount, 1)
   } finally {
     service.close()
     rmSync(dir, { recursive: true, force: true })

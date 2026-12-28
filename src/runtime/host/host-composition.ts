@@ -8,6 +8,11 @@ import { renderGroupReportImage } from '../report/group-report-renderer.js'
 import { GroupReportService } from '../report/group-report-service.js'
 import { configureProductionGroupReportPortV1 } from '../report/report-ports.js'
 import { createYunzaiReportController } from '../yunzai-report-controller.js'
+import { NetworkPolicy } from '../../agent/tools/network-policy.js'
+import { openWebPolicy } from '../../tools/query-tool-support.js'
+import { configureProductionWebPreviewPortV1 } from '../web-preview/web-preview-ports.js'
+import { renderWebPreviewCardImage } from '../web-preview/web-preview-renderer.js'
+import { WebPreviewService } from '../web-preview/web-preview-service.js'
 import { configureProductionCognitionObservationPort } from '../cognition/cognition-observation.js'
 import {
   createCognitionMemoryRuntime,
@@ -435,6 +440,8 @@ export async function bootstrapGroupMateHost (
         adapter: modelPort,
         model: () => normalizedText(config.model, 128),
         reasoning: () => resolveTierReasoningOptions(config, 'vision'),
+        resizeImage: (bytes, mimeType, maxDim, maxBytes) =>
+          browserPorts.resizeImage(bytes, mimeType, maxDim, maxBytes),
         onUsage: (usage, batchCount) => runtimeLogger.info(Object.freeze({
           event: 'groupmate.stickers.tag_usage',
           batchCount,
@@ -504,6 +511,8 @@ export async function bootstrapGroupMateHost (
           return result.audio
         },
         loadGroupHistory: loadHostGroupHistory,
+        resizeVisionImage: (bytes, mimeType, maxDim, maxBytes) =>
+          browserPorts.resizeImage(bytes, mimeType, maxDim, maxBytes),
         segment: dependencies.segment as never,
         logger: runtimeLogger
       },
@@ -674,6 +683,45 @@ export async function bootstrapGroupMateHost (
   } catch {
     runtimeLogger.error(Object.freeze({
       event: 'groupmate.report.initialization_failure',
+      code: 'construction_failed'
+    }))
+  }
+
+  try {
+    const webPreviewNetworkPolicy = new NetworkPolicy()
+    const webPreviewService = new WebPreviewService({
+      config: () => config,
+      redis: redisClient,
+      policyFetch,
+      deepseekClient,
+      getMasterIds: async () => (await masterIds()).map(id => String(id)),
+      authorizeUrl: async (url, signal) => {
+        try {
+          await webPreviewNetworkPolicy.authorize(url, openWebPolicy, signal)
+          return true
+        } catch {
+          return false
+        }
+      },
+      renderCard: async (html, signal) => await renderWebPreviewCardImage(html, {
+        manager: dependencies.loadBrowserManager,
+        sharedLocalPort: browserPorts.local,
+        timeoutMs: () => config.chromeTimeoutMS,
+        closeBrowserAfterRender: () => config.closeBrowserAfterRender !== false,
+        onRelease: event => runtimeLogger.info(event)
+      }).then(buf => signal?.aborted ? null : buf),
+      captureWebPage: async (input, signal) => await browserPorts.captureWebPage(input, signal),
+      onDiagnostic: entry => runtimeLogger.info(Object.freeze({
+        event: 'groupmate.web_preview', ...entry
+      }))
+    })
+    configureProductionWebPreviewPortV1({
+      handleCommand: async input => await webPreviewService.handleCommand(input),
+      observeGroupMessage: async input => await webPreviewService.observeGroupMessage(input)
+    })
+  } catch {
+    runtimeLogger.error(Object.freeze({
+      event: 'groupmate.web_preview.initialization_failure',
       code: 'construction_failed'
     }))
   }

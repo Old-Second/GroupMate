@@ -1075,7 +1075,8 @@ export function createYunzaiAgentServiceBridge(options, dependencies) {
             adapter: dependencies.modelAdapter,
             model: () => typeof options.config.model === 'string' ? options.config.model.trim() : '',
             reasoning: () => resolveTierReasoningOptions(options.config, 'vision')
-        })
+        }),
+        ...(options.resizeVisionImage === undefined ? {} : { resizeVisionImage: options.resizeVisionImage })
     });
     const runStore = dependencies.runStore ?? new RedisRunStore({ client: options.redis });
     const admission = dependencies.admission ?? new RunAdmission({

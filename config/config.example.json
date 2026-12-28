@@ -178,5 +178,10 @@
   "groupReportEnabled": true,
   "groupReportAutoHour": 0,
   "groupReportWhitelistGroups": [],
-  "atMeTrackerEnabled": true
+  "atMeTrackerEnabled": true,
+  "webPreviewEnabled": true,
+  "webPreviewAutoInGroup": true,
+  "webPreviewCooldownSeconds": 30,
+  "webPreviewDisableGroups": [],
+  "webPreviewIgnoreDomains": []
 }

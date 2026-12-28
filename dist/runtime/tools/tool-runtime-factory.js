@@ -126,6 +126,7 @@ export function createQueryToolRuntime(options) {
             apiBaseUrl: options.config.extraUrl,
             ...(options.config.maxVisionImageDimension === undefined ? {} : { maxVisionImageDimension: options.config.maxVisionImageDimension }),
             ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel }),
+            ...(options.resizeVisionImage === undefined ? {} : { resizeWithBrowser: options.resizeVisionImage }),
             ...(options.resolveImageRef === undefined ? {} : { resolveImageRef: options.resolveImageRef })
         })
     ]);

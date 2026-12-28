@@ -1113,6 +1113,7 @@ export function createYunzaiToolRuntimeBridge(options) {
                     throw new Error('game image delivery was not confirmed');
             },
             ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel }),
+            ...(options.resizeVisionImage === undefined ? {} : { resizeVisionImage: options.resizeVisionImage }),
             ...(options.deepseekClient === undefined ? {} : { deepseekClient: options.deepseekClient }),
             resolveDocumentFileUrl: async ({ fileId, groupId }, signal) => {
                 const bot = event.bot;

@@ -19,6 +19,7 @@ import {
   type StickerStats
 } from './sticker-store.js'
 import {
+  describeStickerTagError,
   tagStickerBatch,
   type StickerTagModelPort
 } from './sticker-tagger.js'
@@ -376,23 +377,30 @@ export class StickerService {
         resolveBlobPath: basePort.resolveBlobPath ?? ((record: StickerRecord) => this.#store.blobPathFor(record)),
         onError: (error: unknown, batchCount: number) => {
           basePort.onError?.(error, batchCount)
-          const code = error !== null && typeof error === 'object' && 'code' in error
-            ? String((error as { code?: unknown }).code ?? '')
-            : (error instanceof Error ? error.name : 'unknown')
+          const summary = describeStickerTagError(error)
           this.#onDiagnostic?.(Object.freeze({
             action: 'tag_call_failed',
             batchCount,
-            errorCode: code || 'unknown'
+            errorCode: summary.errorCode,
+            statusCode: summary.statusCode,
+            providerCode: summary.providerCode,
+            profileCode: summary.profileCode,
+            transient: summary.transient
           }))
         }
       })
       const results = await tagStickerBatch(batch, tagPort)
       if (this.#closed) return 0
       let succeeded = 0
+      let deferred = 0
+      let transientInterrupted = false
       for (const item of results) {
         if (item.ok && item.update !== undefined) {
           this.#store.applyTagResult(item.stickerId, item.update, this.#now())
           succeeded += 1
+        } else if (item.transient === true) {
+          transientInterrupted = true
+          deferred += 1
         } else {
           this.#store.recordTagFailure(item.stickerId, 3)
         }
@@ -403,11 +411,16 @@ export class StickerService {
       this.#onDiagnostic?.(Object.freeze({
         action: 'batch_tagged',
         requested: batch.length,
-        succeeded
+        succeeded,
+        ...(deferred > 0 ? { deferred } : {})
       }))
       if (!this.#closed && this.#store.countQueued() > 0 &&
         this.#store.getTaggedCountForDay(this.#now()) < cfg.tagDailyLimit) {
-        this.#scheduleFlushTimer()
+        if (transientInterrupted && succeeded === 0) {
+          this.#scheduleFlushTimer(Math.max(cfg.tagBatchIntervalSeconds * 1_000, 15 * 60 * 1_000))
+        } else {
+          this.#scheduleFlushTimer()
+        }
       }
       return succeeded
     }

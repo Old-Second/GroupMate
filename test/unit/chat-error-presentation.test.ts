@@ -125,11 +125,63 @@ for (const [errorCode, presentationCode, message] of stableRunErrorCases) {
   })
 }
 
+test('refines provider_invalid_request using details status, providerCode, and profileCode', () => {
+  const balanceError = new AgentError({
+    code: 'provider_invalid_request',
+    stage: 'model.response',
+    retryable: false,
+    userMessage: 'secret https://private.example sk-fixture',
+    details: {
+      status: 402,
+      providerCode: 'insufficient_balance_error',
+      profileCode: 'deepseek_balance_insufficient'
+    },
+    cause: new Error('private provider body')
+  })
+  assert.deepEqual(getChatErrorPresentation(balanceError), {
+    code: 'provider_balance_insufficient',
+    message: 'AI 服务余额不足，请联系机器人主人',
+    statusCode: 402,
+    resetConversation: false
+  })
+
+  const invalidParamsError = new AgentError({
+    code: 'provider_invalid_request',
+    stage: 'model.response',
+    retryable: false,
+    userMessage: 'secret',
+    details: {
+      status: 422,
+      profileCode: 'deepseek_invalid_parameters'
+    }
+  })
+  assert.deepEqual(getChatErrorPresentation(invalidParamsError), {
+    code: 'provider_invalid_parameters',
+    message: '请求参数不受支持，请联系机器人主人',
+    statusCode: 422,
+    resetConversation: false
+  })
+
+  const badFormatError = new AgentError({
+    code: 'provider_invalid_request',
+    stage: 'model.response',
+    retryable: false,
+    userMessage: 'secret',
+    details: { status: 400 }
+  })
+  assert.deepEqual(getChatErrorPresentation(badFormatError), {
+    code: 'provider_invalid_format',
+    message: '请求格式不正确，请联系机器人主人',
+    statusCode: 400,
+    resetConversation: false
+  })
+})
+
 test('does not invoke hostile error accessors or serialization hooks', () => {
   let accessorCalls = 0
   let serializationCalls = 0
   const hostile = Object.create(null)
-  for (const key of ['statusCode', 'status', 'name', 'code', 'message']) {
+  for (const key of ['statusCode', 'status', 'name', 'code', 'message', 'details']) {
     Object.defineProperty(hostile, key, {
       get () {
         accessorCalls += 1

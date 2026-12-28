@@ -273,6 +273,11 @@ const requiredGuobaFields = [
   'groupReportAutoHour',
   'groupReportWhitelistGroups',
   'atMeTrackerEnabled',
+  'webPreviewEnabled',
+  'webPreviewAutoInGroup',
+  'webPreviewCooldownSeconds',
+  'webPreviewDisableGroups',
+  'webPreviewIgnoreDomains',
   'bymFuckList',
   'bymFuckBlacklist'
 ] as const
@@ -410,7 +415,14 @@ const expectedGuobaGroups = [
   },
   {
     label: '扩展功能',
-    fields: ['emojiBaseURL']
+    fields: [
+      'emojiBaseURL',
+      'webPreviewEnabled',
+      'webPreviewAutoInGroup',
+      'webPreviewCooldownSeconds',
+      'webPreviewDisableGroups',
+      'webPreviewIgnoreDomains'
+    ]
   }
 ] as const
 

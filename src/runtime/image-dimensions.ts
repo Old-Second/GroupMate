@@ -105,7 +105,7 @@ export function inspectImageDimensions (bytes: Uint8Array): ImageDimensions | nu
 export interface BoundedImageDataUrlOptions {
   readonly maxDimension?: number
   readonly maxBytes?: number
-  readonly resizeWithBrowser?: (bytes: Uint8Array, mimeType: string, maxDimension: number) => Promise<{
+  readonly resizeWithBrowser?: (bytes: Uint8Array, mimeType: string, maxDimension: number, maxBytes?: number) => Promise<{
     readonly bytes: Uint8Array
     readonly mimeType: string
   } | null>
@@ -138,7 +138,7 @@ export async function prepareBoundedImageDataUrl (
   }
 
   if (dims?.format !== 'gif' && options.resizeWithBrowser !== undefined) {
-    const resized = await options.resizeWithBrowser(inputBytes, mimeType, maxDimension)
+    const resized = await options.resizeWithBrowser(inputBytes, mimeType, maxDimension, maxBytes)
     if (resized !== null && resized.bytes.byteLength > 0 && resized.bytes.byteLength <= maxBytes) {
       return {
         ok: true,

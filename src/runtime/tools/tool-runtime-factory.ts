@@ -47,6 +47,7 @@ import { createSearchStickersTool, createSendStickerTool } from '../../tools/Sti
 import { createSaveNoteTool } from '../../tools/NoteTool.js'
 import { createReadDocumentTool, type ReadDocumentToolOptions } from '../../tools/ReadDocumentTool.js'
 import type { ImageCaptionVisionModelPort } from '../../tools/ImageCaptionTool.js'
+import type { BoundedImageDataUrlOptions } from '../image-dimensions.js'
 import type { DeepSeekToolClient } from './deepseek-tool-client.js'
 import type { ActivityRecipientLookup, GroupActivityService } from '../activities/GroupActivityService.js'
 import type { StickerService } from '../stickers/sticker-service.js'
@@ -85,6 +86,7 @@ export interface QueryToolRuntimeOptions {
     signal: AbortSignal
   ) => Promise<void>
   readonly visionModel?: ImageCaptionVisionModelPort
+  readonly resizeVisionImage?: BoundedImageDataUrlOptions['resizeWithBrowser']
   readonly resolveImageRef?: (ref: string) => string | null
 }
 
@@ -204,6 +206,7 @@ export function createQueryToolRuntime (options: QueryToolRuntimeOptions): Query
       apiBaseUrl: options.config.extraUrl,
       ...(options.config.maxVisionImageDimension === undefined ? {} : { maxVisionImageDimension: options.config.maxVisionImageDimension }),
       ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel }),
+      ...(options.resizeVisionImage === undefined ? {} : { resizeWithBrowser: options.resizeVisionImage }),
       ...(options.resolveImageRef === undefined ? {} : { resolveImageRef: options.resolveImageRef })
     })
   ])

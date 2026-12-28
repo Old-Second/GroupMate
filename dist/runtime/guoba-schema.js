@@ -264,6 +264,11 @@ export function buildGuobaSchemas({ vitsRoleOptions, voicevoxRoleOptions, azureR
         field('azureTTSEmotion', 'Azure TTS 情绪', '根据模型输出的情绪标记选择 Azure TTS 说话风格。', 'Switch'),
         field('enhanceAzureTTSEmotion', '增强 Azure TTS 情绪提示', '在系统提示中要求模型输出 Azure TTS 情绪标记；会改变模型回复格式。', 'Switch'),
         divider('扩展功能'),
-        field('emojiBaseURL', 'Emoji Kitchen 服务地址', '两个 Emoji 合成图片时使用的兼容服务根地址。')
+        field('emojiBaseURL', 'Emoji Kitchen 服务地址', '两个 Emoji 合成图片时使用的兼容服务根地址。'),
+        field('webPreviewEnabled', '启用安全网页预览', '开启后支持 #预览 / #截图 命令及群内公网链接自动预览，内置 SSRF 防护与人机验证拦截。', 'Switch'),
+        field('webPreviewAutoInGroup', '群内链接自动预览', '开启后群聊出现完整 http:// 或 https:// 公网链接时自动生成摘要卡片（自动跳过验证码页、#命令与 @机器人消息）。', 'Switch'),
+        field('webPreviewCooldownSeconds', '群内自动预览冷却（秒）', '同一群触发两次自动链接预览的最小间隔（默认 30，范围 0–600）；同链接另有 10 分钟去重。', 'InputNumber', { min: 0, max: 600, step: 5 }),
+        field('webPreviewDisableGroups', '禁用自动预览的群', '这些群不会自动预览链接（仍可手动使用 #预览 / #截图）。', 'GTags', { allowAdd: true, closable: true }),
+        field('webPreviewIgnoreDomains', '自动预览忽略域名', '忽略这些域名及其子域名（如 bilibili.com、github.com），避免重复刷屏。', 'GTags', { allowAdd: true, closable: true })
     ];
 }

@@ -787,6 +787,43 @@ test('imageCaption falls back to built-in visionModel with inline base64 data UR
   assert.match(JSON.stringify(result), /一只橘猫趴在键盘上/)
 })
 
+test('imageCaption downscales oversized static images via resizeWithBrowser instead of failing resolution', async () => {
+  // Minimal PNG header declaring 4096x2160 resolution
+  const bigPng = Buffer.alloc(24)
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bigPng, 0)
+  bigPng.writeUInt32BE(13, 8)
+  bigPng.write('IHDR', 12, 'ascii')
+  bigPng.writeUInt32BE(4096, 16)
+  bigPng.writeUInt32BE(2160, 20)
+  const smallPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52])
+  const fixture = policyFetchFixture(() => ({
+    status: 200,
+    statusText: 'OK',
+    headers: { 'content-type': 'image/png' },
+    body: (async function * () { yield bigPng })()
+  }))
+  let resizeCalledWith: { maxDim: number; maxBytes: number | undefined } | null = null
+  const created = createQueryToolRuntime({
+    ...runtimeOptions(fixture.policyFetch),
+    config: { ...runtimeOptions(fixture.policyFetch).config, extraUrl: '', maxVisionImageDimension: 2048 },
+    resizeVisionImage: async (_bytes, _mime, maxDim, maxBytes) => {
+      resizeCalledWith = { maxDim, maxBytes }
+      return { bytes: smallPng, mimeType: 'image/png' }
+    },
+    visionModel: {
+      model: () => 'vision-test-model',
+      adapter: {
+        complete: async () => ({ text: '缩放后的高清截图描述', finishReason: 'stop', toolCalls: [] })
+      }
+    }
+  })
+  const tool = created.definitions.find(t => t.name === 'imageCaption')!
+  const result = await tool.execute({ imageUrl: 'https://cdn.example/4k.png', userId: '', question: '是什么图' }, context)
+  assert.equal(result.status, 'success')
+  assert.deepEqual(resizeCalledWith, { maxDim: 2048, maxBytes: 6 * 1024 * 1024 })
+  assert.match(JSON.stringify(result), /缩放后的高清截图描述/)
+})
+
 test('imageCaption resolves historical session image #ref labels and rejects unknown refs', async () => {
   const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52])
   const fixture = policyFetchFixture(() => ({
