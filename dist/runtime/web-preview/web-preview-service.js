@@ -1,6 +1,7 @@
 import { NetworkPolicy } from '../../agent/tools/network-policy.js';
 import { openImagePolicy, openWebPolicy } from '../../tools/query-tool-support.js';
 import { currentGroupMember } from '../CurrentGroupMember.js';
+import { extractPlainChatText } from '../common-text-helpers.js';
 import { detectImageMagic } from '../stickers/sticker-ingestor.js';
 import { detectBlockedWebPage, extractPublicHttpUrl, normalizePreviewUrlKey, parseHtmlMetadata } from './web-preview-classifier.js';
 import { buildWebPreviewCardHtml, formatWebPreviewText } from './web-preview-renderer.js';
@@ -79,21 +80,8 @@ function isBotMentioned(event, botId) {
     return event.message.some(seg => seg !== null && typeof seg === 'object' && seg.type === 'at' && String(seg.qq ?? '') === botId);
 }
 function extractCommandMessageText(event, fallback) {
-    if (typeof event.raw_message === 'string' && event.raw_message.trim() !== '') {
-        return event.raw_message.replace(/\[CQ:[^\]]+\]/g, ' ').trim();
-    }
-    if (Array.isArray(event.message)) {
-        const parts = [];
-        for (const seg of event.message) {
-            if (seg !== null && typeof seg === 'object' && seg.type === 'text' && typeof seg.text === 'string') {
-                parts.push(seg.text);
-            }
-        }
-        const joined = parts.join(' ').trim();
-        if (joined !== '')
-            return joined;
-    }
-    return fallback.trim();
+    const extracted = extractPlainChatText(event);
+    return extracted !== '' ? extracted : fallback.trim();
 }
 export class WebPreviewService {
     #config;

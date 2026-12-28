@@ -32,7 +32,7 @@ export interface GroupReportStats {
   readonly topKeywords: readonly ReportKeywordStat[]
 }
 
-import { clipCodePoints, isPlaceholderSpeakerName } from '../common-text-helpers.js'
+import { clipCodePoints, isPlaceholderSpeakerName, looksLikeRawJsonCardPayload } from '../common-text-helpers.js'
 
 const BEIJING_OFFSET_MS = 8 * 3_600_000
 const DAY_MS = 86_400_000
@@ -46,6 +46,7 @@ const STOPWORDS = new Set([
   '不能', '不要', '不用', '知道', '看到', '时候', '问题', '东西', '事情', '地方', '大家', '我们', '你们',
   '他们', '自己', '这样', '那样', '还有', '还是', '是不是', '有没有',
   '群友', '图片', '表情', '语音', '转发', '视频', '文件', '链接', '合并转发', '卡片', '引用',
+  '都是', '也是', '只是', '那是', '这是', '而且', '比较', '非常', '特别', '基本', '估计', '好像',
   'the', 'and', 'for', 'that', 'this',
   'with', 'from', 'have', 'http', 'https', 'com', 'cn', 'www', 'img', 'png', 'jpg', 'gif', 'webp'
 ])
@@ -150,6 +151,7 @@ export function extractReportKeywords (
   }
 
   for (const msg of messages) {
+    if (looksLikeRawJsonCardPayload(msg.text)) continue
     const text = msg.text.replace(/https?:\/\/\S+/gi, ' ').replace(/\[[^\]]{1,24}\]/g, ' ')
     const seenInMsg = new Set<string>()
     const asciiTokens = text.match(/[A-Za-z][A-Za-z0-9_+#.-]{1,20}/g) ?? []

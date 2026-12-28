@@ -286,7 +286,45 @@ test('decodeResponsesPayload handles error:null, reasoning variants, function ca
 
   assert.throws(
     () => decodeResponsesPayload({ id: 'resp_05', status: 'failed', error: { code: 'server_error' } }),
-    error => error instanceof ModelProviderError && error.code === 'provider_unavailable' && error.retryable
+    error => error instanceof ModelProviderError &&
+      error.code === 'provider_unavailable' &&
+      error.profileCode === 'deepseek_server_error' &&
+      error.retryable
+  )
+  assert.throws(
+    () => decodeResponsesPayload({ id: 'resp_06', status: 'failed', error: { code: 'insufficient_balance_error' } }),
+    error => error instanceof ModelProviderError &&
+      error.code === 'provider_invalid_request' &&
+      error.profileCode === 'deepseek_balance_insufficient' &&
+      !error.retryable
+  )
+  assert.throws(
+    () => decodeResponsesPayload({ id: 'resp_07', status: 'failed', error: { code: 'invalid_parameters' } }),
+    error => error instanceof ModelProviderError &&
+      error.code === 'provider_invalid_request' &&
+      error.profileCode === 'deepseek_invalid_parameters' &&
+      !error.retryable
+  )
+  assert.throws(
+    () => decodeResponsesPayload({ id: 'resp_08', status: 'failed', error: { code: 'context_length_exceeded' } }),
+    error => error instanceof ModelProviderError &&
+      error.code === 'context_budget_exceeded' &&
+      error.profileCode === 'deepseek_context_length_exceeded' &&
+      !error.retryable
+  )
+  assert.throws(
+    () => decodeResponsesPayload({ id: 'resp_09', status: 'failed', error: { code: 'content_filter' } }),
+    error => error instanceof ModelProviderError &&
+      error.code === 'provider_protocol_error' &&
+      error.profileCode === 'deepseek_content_filtered' &&
+      error.details.reason === 'provider_content_filtered' &&
+      !error.retryable
+  )
+  assert.throws(
+    () => decodeResponsesPayload({ id: 'resp_10', status: 'failed', error: { code: 'authentication_error' } }),
+    error => error instanceof ModelProviderError &&
+      error.code === 'provider_authentication' &&
+      !error.retryable
   )
 })
 

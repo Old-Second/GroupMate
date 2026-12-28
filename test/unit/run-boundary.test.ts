@@ -5,7 +5,7 @@ import { currentGroupMember, currentGroupMemberResult } from '../../src/runtime/
 import { memoryContextBoundary } from '../../src/runtime/MemoryContextBoundary.js'
 import { captureMemoryContextProof, provenMemoryContextBoundary } from '../../src/runtime/MemoryContextBoundary.js'
 import { parseContextDependencyProof } from '../../src/agent/context/ContextDependency.js'
-import { captureSceneDependency, sceneBoundary, invalidateGroupScene } from '../../src/runtime/SceneBoundary.js'
+import { captureSceneDependency, sceneBoundary, invalidateGroupScene, invalidateYunzaiGroupNotice } from '../../src/runtime/SceneBoundary.js'
 import { bindRunBoundaryGuard, runBoundaryGuard, transferRunBoundaryGuard } from '../../src/agent/run/RunBoundary.js'
 
 const signal = new AbortController().signal
@@ -105,6 +105,25 @@ test('scene notices, authoritative departure and rejoin invalidate all later bou
   invalidateGroupScene('1', '2')
   await assert.rejects(guard('tool', signal), { code: 'authorization_changed' })
   await sceneBoundary(bot, await captureSceneDependency(bot, '1', '2', '3', signal))('provider', signal)
+})
+
+test('group notices invalidate only affected actor tickets unless the bot or group changes', async () => {
+  const bot = { getGroupMemberInfo: async (_group: unknown, user: unknown, noCache: boolean) => {
+    assert.equal(noCache, true)
+    return { user_id: user, role: 'member', join_time: 100 }
+  } }
+  const scene = await captureSceneDependency(bot, '1', '2', '3', signal)
+  const guard = sceneBoundary(bot, scene)
+  invalidateYunzaiGroupNotice({ notice_type: 'group_increase', self_id: '1', group_id: '2', user_id: '999' })
+  await guard('provider', signal)
+  invalidateYunzaiGroupNotice({ notice_type: 'group_decrease', self_id: '1', group_id: '2', user_id: '888' })
+  await guard('response', signal)
+  invalidateYunzaiGroupNotice({ notice_type: 'group_decrease', self_id: '1', group_id: '2', user_id: '3' })
+  await assert.rejects(guard('final', signal), { code: 'authorization_changed' })
+
+  const guardForBot = sceneBoundary(bot, scene)
+  invalidateYunzaiGroupNotice({ notice_type: 'group_decrease', self_id: '1', group_id: '2', user_id: '1' })
+  await assert.rejects(guardForBot('tool', signal), { code: 'authorization_changed' })
 })
 
 test('member lookup retries once on transient timeout or transport error without falling back to cache', async () => {

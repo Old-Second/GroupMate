@@ -1,14 +1,28 @@
 import { currentGroupMember } from './CurrentGroupMember.js';
 import { changedContextError } from './MemoryContextBoundary.js';
-// Live notices invalidate outstanding tickets. Eviction also fails closed; no subscriptions or timers.
+const MAX_GROUPS = 64;
+const MAX_TICKETS_PER_GROUP = 32;
 const tickets = new Map();
 const keyFor = (botId, groupId) => JSON.stringify([botId, groupId]);
-export function invalidateGroupScene(botId, groupId) {
+export function invalidateGroupScene(botId, groupId, targetUserId) {
     const key = keyFor(botId, groupId);
-    const ticket = tickets.get(key);
-    if (ticket !== undefined)
-        ticket.valid = false;
-    tickets.delete(key);
+    const groupTickets = tickets.get(key);
+    if (groupTickets === undefined)
+        return;
+    if (targetUserId === undefined || targetUserId === '' || targetUserId === botId) {
+        for (const ticket of groupTickets)
+            ticket.valid = false;
+        tickets.delete(key);
+        return;
+    }
+    for (const ticket of groupTickets) {
+        if (ticket.actorId === targetUserId) {
+            ticket.valid = false;
+            groupTickets.delete(ticket);
+        }
+    }
+    if (groupTickets.size === 0)
+        tickets.delete(key);
 }
 export function invalidateYunzaiGroupNotice(event) {
     const kind = String(event.notice_type ?? '');
@@ -18,8 +32,9 @@ export function invalidateYunzaiGroupNotice(event) {
         return;
     const botId = String(event.self_id ?? event.bot?.uin ?? '');
     const groupId = String(event.group_id ?? '');
+    const targetUserId = String(event.user_id ?? '');
     if (botId && groupId)
-        invalidateGroupScene(botId, groupId);
+        invalidateGroupScene(botId, groupId, targetUserId || undefined);
 }
 export async function captureSceneDependency(bot, botId, groupId, actorId, signal) {
     const [actor, self] = await Promise.all([currentGroupMember(bot, groupId, actorId, signal),
@@ -30,20 +45,31 @@ export async function captureSceneDependency(bot, botId, groupId, actorId, signa
 }
 export function sceneBoundary(bot, scene) {
     const key = keyFor(scene.botId, scene.groupId);
-    let ticket = tickets.get(key);
-    if (ticket === undefined) {
-        if (tickets.size >= 64) {
-            const oldest = tickets.keys().next().value;
-            tickets.get(oldest).valid = false;
-            tickets.delete(oldest);
+    let groupTickets = tickets.get(key);
+    if (groupTickets === undefined) {
+        if (tickets.size >= MAX_GROUPS) {
+            const oldestKey = tickets.keys().next().value;
+            const oldestSet = tickets.get(oldestKey);
+            if (oldestSet !== undefined) {
+                for (const t of oldestSet)
+                    t.valid = false;
+            }
+            tickets.delete(oldestKey);
         }
-        ticket = { valid: true };
-        tickets.set(key, ticket);
+        groupTickets = new Set();
+        tickets.set(key, groupTickets);
     }
     else {
         tickets.delete(key);
-        tickets.set(key, ticket);
+        tickets.set(key, groupTickets);
     }
+    if (groupTickets.size >= MAX_TICKETS_PER_GROUP) {
+        const oldestTicket = groupTickets.values().next().value;
+        oldestTicket.valid = false;
+        groupTickets.delete(oldestTicket);
+    }
+    const ticket = { actorId: scene.actorId, valid: true };
+    groupTickets.add(ticket);
     return async (_boundary, signal) => {
         if (!ticket.valid)
             throw changedContextError();

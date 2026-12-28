@@ -1,6 +1,7 @@
 import { NetworkPolicy } from '../../agent/tools/network-policy.js'
 import { openImagePolicy, openWebPolicy } from '../../tools/query-tool-support.js'
 import { currentGroupMember } from '../CurrentGroupMember.js'
+import { extractPlainChatText } from '../common-text-helpers.js'
 import { detectImageMagic } from '../stickers/sticker-ingestor.js'
 import type { DeepSeekToolClient } from '../tools/deepseek-tool-client.js'
 import type { PolicyFetch } from '../tools/policy-fetch.js'
@@ -120,20 +121,8 @@ function isBotMentioned (event: Record<string, any>, botId: string): boolean {
 }
 
 function extractCommandMessageText (event: Record<string, any>, fallback: string): string {
-  if (typeof event.raw_message === 'string' && event.raw_message.trim() !== '') {
-    return event.raw_message.replace(/\[CQ:[^\]]+\]/g, ' ').trim()
-  }
-  if (Array.isArray(event.message)) {
-    const parts: string[] = []
-    for (const seg of event.message) {
-      if (seg !== null && typeof seg === 'object' && seg.type === 'text' && typeof seg.text === 'string') {
-        parts.push(seg.text)
-      }
-    }
-    const joined = parts.join(' ').trim()
-    if (joined !== '') return joined
-  }
-  return fallback.trim()
+  const extracted = extractPlainChatText(event)
+  return extracted !== '' ? extracted : fallback.trim()
 }
 
 export class WebPreviewService {

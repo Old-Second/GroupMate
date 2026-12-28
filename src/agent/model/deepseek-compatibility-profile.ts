@@ -225,6 +225,32 @@ function isKnownLegacyContextError (error: BoundedOpenAIWireError): boolean {
 function classifyDeepSeekError (
   error: BoundedOpenAIWireError
 ): ModelErrorOverride | undefined {
+  if (error.status === 400) {
+    const detail = readDeepSeekError(error)
+    const detailCode = typeof detail?.code === 'string' ? detail.code : undefined
+    const detailMessage = typeof detail?.message === 'string' ? detail.message : ''
+    if (error.providerCode === 'context_length_exceeded' ||
+      detailCode === 'context_length_exceeded' ||
+      /maximum context length|context_length_exceeded/i.test(detailMessage)) {
+      return Object.freeze({
+        code: 'context_budget_exceeded',
+        retryable: false,
+        userMessage: '当前请求超出可用上下文范围，请缩短内容后重试。',
+        profileCode: 'deepseek_context_length_exceeded'
+      })
+    }
+    if (error.providerCode === 'content_filter' ||
+      error.providerCode === 'data_inspection_failed' ||
+      detailCode === 'content_filter' ||
+      detailCode === 'data_inspection_failed') {
+      return Object.freeze({
+        code: 'provider_protocol_error',
+        retryable: false,
+        userMessage: '内容触发服务商安全审核，请调整表述后重试。',
+        profileCode: 'deepseek_content_filtered'
+      })
+    }
+  }
   if (isKnownLegacyContextError(error)) {
     return Object.freeze({
       code: 'provider_invalid_request',
@@ -247,6 +273,14 @@ function classifyDeepSeekError (
       retryable: false,
       userMessage: '请求参数不受支持，请联系机器人主人。',
       profileCode: 'deepseek_invalid_parameters'
+    })
+  }
+  if (error.status === 500) {
+    return Object.freeze({
+      code: 'provider_unavailable',
+      retryable: true,
+      userMessage: 'AI 服务暂时异常，请稍后重试。',
+      profileCode: 'deepseek_server_error'
     })
   }
   if (error.status === 503) {

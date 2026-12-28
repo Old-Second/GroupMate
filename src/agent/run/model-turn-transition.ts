@@ -139,7 +139,7 @@ export function planModelTurnTransition (
   }
 
   const normalizedText = text.normalize('NFC').trim()
-  if (finishReason === 'stop' && normalizedText.length > 0 && !hasInternalReplyBlock(normalizedText)) {
+  if ((finishReason === 'stop' || finishReason === 'length') && normalizedText.length > 0 && !hasInternalReplyBlock(normalizedText)) {
     return Object.freeze({ kind: 'reply', text: normalizedText, providerState: rawProviderState, completedEvent })
   }
   if (finishReason === 'content_filter') {

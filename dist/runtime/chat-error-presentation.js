@@ -227,6 +227,21 @@ export function getChatErrorPresentation(error) {
             return { ...STATUS_PRESENTATIONS.get(422), statusCode: statusCode ?? 422 };
         }
     }
+    if (code === 'provider_unavailable') {
+        const statusCode = getStatusCode(error);
+        const profileCode = readDetailStringProperty(error, 'profileCode') ?? readStringProperty(error, 'profileCode');
+        const providerCode = readDetailStringProperty(error, 'providerCode') ?? readStringProperty(error, 'providerCode');
+        if (statusCode === 500 || profileCode === 'deepseek_server_error' || providerCode === 'server_error') {
+            return { ...STATUS_PRESENTATIONS.get(500), statusCode: statusCode ?? 500 };
+        }
+    }
+    if (code === 'provider_protocol_error') {
+        const reason = readDetailStringProperty(error, 'reason');
+        const profileCode = readDetailStringProperty(error, 'profileCode') ?? readStringProperty(error, 'profileCode');
+        if (reason === 'provider_content_filtered' || reason === 'provider_refusal' || profileCode === 'deepseek_content_filtered') {
+            return createPresentation('provider_content_filtered', '内容触发服务商安全审核，请调整表述后重试', getStatusCode(error));
+        }
+    }
     const stablePresentation = code === undefined
         ? undefined
         : STABLE_ERROR_PRESENTATIONS.get(code);

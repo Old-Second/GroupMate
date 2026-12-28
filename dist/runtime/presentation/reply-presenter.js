@@ -328,8 +328,14 @@ export class ReplyPresenter {
             }
             return await this.#presentReplyText(input, input.result.completion.text, decision);
         }
-        if (input.profile.kind === 'proactive')
-            return failedWithoutDelivery();
+        if (input.profile.kind === 'proactive') {
+            const toolCalls = input.result.kind === 'failed'
+                ? input.result.terminal?.snapshot.counters.toolCalls
+                : undefined;
+            const ranTools = typeof toolCalls === 'number' && toolCalls > 0;
+            if (!ranTools)
+                return failedWithoutDelivery();
+        }
         const text = input.result.kind === 'failed'
             ? getChatErrorPresentation(input.result.error).message
             : CANCELLED_MESSAGE;

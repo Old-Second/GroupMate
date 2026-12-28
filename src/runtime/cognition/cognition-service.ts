@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { extractPlainChatText } from '../common-text-helpers.js'
 import {
   formatGroupWhitelistStatus,
   isGroupAllowedForAiFeature
@@ -88,23 +89,7 @@ function normalizeId (value: unknown): string {
 }
 
 function extractPlainMessageText (event: Record<string, unknown>): string {
-  if (typeof event.raw_message === 'string' && event.raw_message.trim() !== '') {
-    const stripped = event.raw_message.replace(/\[CQ:[^\]]+\]/g, ' ').replace(/\s+/gu, ' ').trim()
-    if (stripped !== '') return stripped
-  }
-  if (Array.isArray(event.message)) {
-    const parts: string[] = []
-    for (const seg of event.message) {
-      if (seg !== null && typeof seg === 'object' && (seg as Record<string, unknown>).type === 'text') {
-        const text = (seg as Record<string, unknown>).text ?? ((seg as Record<string, unknown>).data as Record<string, unknown> | undefined)?.text
-        if (typeof text === 'string' && text.trim() !== '') parts.push(text.trim())
-      }
-    }
-    const joined = parts.join(' ').replace(/\s+/gu, ' ').trim()
-    if (joined !== '') return joined
-  }
-  if (typeof event.msg === 'string') return event.msg.replace(/\s+/gu, ' ').trim()
-  return ''
+  return extractPlainChatText(event)
 }
 
 function extractSpeakerName (event: Record<string, unknown>): string {

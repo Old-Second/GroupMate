@@ -138,3 +138,81 @@ export function isPlaceholderSpeakerName (name: string): boolean {
   const trimmed = name.trim()
   return trimmed === '' || trimmed === '群友'
 }
+
+/**
+ * Strips OneBot `[CQ:...]` tags while tracking bracket nesting depth and JSON
+ * string quotes so `[CQ:json,data={...,"prompt":"[QQ小程序]..."}]` never leaks
+ * trailing raw JSON keys into downstream text processing.
+ */
+export function stripCqCodesBalanced (raw: string): string {
+  if (!raw.includes('[CQ:')) return raw
+  let out = ''
+  let i = 0
+  const len = raw.length
+  while (i < len) {
+    if (raw.startsWith('[CQ:', i)) {
+      let depth = 1
+      let inQuotes = false
+      let escaped = false
+      i += 4
+      while (i < len && depth > 0) {
+        const ch = raw[i]!
+        if (inQuotes) {
+          if (escaped) {
+            escaped = false
+          } else if (ch === '\\') {
+            escaped = true
+          } else if (ch === '"') {
+            inQuotes = false
+          }
+        } else if (ch === '"') {
+          inQuotes = true
+        } else if (ch === '[') {
+          depth += 1
+        } else if (ch === ']') {
+          depth -= 1
+        }
+        i += 1
+      }
+      out += ' '
+      continue
+    }
+    out += raw[i]!
+    i += 1
+  }
+  return out
+}
+
+export function looksLikeRawJsonCardPayload (text: string): boolean {
+  if (/"(?:autosize|ctime|bizsrc|forward|token|config)"\s*:/i.test(text)) return true
+  if (/^\s*[{,]/.test(text) && /"(?:app|ver|meta|prompt|desc)"\s*:/i.test(text)) return true
+  return false
+}
+
+export function extractPlainChatText (event: Record<string, unknown>): string {
+  if (Array.isArray(event.message) && event.message.length > 0) {
+    const parts: string[] = []
+    for (const seg of event.message) {
+      if (seg !== null && typeof seg === 'object') {
+        const rec = seg as Record<string, unknown>
+        if (rec.type === 'text') {
+          const text = rec.text ?? (rec.data as Record<string, unknown> | undefined)?.text
+          if (typeof text === 'string' && text.trim() !== '') parts.push(text.trim())
+        }
+      }
+    }
+    const joined = parts.join(' ').replace(/\s+/gu, ' ').trim()
+    if (joined === '' || looksLikeRawJsonCardPayload(joined)) return ''
+    return joined
+  }
+  if (typeof event.raw_message === 'string' && event.raw_message.trim() !== '') {
+    const stripped = stripCqCodesBalanced(event.raw_message).replace(/\s+/gu, ' ').trim()
+    if (stripped === '' || looksLikeRawJsonCardPayload(stripped)) return ''
+    return stripped
+  }
+  if (typeof event.msg === 'string') {
+    const stripped = stripCqCodesBalanced(event.msg).replace(/\s+/gu, ' ').trim()
+    return looksLikeRawJsonCardPayload(stripped) ? '' : stripped
+  }
+  return ''
+}

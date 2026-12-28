@@ -510,6 +510,37 @@ test('postprocessor empty never falls back to the original response', async () =
   assert.equal(proactive.calls.length, 0)
 })
 
+test('proactive failures stay silent before tools run but report mapped errors after visible tool calls', async () => {
+  const preTool = fixture()
+  const preToolResult = await preTool.presenter.present(input(failed, {
+    route: proactiveRoute,
+    profile: proactiveProfile({ recallAfterMs: 2_000 }),
+    hooks: preTool.hooks
+  }))
+  assert.deepEqual(preToolResult, { schemaVersion: 1, outcome: 'failed', deliveries: [] })
+  assert.equal(preTool.calls.length, 0)
+
+  const afterTools = fixture()
+  assert.ok(failed.terminal !== null)
+  const failedAfterTools: Extract<RunAdvanceResult, { kind: 'failed' }> = Object.freeze({
+    ...failed,
+    terminal: Object.freeze({
+      ...failed.terminal,
+      snapshot: Object.freeze({
+        ...failed.terminal.snapshot,
+        counters: Object.freeze({ ...failed.terminal.snapshot.counters, toolCalls: 2 })
+      })
+    })
+  })
+  const afterToolsResult = await afterTools.presenter.present(input(failedAfterTools, {
+    route: proactiveRoute,
+    profile: proactiveProfile({ recallAfterMs: 2_000 }),
+    hooks: afterTools.hooks
+  }))
+  assert.equal(afterToolsResult.outcome, 'complete')
+  assert.deepEqual(sentTexts(afterTools.calls), ['AI 服务响应超时，请稍后重试'])
+})
+
 test('presentation observation records the actual reducer decision and fallback', async () => {
   const empty = fixture({ hooks: { postprocess: async () => ({ text: '' }) } })
   await empty.presenter.present(input(completed({ kind: 'reply_text', text: 'secret' }), {

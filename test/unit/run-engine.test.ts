@@ -3020,6 +3020,31 @@ test('RunEngine fails repeated internal markup and preserves quoted protocol exa
   }
 })
 
+test('RunEngine salvages non-empty length-truncated replies without wasting a correction turn', async () => {
+  const truncated = harness([
+    Object.freeze({
+      text: '这是一段很长但已经有完整价值的回复正文',
+      toolCalls: Object.freeze([]),
+      finishReason: 'length' as const,
+      usage: Object.freeze({ inputTokens: 10, outputTokens: 20, totalTokens: 30 })
+    })
+  ])
+  const result = await truncated.engine.start(truncated.input)
+  assert.equal(outputText(result), '这是一段很长但已经有完整价值的回复正文')
+  assert.equal(truncated.adapter.requests.length, 1)
+
+  const emptyTruncated = harness([
+    Object.freeze({
+      text: '   ',
+      toolCalls: Object.freeze([]),
+      finishReason: 'length' as const
+    }),
+    modelText('补救后的回答')
+  ])
+  assert.equal(outputText(await emptyTruncated.engine.start(emptyTruncated.input)), '补救后的回答')
+  assert.equal(emptyTruncated.adapter.requests.length, 2)
+})
+
 test('RunEngine rejects an empty correction instead of treating it as allowed silence', async () => {
   const fixture = harness([modelText(''), modelText('')])
   const proactiveInput: StartRunInput = Object.freeze({

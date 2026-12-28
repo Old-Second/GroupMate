@@ -417,12 +417,23 @@ function classifyResponsesPayloadError(errorValue, requestImageInputs) {
         ...(providerBody === undefined ? {} : { providerBody }),
         ...(requestImageInputs === undefined ? {} : { requestImageInputs })
     };
-    if (rawCode === 'server_error' || rawCode === 'overloaded') {
+    if (rawCode === 'server_error') {
+        return new ModelProviderError({
+            code: 'provider_unavailable',
+            stage: 'model.response',
+            retryable: true,
+            userMessage: 'AI 服务暂时异常，请稍后重试。',
+            profileCode: 'deepseek_server_error',
+            ...extra
+        });
+    }
+    if (rawCode === 'overloaded') {
         return new ModelProviderError({
             code: 'provider_unavailable',
             stage: 'model.response',
             retryable: true,
             userMessage: 'AI 服务繁忙，请稍后重试。',
+            profileCode: 'deepseek_overloaded',
             ...extra
         });
     }
@@ -432,6 +443,60 @@ function classifyResponsesPayloadError(errorValue, requestImageInputs) {
             stage: 'model.response',
             retryable: true,
             userMessage: 'AI 服务请求过多，请稍后重试。',
+            ...extra
+        });
+    }
+    if (rawCode === 'authentication_error' || rawCode === 'invalid_api_key') {
+        return new ModelProviderError({
+            code: 'provider_authentication',
+            stage: 'model.response',
+            retryable: false,
+            userMessage: 'AI 服务鉴权失败，请联系机器人主人。',
+            ...extra
+        });
+    }
+    if (rawCode === 'insufficient_balance_error') {
+        return new ModelProviderError({
+            code: 'provider_invalid_request',
+            stage: 'model.response',
+            retryable: false,
+            userMessage: 'AI 服务余额不足，请联系机器人主人。',
+            profileCode: 'deepseek_balance_insufficient',
+            ...extra
+        });
+    }
+    if (rawCode === 'invalid_parameters') {
+        return new ModelProviderError({
+            code: 'provider_invalid_request',
+            stage: 'model.response',
+            retryable: false,
+            userMessage: '请求参数不受支持，请联系机器人主人。',
+            profileCode: 'deepseek_invalid_parameters',
+            ...extra
+        });
+    }
+    if (rawCode === 'context_length_exceeded') {
+        return new ModelProviderError({
+            code: 'context_budget_exceeded',
+            stage: 'model.response',
+            retryable: false,
+            userMessage: '当前请求超出可用上下文范围，请缩短内容后重试。',
+            profileCode: 'deepseek_context_length_exceeded',
+            ...extra
+        });
+    }
+    if (rawCode === 'content_filter' || rawCode === 'data_inspection_failed') {
+        return new ModelProviderError({
+            code: 'provider_protocol_error',
+            stage: 'model.response',
+            retryable: false,
+            userMessage: '内容触发服务商安全审核，请调整表述后重试。',
+            profileCode: 'deepseek_content_filtered',
+            details: Object.freeze({
+                reason: 'provider_content_filtered',
+                providerCode: rawCode,
+                profileCode: 'deepseek_content_filtered'
+            }),
             ...extra
         });
     }
@@ -978,6 +1043,13 @@ function baseWireErrorClassification(error) {
             code: 'provider_rate_limited',
             retryable: true,
             userMessage: 'AI 服务请求过多，请稍后重试。'
+        };
+    }
+    if (error.status === 500) {
+        return {
+            code: 'provider_unavailable',
+            retryable: true,
+            userMessage: 'AI 服务暂时异常，请稍后重试。'
         };
     }
     if (error.status >= 500) {

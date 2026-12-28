@@ -1,4 +1,4 @@
-import { clipCodePoints, firstNonEmptyText, isPlaceholderSpeakerName } from '../common-text-helpers.js';
+import { clipCodePoints, extractPlainChatText, firstNonEmptyText, isPlaceholderSpeakerName } from '../common-text-helpers.js';
 import { isSensitiveCognitionText } from '../cognition/cognition-digester.js';
 import { analyzeGroupReport } from './group-report-analyzer.js';
 import { buildGroupReportHtml, formatGroupReportText } from './group-report-renderer.js';
@@ -40,30 +40,7 @@ function normalizeWhitelist(raw) {
     return Object.freeze([...set]);
 }
 function extractRawHistoryText(item) {
-    if (typeof item.raw_message === 'string' && item.raw_message.trim() !== '') {
-        const stripped = item.raw_message.replace(/\[CQ:[^\]]+\]/g, ' ').replace(/\s+/gu, ' ').trim();
-        if (stripped !== '')
-            return stripped;
-    }
-    if (Array.isArray(item.message)) {
-        const parts = [];
-        for (const seg of item.message) {
-            if (seg !== null && typeof seg === 'object') {
-                const rec = seg;
-                if (rec.type === 'text') {
-                    const text = rec.text ?? rec.data?.text;
-                    if (typeof text === 'string' && text.trim() !== '')
-                        parts.push(text.trim());
-                }
-            }
-        }
-        const joined = parts.join(' ').replace(/\s+/gu, ' ').trim();
-        if (joined !== '')
-            return joined;
-    }
-    if (typeof item.msg === 'string')
-        return item.msg.replace(/\s+/gu, ' ').trim();
-    return '';
+    return extractPlainChatText(item);
 }
 function normalizeOneBotHistory(history) {
     const out = [];

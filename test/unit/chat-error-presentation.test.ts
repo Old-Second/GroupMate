@@ -177,6 +177,39 @@ test('refines provider_invalid_request using details status, providerCode, and p
   })
 })
 
+test('refines provider_unavailable 500 and content_filter / refusal errors', () => {
+  assert.deepEqual(getChatErrorPresentation(new AgentError({
+    code: 'provider_unavailable',
+    stage: 'model.response',
+    retryable: true,
+    userMessage: 'secret',
+    details: { status: 500, providerCode: 'server_error', profileCode: 'deepseek_server_error' }
+  })), {
+    code: 'provider_server_error',
+    message: 'AI 服务暂时异常，请稍后重试',
+    statusCode: 500,
+    resetConversation: false
+  })
+
+  for (const details of [
+    { reason: 'provider_content_filtered', profileCode: 'deepseek_content_filtered' },
+    { reason: 'provider_refusal' }
+  ] as readonly Readonly<Record<string, string>>[]) {
+    assert.deepEqual(getChatErrorPresentation(new AgentError({
+      code: 'provider_protocol_error',
+      stage: 'model.response',
+      retryable: false,
+      userMessage: 'secret',
+      details
+    })), {
+      code: 'provider_content_filtered',
+      message: '内容触发服务商安全审核，请调整表述后重试',
+      statusCode: null,
+      resetConversation: false
+    })
+  }
+})
+
 test('does not invoke hostile error accessors or serialization hooks', () => {
   let accessorCalls = 0
   let serializationCalls = 0

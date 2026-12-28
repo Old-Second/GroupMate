@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { extractPlainChatText } from '../common-text-helpers.js';
 import { formatGroupWhitelistStatus, isGroupAllowedForAiFeature } from '../ai-feature-whitelist.js';
 import { resolveCognitionRuntimeConfig } from './cognition-config.js';
 import { isSensitiveCognitionText, runCognitionDigest, runPrivateCognitionDigest } from './cognition-digester.js';
@@ -41,27 +42,7 @@ function normalizeId(value) {
     return '';
 }
 function extractPlainMessageText(event) {
-    if (typeof event.raw_message === 'string' && event.raw_message.trim() !== '') {
-        const stripped = event.raw_message.replace(/\[CQ:[^\]]+\]/g, ' ').replace(/\s+/gu, ' ').trim();
-        if (stripped !== '')
-            return stripped;
-    }
-    if (Array.isArray(event.message)) {
-        const parts = [];
-        for (const seg of event.message) {
-            if (seg !== null && typeof seg === 'object' && seg.type === 'text') {
-                const text = seg.text ?? seg.data?.text;
-                if (typeof text === 'string' && text.trim() !== '')
-                    parts.push(text.trim());
-            }
-        }
-        const joined = parts.join(' ').replace(/\s+/gu, ' ').trim();
-        if (joined !== '')
-            return joined;
-    }
-    if (typeof event.msg === 'string')
-        return event.msg.replace(/\s+/gu, ' ').trim();
-    return '';
+    return extractPlainChatText(event);
 }
 function extractSpeakerName(event) {
     const sender = event.sender !== null && typeof event.sender === 'object'

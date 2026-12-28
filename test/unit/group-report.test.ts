@@ -564,6 +564,67 @@ test('scheduled report below MIN_SCHEDULED_MESSAGES skips AI, Chromium render, a
   }
 })
 
+test('GroupReportService strips nested QQ JSON cards, ignores polluted buffer fragments, filters filler stopwords, and rejects schemaVersion 2 caches', async t => {
+  const cacheDir = mkdtempSync(path.join(tmpdir(), 'groupmate-report-json-'))
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
+  const yMs = Date.parse('2026-12-21T06:00:00.000Z')
+  const rawJsonCq = '[CQ:json,data={"app":"com.tencent.miniapp_01","ver":"1.0","prompt":"[QQ小程序]分享","config":{"autosize":1,"ctime":123,"forward":1,"height":100,"token":"abc","type":"normal","width":200}}]'
+
+  // 1. Structured non-text json segment must not fall through to raw_message
+  const history = [
+    { user_id: 101, sender: { nickname: '甲' }, message: [{ type: 'json', data: { data: '{"app":"x"}' } }], raw_message: rawJsonCq, time: Math.floor(yMs / 1000) },
+    { user_id: 102, sender: { nickname: '乙' }, message: [], raw_message: rawJsonCq, time: Math.floor((yMs + 1000) / 1000) },
+    { user_id: 101, sender: { nickname: '甲' }, raw_message: '今天食堂饭菜真不错', time: Math.floor((yMs + 2000) / 1000) },
+    { user_id: 102, sender: { nickname: '乙' }, raw_message: '今天食堂饭菜确实不错，都是热的', time: Math.floor((yMs + 3000) / 1000) },
+    { user_id: 101, sender: { nickname: '甲' }, raw_message: '都是热的挺好吃', time: Math.floor((yMs + 4000) / 1000) }
+  ]
+  const service = new GroupReportService({
+    redis: new MemoryRedis(),
+    cacheDir,
+    config: () => ({ groupReportEnabled: true }),
+    now: () => Date.parse('2026-12-21T16:10:00.000Z'),
+    cooldownMs: 0,
+    enableScheduler: false,
+    renderImage: async () => null
+  })
+  const generated = await service.generateReport({ groupId: '90002', groupName: '测试群', targetDay: '2026-12-21', history })
+  assert.ok(generated !== null)
+  const kwList = generated.stats.topKeywords.map(k => k.word)
+  for (const polluted of ['prompt', 'autosize', 'forward', 'config', 'height', 'normal', 'token', 'width', 'type', 'ver', 'ctime', '都是']) {
+    assert.equal(kwList.includes(polluted), false, `unexpected keyword leaked: ${polluted}`)
+  }
+  assert.equal(generated.stats.totalMessages, 3)
+
+  // 2. Retroactive dirty buffer fragments are skipped by extractReportKeywords
+  const dirtyStats = computeGroupReportStats('2026-12-21', [
+    { userId: '1', speakerName: '甲', text: '分享","config":{"autosize":1,"ctime":123,"forward":1,"token":"abc","width":200}}', timestampMs: yMs },
+    { userId: '2', speakerName: '乙', text: '分享","config":{"autosize":1,"ctime":123,"forward":1,"token":"abc","width":200}}', timestampMs: yMs + 1000 },
+    { userId: '1', speakerName: '甲', text: '晚上打 羽毛球', timestampMs: yMs + 2000 },
+    { userId: '2', speakerName: '乙', text: '我也打 羽毛球', timestampMs: yMs + 3000 }
+  ])
+  const dirtyKw = dirtyStats.topKeywords.map(k => k.word)
+  assert.equal(dirtyKw.includes('autosize'), false)
+  assert.equal(dirtyKw.includes('config'), false)
+  assert.ok(dirtyKw.includes('羽毛球'))
+
+  // 3. schemaVersion 2 cache is rejected in favor of schemaVersion 3
+  const { mkdirSync, writeFileSync } = await import('node:fs')
+  const legacyDir = path.join(cacheDir, '90003')
+  mkdirSync(legacyDir, { recursive: true })
+  writeFileSync(path.join(legacyDir, '2026-12-21.json'), JSON.stringify({
+    schemaVersion: 2,
+    groupId: '90003',
+    groupName: 'test',
+    day: '2026-12-21',
+    createdAtMs: yMs,
+    stats: dirtyStats,
+    analysis: null,
+    text: 'old-v2',
+    hasImage: false
+  }))
+  assert.equal(createGroupReportCache(cacheDir).read('90003', '2026-12-21'), null)
+})
+
 test('GroupReportService resolves empty card fallback, upgrades 群友 placeholders, backfills cognition display names, and rejects schemaVersion 1 caches', async t => {
   const cacheDir = mkdtempSync(path.join(tmpdir(), 'groupmate-report-names-'))
   t.after(() => rmSync(cacheDir, { recursive: true, force: true }))

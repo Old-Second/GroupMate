@@ -4,15 +4,34 @@ import type { RunBoundaryGuard } from '../agent/run/RunBoundary.js'
 
 import type { SceneDependency } from '../agent/context/ContextDependency.js'
 
-// Live notices invalidate outstanding tickets. Eviction also fails closed; no subscriptions or timers.
-const tickets = new Map<string, { valid: boolean }>()
+// Live notices invalidate only affected actor tickets (or the whole group when
+// the bot/whole group is impacted). Eviction also fails closed; no timers.
+interface SceneTicket {
+  readonly actorId: string
+  valid: boolean
+}
+
+const MAX_GROUPS = 64
+const MAX_TICKETS_PER_GROUP = 32
+const tickets = new Map<string, Set<SceneTicket>>()
 const keyFor = (botId: string, groupId: string): string => JSON.stringify([botId, groupId])
 
-export function invalidateGroupScene (botId: string, groupId: string): void {
+export function invalidateGroupScene (botId: string, groupId: string, targetUserId?: string): void {
   const key = keyFor(botId, groupId)
-  const ticket = tickets.get(key)
-  if (ticket !== undefined) ticket.valid = false
-  tickets.delete(key)
+  const groupTickets = tickets.get(key)
+  if (groupTickets === undefined) return
+  if (targetUserId === undefined || targetUserId === '' || targetUserId === botId) {
+    for (const ticket of groupTickets) ticket.valid = false
+    tickets.delete(key)
+    return
+  }
+  for (const ticket of groupTickets) {
+    if (ticket.actorId === targetUserId) {
+      ticket.valid = false
+      groupTickets.delete(ticket)
+    }
+  }
+  if (groupTickets.size === 0) tickets.delete(key)
 }
 
 export function invalidateYunzaiGroupNotice (event: Record<string, any>): void {
@@ -22,7 +41,8 @@ export function invalidateYunzaiGroupNotice (event: Record<string, any>): void {
     !(kind === 'group' && ['decrease', 'increase', 'admin'].includes(subtype))) return
   const botId = String(event.self_id ?? event.bot?.uin ?? '')
   const groupId = String(event.group_id ?? '')
-  if (botId && groupId) invalidateGroupScene(botId, groupId)
+  const targetUserId = String(event.user_id ?? '')
+  if (botId && groupId) invalidateGroupScene(botId, groupId, targetUserId || undefined)
 }
 
 export async function captureSceneDependency (
@@ -36,19 +56,29 @@ export async function captureSceneDependency (
 
 export function sceneBoundary (bot: Record<string, any>, scene: SceneDependency): RunBoundaryGuard {
   const key = keyFor(scene.botId, scene.groupId)
-  let ticket = tickets.get(key)
-  if (ticket === undefined) {
-    if (tickets.size >= 64) {
-      const oldest = tickets.keys().next().value!
-      tickets.get(oldest)!.valid = false
-      tickets.delete(oldest)
+  let groupTickets = tickets.get(key)
+  if (groupTickets === undefined) {
+    if (tickets.size >= MAX_GROUPS) {
+      const oldestKey = tickets.keys().next().value!
+      const oldestSet = tickets.get(oldestKey)
+      if (oldestSet !== undefined) {
+        for (const t of oldestSet) t.valid = false
+      }
+      tickets.delete(oldestKey)
     }
-    ticket = { valid: true }
-    tickets.set(key, ticket)
+    groupTickets = new Set<SceneTicket>()
+    tickets.set(key, groupTickets)
   } else {
     tickets.delete(key)
-    tickets.set(key, ticket)
+    tickets.set(key, groupTickets)
   }
+  if (groupTickets.size >= MAX_TICKETS_PER_GROUP) {
+    const oldestTicket = groupTickets.values().next().value!
+    oldestTicket.valid = false
+    groupTickets.delete(oldestTicket)
+  }
+  const ticket: SceneTicket = { actorId: scene.actorId, valid: true }
+  groupTickets.add(ticket)
   return async (_boundary, signal) => {
     if (!ticket.valid) throw changedContextError()
     const current = await captureSceneDependency(bot, scene.botId, scene.groupId, scene.actorId, signal)
