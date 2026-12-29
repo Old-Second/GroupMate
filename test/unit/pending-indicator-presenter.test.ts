@@ -241,3 +241,96 @@ test('pending indicator dismisses once on progress paused and terminal', async (
   assert.equal(recalls, 1)
   assert.deepEqual(sent, [PENDING_INDICATOR_TEXT, '正在读取网页（步骤 1）'])
 })
+
+test('pending indicator enforces per-group cooldown across users, suppresses overlap, and backs off on rejection without retrying', async () => {
+  assert.throws(() => new PendingIndicatorPresenter({ cooldownMs: -1 }), TypeError)
+  assert.throws(() => new PendingIndicatorPresenter({ cooldownMs: 3_600_001 }), TypeError)
+  assert.throws(() => new PendingIndicatorPresenter({ failureBackoffMs: -1 }), TypeError)
+  assert.throws(() => new PendingIndicatorPresenter({ failureBackoffMs: 3_600_001 }), TypeError)
+
+  let clock = 10_000
+  const delivered: string[] = []
+  const failures: string[] = []
+  let mode: 'sent' | 'rejected' = 'sent'
+
+  const makePort = (groupId: string, userId?: string): YunzaiOutboundPort => ({
+    target: Object.freeze({
+      botId: 'bot-1',
+      scope: userId === undefined
+        ? Object.freeze({ kind: 'group' as const, groupId })
+        : Object.freeze({ kind: 'group_user' as const, groupId, userId })
+    }),
+    deliver: async (part, attempt) => {
+      delivered.push(`${groupId}:${userId ?? '*'}:${attempt}`)
+      if (mode === 'rejected') {
+        return Object.freeze({ kind: 'rejected', media: part.media, attempt, code: 'host_rejected' }) as never
+      }
+      return Object.freeze({
+        kind: 'sent', media: part.media, attempt, receipt: receipt(`msg-${delivered.length}`)
+      }) as never
+    },
+    recall: async () => Object.freeze({ kind: 'recalled' })
+  })
+
+  const presenter = new PendingIndicatorPresenter({
+    cooldownMs: 90_000,
+    failureBackoffMs: 300_000,
+    now: () => clock,
+    setTimer: (() => 1 as unknown as ReturnType<typeof setTimeout>) as unknown as typeof setTimeout,
+    clearTimer: (() => undefined) as typeof clearTimeout,
+    onDeliveryFailure: failure => { failures.push(`${failure.runRef}:${failure.resultCode}`) }
+  })
+  const profile = ordinaryProfile({ forcePicture: false, quoteCurrentRequest: false })
+
+  // Same group across two different group_user actors shares one cooldown window
+  assert.notEqual(await presenter.show({ runRef: 'r1', outbound: makePort('g1', 'u1'), profile, enabled: true }), null)
+  clock += 10_000
+  assert.equal(await presenter.show({ runRef: 'r2', outbound: makePort('g1', 'u2'), profile, enabled: true }), null)
+
+  // Different group is unaffected
+  assert.notEqual(await presenter.show({ runRef: 'r3', outbound: makePort('g2', 'u1'), profile, enabled: true }), null)
+
+  // After cooldown elapses, group 1 can send again
+  clock = 100_000
+  assert.notEqual(await presenter.show({ runRef: 'r4', outbound: makePort('g1', 'u1'), profile, enabled: true }), null)
+  assert.deepEqual(delivered, ['g1:u1:1', 'g2:u1:1', 'g1:u1:1'])
+
+  // Rejection makes only 1 attempt (no retry) and triggers failureBackoffMs
+  mode = 'rejected'
+  clock = 200_000
+  assert.equal(await presenter.show({ runRef: 'r5', outbound: makePort('g1', 'u1'), profile, enabled: true }), null)
+  assert.equal(delivered.length, 4)
+  assert.deepEqual(failures, ['r5:rejected'])
+
+  // Still suppressed inside failureBackoffMs even past cooldownMs
+  mode = 'sent'
+  clock = 350_000
+  assert.equal(await presenter.show({ runRef: 'r6', outbound: makePort('g1', 'u2'), profile, enabled: true }), null)
+  assert.equal(delivered.length, 4)
+
+  // Recovers once failureBackoffMs expires
+  clock = 500_000
+  assert.notEqual(await presenter.show({ runRef: 'r7', outbound: makePort('g1', 'u2'), profile, enabled: true }), null)
+  assert.equal(delivered.length, 5)
+
+  // Concurrent overlapping calls in the same group deliver only once
+  let release!: () => void
+  let overlapCalls = 0
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const slowPort: YunzaiOutboundPort = {
+    target: Object.freeze({ botId: 'bot-1', scope: Object.freeze({ kind: 'group', groupId: 'g3' }) }),
+    deliver: async (part, attempt) => {
+      overlapCalls += 1
+      await gate
+      return Object.freeze({ kind: 'sent', media: part.media, attempt, receipt: receipt('overlap-1') }) as never
+    },
+    recall: async () => Object.freeze({ kind: 'recalled' })
+  }
+  const p1 = presenter.show({ runRef: 'o1', outbound: slowPort, profile, enabled: true })
+  const p2 = presenter.show({ runRef: 'o2', outbound: slowPort, profile, enabled: true })
+  release()
+  const [h1, h2] = await Promise.all([p1, p2])
+  assert.equal(overlapCalls, 1)
+  assert.notEqual(h1, null)
+  assert.equal(h2, null)
+})

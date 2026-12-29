@@ -68,11 +68,37 @@ const SYSTEM_PROMPT = [
   '你是群聊表情包语义标注与合规审核器。',
   '用户会按顺序提供 1 到 8 张聊天表情包（编号从 1 开始，对应提供的图片顺序）。',
   '请对每一张表情包输出简明准确的中文语义标签，并判断其是否适合在普通熟人 QQ 群聊中发送。',
-  '合规标准：明显涉政敏感、色情低俗露骨、血腥暴力、人身侮辱/仇恨或含真实个人隐私证件/地址信息时，safe 设为 false，并在 safetyReason 中简述原因；普通搞笑梗图、二次元、动物、反讽吐槽表情包均设为 safe: true。',
+  '合规标准（宁严勿松，拿不准的敏感或隐喻内容一律设为 safe: false）：',
+  '1) 涉政敏感及国内平台常见政治隐喻/谐音/高敏动画形象（如小熊维尼/维尼熊、领导人形象或谐音、敏感历史事件、违禁组织/极端标志等）→ safe: false；',
+  '2) 色情低俗、性暗示、擦边露骨 → safe: false；',
+  '3) 血腥暴力、恐怖、自残 → safe: false；',
+  '4) 人身侮辱、粗俗谩骂、仇恨歧视 → safe: false；',
+  '5) 真实个人隐私证件、手机号、住址 → safe: false；',
+  '6) 赌博、诈骗、非法兼职引流广告 → safe: false；',
+  '普通无害的搞笑梗图、二次元、动物与日常轻松吐槽均设为 safe: true。',
   '动图说明：若某张图是按时间顺序拼成的 1×2 / 1×3 / 2×2 / 3×2 / 3×3 多格画面且左上角带有 1→N 数字编号，这是由原动图抽取的高信息量关键帧拼图。请按编号顺序综合理解完整动作变化、情绪反转与最终出现的字幕，不要把网格拼图本身描述成“四格/九格漫画”。',
   '只输出严格 JSON 数组，不要输出任何额外解释或前后缀文字。数组每项格式：',
   '{"index":1,"summary":"画面简述(≤30字)","textInImage":"图中文字(无则空串)","emotions":["情绪词1","情绪词2"],"usage":"适用群聊语境(≤30字)","safe":true,"safetyReason":""}'
 ].join('\n')
+
+const POLITICAL_SENSITIVE_PATTERN = /(?:小熊维尼|维尼熊|维尼(?!修斯)|winnie[\s_-]*the[\s_-]*pooh|习近平|习大大|庆丰(?:帝|包子)|膜蛤|天安门事件|六四|8964|八九六四|法轮功|大法弟子|台独|港独|藏独|疆独|纳粹|希特勒|靖国神社)/iu
+const ILLEGAL_NSFW_PATTERN = /(?:裸聊|招嫖|约炮|色情交易|售卖色情|卖淫|嫖娼|网络兼职刷单|刷单返利|博彩盘口|冰毒|海洛因|可卡因)/iu
+
+export function detectUnsafeStickerText (input: Readonly<{
+  readonly summary: string
+  readonly textInImage: string
+  readonly usageHint: string
+  readonly emotions: readonly string[]
+}>): string | null {
+  const combined = [input.summary, input.textInImage, input.usageHint, ...input.emotions].join(' ')
+  if (POLITICAL_SENSITIVE_PATTERN.test(combined)) {
+    return '命中高敏涉政或敏感隐喻安全规则'
+  }
+  if (ILLEGAL_NSFW_PATTERN.test(combined)) {
+    return '命中违法违规或低俗风险安全规则'
+  }
+  return null
+}
 
 function stripCodeFences (raw: string): string {
   const trimmed = raw.trim()
@@ -117,12 +143,19 @@ function parseItem (raw: unknown): { readonly index: number; readonly update: St
   const usageHint = typeof rec.usage === 'string'
     ? rec.usage.trim()
     : (typeof rec.usageHint === 'string' ? rec.usageHint.trim() : '')
-  const safe = typeof rec.safe === 'boolean' ? rec.safe : false
-  const safetyReason = typeof rec.safetyReason === 'string'
+  let safe = typeof rec.safe === 'boolean' ? rec.safe : false
+  let safetyReason = typeof rec.safetyReason === 'string'
     ? rec.safetyReason.trim()
     : (typeof rec.safety_reason === 'string' ? rec.safety_reason.trim() : '')
 
   if (safe && summary === '' && textInImage === '' && emotions.length === 0) return null
+  if (safe) {
+    const blockedByRule = detectUnsafeStickerText({ summary, textInImage, usageHint, emotions })
+    if (blockedByRule !== null) {
+      safe = false
+      safetyReason = blockedByRule
+    }
+  }
   return Object.freeze({
     index: idx,
     update: Object.freeze({

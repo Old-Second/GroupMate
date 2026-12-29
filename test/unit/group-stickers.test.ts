@@ -37,6 +37,7 @@ import { StickerService, formatTurnStickerCandidates } from '../../src/runtime/s
 import {
   DEFAULT_STICKER_TAG_TIMEOUT_MS,
   MAX_ANIMATED_CHUNK_IMAGES,
+  detectUnsafeStickerText,
   tagStickerBatch
 } from '../../src/runtime/stickers/sticker-tagger.js'
 import { createYunzaiAgentServiceBridge } from '../../src/runtime/agent-service-bridge.js'
@@ -1708,6 +1709,63 @@ test('tagStickerBatch caps animated storyboard chunks to 2 images and scales hig
     const staticResults = await tagStickerBatch(staticRecords.slice(0, 2), port)
     assert.equal(staticResults.filter(r => r.ok).length, 2)
     assert.equal(calls[0]?.maxOutputTokens, 2_048)
+  } finally {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('detectUnsafeStickerText and tagStickerBatch fail closed on sensitive metaphors without blocking benign memes', async () => {
+  assert.ok(detectUnsafeStickerText({ summary: '小熊维尼灵魂出窍', textInImage: '', emotions: [], usageHint: '' }))
+  assert.ok(detectUnsafeStickerText({ summary: '维尼坐在地上', textInImage: '', emotions: [], usageHint: '' }))
+  assert.ok(detectUnsafeStickerText({ summary: 'Winnie the Pooh dancing', textInImage: '', emotions: [], usageHint: '' }))
+  assert.ok(detectUnsafeStickerText({ summary: '宣传海报', textInImage: '网络兼职刷单日结', emotions: [], usageHint: '' }))
+
+  assert.equal(detectUnsafeStickerText({ summary: '可爱棕色小熊玩偶发呆', textInImage: '', emotions: ['呆萌'], usageHint: '卖萌' }), null)
+  assert.equal(detectUnsafeStickerText({ summary: '猫猫认真读书', textInImage: '好好学习复习', emotions: ['加油'], usageHint: '催学习' }), null)
+  assert.equal(detectUnsafeStickerText({ summary: '球星维尼修斯踢球庆祝', textInImage: '', emotions: ['兴奋'], usageHint: '聊足球' }), null)
+  assert.equal(detectUnsafeStickerText({ summary: '柴犬指点画面', textInImage: '八嘎呀路', emotions: ['吐槽'], usageHint: '玩梗' }), null)
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'gm-sticker-safety-'))
+  const store = new StickerStore(path.join(dir, 'stickers.sqlite'), path.join(dir, 'blobs'))
+  try {
+    const pngBytes1 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 1])
+    const pngBytes2 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 2])
+    const r1 = store.recordSighting({
+      sha256: 'a'.repeat(64), ext: 'png', mimeType: 'image/png', byteSize: pngBytes1.length,
+      groupId: '1', sourceUrl: '', minSightings: 1, nowMs: 1_000
+    })
+    const r2 = store.recordSighting({
+      sha256: 'b'.repeat(64), ext: 'png', mimeType: 'image/png', byteSize: pngBytes2.length,
+      groupId: '1', sourceUrl: '', minSightings: 1, nowMs: 1_000
+    })
+    const rec1 = store.getById(r1.id)!
+    const rec2 = store.getById(r2.id)!
+    writeFileSync(store.blobPathFor(rec1), pngBytes1)
+    writeFileSync(store.blobPathFor(rec2), pngBytes2)
+
+    const results = await tagStickerBatch([rec1, rec2], {
+      adapter: {
+        complete: async () => ({
+          text: JSON.stringify([
+            { index: 1, summary: '小熊维尼低头坐着灵魂出窍', textInImage: '', emotions: ['搞笑'], usage: '灵魂出窍', safe: true, safetyReason: '' },
+            { index: 2, summary: '可爱棕色小熊玩偶发呆', textInImage: '加油学习', emotions: ['呆萌'], usage: '卖萌', safe: true, safetyReason: '' }
+          ]),
+          toolCalls: [],
+          finishReason: 'stop'
+        })
+      },
+      model: () => 'fixture-model',
+      resolveBlobPath: rec => store.blobPathFor(rec)
+    })
+
+    assert.equal(results.length, 2)
+    assert.equal(results[0]?.ok, true)
+    assert.equal(results[0]?.update?.safe, false)
+    assert.equal(results[0]?.update?.safetyReason, '命中高敏涉政或敏感隐喻安全规则')
+    assert.equal(results[1]?.ok, true)
+    assert.equal(results[1]?.update?.safe, true)
+    assert.equal(results[1]?.update?.safetyReason, '')
   } finally {
     store.close()
     rmSync(dir, { recursive: true, force: true })
