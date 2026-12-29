@@ -1,7 +1,19 @@
 import { extractPlainChatText } from '../common-text-helpers.js';
-const DETACH_SYMBOL = Symbol.for('groupmate.hostGroupMessageObserverDetach');
+// Track active detach callbacks in a WeakMap keyed by host Bot instead of setting a Symbol
+// property on Bot: TRSS-Yunzai wraps global.Bot in a Proxy whose `get` trap stringifies
+// missing keys (`不存在 Bot.${prop}`), which throws TypeError on Symbol reads.
+const DETACH_MAP_KEY = Symbol.for('groupmate.hostGroupMessageObserverDetachMap');
 const MAX_DEDUP_ENTRIES = 2_048;
 const DEDUP_TTL_MS = 60_000;
+function getDetachMap() {
+    const host = globalThis;
+    const existing = host[DETACH_MAP_KEY];
+    if (existing instanceof WeakMap)
+        return existing;
+    const created = new WeakMap();
+    host[DETACH_MAP_KEY] = created;
+    return created;
+}
 function normalizeId(value) {
     if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
         return String(value);
@@ -185,8 +197,9 @@ export function createGroupMessageObserverHub(options) {
             }
         }
         catch { /* best-effort listener detach during shutdown or reload */ }
-        if (bot[DETACH_SYMBOL] === detach) {
-            delete bot[DETACH_SYMBOL];
+        const detachMap = getDetachMap();
+        if (detachMap.get(bot) === detach) {
+            detachMap.delete(bot);
         }
     };
     const attach = () => {
@@ -196,16 +209,18 @@ export function createGroupMessageObserverHub(options) {
         const bot = rawBot;
         if (typeof bot.on !== 'function')
             return false;
-        if (typeof bot[DETACH_SYMBOL] === 'function') {
+        const detachMap = getDetachMap();
+        const priorDetach = detachMap.get(bot);
+        if (priorDetach !== undefined) {
             try {
-                bot[DETACH_SYMBOL]();
+                priorDetach();
             }
             catch { /* ignore stale detach failure during hot reload */ }
         }
         if (attachedBot !== null)
             detach();
         bot.on('message.group', handleRawGroupMessage);
-        bot[DETACH_SYMBOL] = detach;
+        detachMap.set(bot, detach);
         attachedBot = bot;
         options.logger?.info(Object.freeze({ event: 'groupmate.host.group_observer', attached: true }));
         return true;

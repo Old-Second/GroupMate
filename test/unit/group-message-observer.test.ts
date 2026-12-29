@@ -200,3 +200,36 @@ test('group message observer supports non-EventEmitter fallback, hot-reload repl
   assert.deepEqual(replyArgs, [[[{ type: 'reply', id: 99 }, 'ok']]])
   isolatedHub.detach()
 })
+
+test('group message observer works with a TRSS-Yunzai-style Proxy Bot that throws on Symbol property access', () => {
+  const emitter = new EventEmitter()
+  const proxiedBot = new Proxy(emitter, {
+    get (target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver)
+      if (value !== undefined) return value
+      // Mirrors TRSS-Yunzai lib/bot.js:106 (`不存在 Bot.${prop}`)
+      throw new TypeError(`Cannot convert a ${typeof prop} value to a string`)
+    }
+  })
+
+  let hits = 0
+  let hits2 = 0
+  const hub1 = createGroupMessageObserverHub({
+    hostBot: () => proxiedBot,
+    segment: () => ({}),
+    onSticker: () => { hits += 1 }
+  })
+  const hub2 = createGroupMessageObserverHub({
+    hostBot: () => proxiedBot,
+    segment: () => ({}),
+    onSticker: () => { hits2 += 1 }
+  })
+
+  assert.equal(hub1.attach(), true)
+  assert.equal(hub2.attach(), true)
+  emitter.emit('message.group', { post_type: 'message', message_type: 'group', group_id: 1, message_id: 500 })
+  assert.equal(hits, 0)
+  assert.equal(hits2, 1)
+  hub2.detach()
+  assert.equal(emitter.listenerCount('message.group'), 0)
+})
