@@ -10,6 +10,7 @@ export interface GroupMessageObserverOptions {
   readonly onCognition?: (event: unknown) => void
   readonly onAtMe?: (event: unknown) => void
   readonly onWebPreview?: (input: WebPreviewAutoInput) => Promise<void> | void
+  readonly onGroupNotice?: (event: unknown) => void
   readonly now?: () => number
   readonly logger?: Readonly<{ info(msg: unknown): void }>
 }
@@ -112,6 +113,7 @@ export function createGroupMessageObserverHub (
   const seenObjects = new WeakMap<object, Set<GroupObserverChannel>>()
   const seenKeys = new Map<string, number>()
   let attachedBot: HostEventEmitterLike | null = null
+  let noticeAttached = false
 
   const pruneSeenKeys = (nowMs: number): void => {
     for (const [key, ts] of seenKeys) {
@@ -208,15 +210,26 @@ export function createGroupMessageObserverHub (
     void observeWebPreview(autoInput).catch(() => undefined)
   }
 
+  const handleRawGroupNotice = (event: unknown): void => {
+    if (options.onGroupNotice === undefined || event === null || typeof event !== 'object') return
+    try {
+      options.onGroupNotice(event)
+    } catch { /* passive side channel must never break host or sibling observers */ }
+  }
+
   const detach = (): void => {
     const bot = attachedBot
     if (bot === null) return
     attachedBot = null
+    const detachNotice = noticeAttached
+    noticeAttached = false
     try {
       if (typeof bot.off === 'function') {
         bot.off('message.group', handleRawGroupMessage)
+        if (detachNotice) bot.off('notice.group', handleRawGroupNotice)
       } else if (typeof bot.removeListener === 'function') {
         bot.removeListener('message.group', handleRawGroupMessage)
+        if (detachNotice) bot.removeListener('notice.group', handleRawGroupNotice)
       }
     } catch { /* best-effort listener detach during shutdown or reload */ }
     const detachMap = getDetachMap()
@@ -239,6 +252,10 @@ export function createGroupMessageObserverHub (
     }
     if (attachedBot !== null) detach()
     bot.on('message.group', handleRawGroupMessage)
+    if (options.onGroupNotice !== undefined) {
+      bot.on('notice.group', handleRawGroupNotice)
+      noticeAttached = true
+    }
     detachMap.set(bot, detach)
     attachedBot = bot
     options.logger?.info(Object.freeze({ event: 'groupmate.host.group_observer', attached: true }))

@@ -50,6 +50,7 @@ import { createHostBilling, type HostBillingDependencies } from './host-billing.
 import { createHostBotRegistry } from './host-bot-registry.js'
 import { createHostBrowserRenderPorts, createHostPictureRenderer, type HostPictureRendererDependencies } from './host-browser-picture.js'
 import { createGroupMessageObserverHub } from './group-message-observer.js'
+import { invalidateYunzaiGroupNotice } from '../SceneBoundary.js'
 import { collectEventImageUrls, createHostChatPolicy } from './host-chat-policy.js'
 import {
   projectBymPolicySnapshot,
@@ -402,6 +403,7 @@ export async function bootstrapGroupMateHost (
     onWebPreview: async input => {
       await webPreviewService?.observeGroupMessage(input)
     },
+    onGroupNotice: event => invalidateYunzaiGroupNotice(event as Record<string, any>),
     logger: runtimeLogger
   })
 

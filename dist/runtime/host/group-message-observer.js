@@ -82,6 +82,7 @@ export function createGroupMessageObserverHub(options) {
     const seenObjects = new WeakMap();
     const seenKeys = new Map();
     let attachedBot = null;
+    let noticeAttached = false;
     const pruneSeenKeys = (nowMs) => {
         for (const [key, ts] of seenKeys) {
             if (nowMs - ts > DEDUP_TTL_MS)
@@ -183,17 +184,31 @@ export function createGroupMessageObserverHub(options) {
         });
         void observeWebPreview(autoInput).catch(() => undefined);
     };
+    const handleRawGroupNotice = (event) => {
+        if (options.onGroupNotice === undefined || event === null || typeof event !== 'object')
+            return;
+        try {
+            options.onGroupNotice(event);
+        }
+        catch { /* passive side channel must never break host or sibling observers */ }
+    };
     const detach = () => {
         const bot = attachedBot;
         if (bot === null)
             return;
         attachedBot = null;
+        const detachNotice = noticeAttached;
+        noticeAttached = false;
         try {
             if (typeof bot.off === 'function') {
                 bot.off('message.group', handleRawGroupMessage);
+                if (detachNotice)
+                    bot.off('notice.group', handleRawGroupNotice);
             }
             else if (typeof bot.removeListener === 'function') {
                 bot.removeListener('message.group', handleRawGroupMessage);
+                if (detachNotice)
+                    bot.removeListener('notice.group', handleRawGroupNotice);
             }
         }
         catch { /* best-effort listener detach during shutdown or reload */ }
@@ -220,6 +235,10 @@ export function createGroupMessageObserverHub(options) {
         if (attachedBot !== null)
             detach();
         bot.on('message.group', handleRawGroupMessage);
+        if (options.onGroupNotice !== undefined) {
+            bot.on('notice.group', handleRawGroupNotice);
+            noticeAttached = true;
+        }
         detachMap.set(bot, detach);
         attachedBot = bot;
         options.logger?.info(Object.freeze({ event: 'groupmate.host.group_observer', attached: true }));

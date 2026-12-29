@@ -1,7 +1,69 @@
 const DEFAULT_MEMBER_LOOKUP_TIMEOUT_MS = 2_500;
 const DEFAULT_MEMBER_LOOKUP_RETRIES = 1;
 const RETRY_DELAY_MS = 50;
+const MAX_MEMBER_CACHE_TTL_MS = 60_000;
+const MAX_CACHED_MEMBERS_PER_BOT = 512;
+const MAX_INVALIDATION_ENTRIES = 1_024;
 const NOT_FOUND_MESSAGE_PATTERN = /not\s*found|member.*not|不存在|不在.*群|未加入/iu;
+let invalidationSeq = 0;
+let globalInvalidatedSeq = 0;
+const groupInvalidatedSeq = new Map();
+const memberInvalidatedSeq = new Map();
+const botStates = new WeakMap();
+function recordInvalidationSeq(map, key, seq) {
+    if (map.has(key))
+        map.delete(key);
+    map.set(key, seq);
+    while (map.size > MAX_INVALIDATION_ENTRIES) {
+        const oldest = map.entries().next();
+        if (oldest.done)
+            break;
+        const [oldestKey, oldestSeq] = oldest.value;
+        map.delete(oldestKey);
+        globalInvalidatedSeq = Math.max(globalInvalidatedSeq, oldestSeq);
+    }
+}
+function currentInvalidationSeq(groupId, userId) {
+    return Math.max(globalInvalidatedSeq, groupInvalidatedSeq.get(groupId) ?? 0, memberInvalidatedSeq.get(JSON.stringify([groupId, userId])) ?? 0);
+}
+export function invalidateGroupMemberCache(groupId, userId) {
+    if (groupId === '')
+        return;
+    invalidationSeq += 1;
+    if (userId === undefined || userId === '') {
+        recordInvalidationSeq(groupInvalidatedSeq, groupId, invalidationSeq);
+    }
+    else {
+        recordInvalidationSeq(memberInvalidatedSeq, JSON.stringify([groupId, userId]), invalidationSeq);
+    }
+}
+function stateForBot(bot) {
+    let state = botStates.get(bot);
+    if (state === undefined) {
+        state = { cache: new Map(), inFlight: new Map() };
+        botStates.set(bot, state);
+    }
+    return state;
+}
+function storeCachedMember(cache, key, entry) {
+    if (cache.has(key))
+        cache.delete(key);
+    cache.set(key, entry);
+    while (cache.size > MAX_CACHED_MEMBERS_PER_BOT) {
+        const oldestKey = cache.keys().next().value;
+        if (oldestKey === undefined)
+            break;
+        cache.delete(oldestKey);
+    }
+}
+function normalizeMaxAgeMs(value) {
+    if (value === undefined || !Number.isFinite(value) || value <= 0)
+        return 0;
+    return Math.min(Math.trunc(value), MAX_MEMBER_CACHE_TTL_MS);
+}
+function isAbortError(error) {
+    return error instanceof Error && error.name === 'AbortError';
+}
 function isDefiniteNotFound(raw) {
     const retcode = raw.retcode;
     if (retcode === 100 || retcode === 1200 || retcode === 1400)
@@ -106,14 +168,35 @@ async function attemptCurrentGroupMemberResult(bot, groupId, userId, signal, tim
         signal.removeEventListener('abort', abort);
     }
 }
-/** An execution boundary never falls back to the event or a member-list cache. */
-export async function currentGroupMemberResult(bot, groupId, userId, signal, options) {
-    const timeoutMs = Number.isFinite(options?.timeoutMs) && (options?.timeoutMs ?? 0) > 0
-        ? Math.trunc(options.timeoutMs)
-        : DEFAULT_MEMBER_LOOKUP_TIMEOUT_MS;
-    const retries = Number.isSafeInteger(options?.retries) && (options?.retries ?? -1) >= 0
-        ? options.retries
-        : DEFAULT_MEMBER_LOOKUP_RETRIES;
+async function awaitWithCallerSignal(entry, signal) {
+    if (signal.aborted)
+        throw new DOMException('operation was aborted', 'AbortError');
+    entry.waiters += 1;
+    let aborted = false;
+    const onAbort = () => {
+        aborted = true;
+    };
+    try {
+        const result = await Promise.race([
+            entry.promise,
+            new Promise((_resolve, reject) => {
+                signal.addEventListener('abort', () => {
+                    onAbort();
+                    reject(new DOMException('operation was aborted', 'AbortError'));
+                }, { once: true });
+            })
+        ]);
+        if (signal.aborted || aborted)
+            throw new DOMException('operation was aborted', 'AbortError');
+        return result;
+    }
+    finally {
+        entry.waiters -= 1;
+        if (entry.waiters === 0)
+            entry.controller.abort('all_waiters_aborted');
+    }
+}
+async function runLookupRetries(bot, groupId, userId, signal, timeoutMs, retries) {
     for (let attempt = 0; attempt <= retries; attempt += 1) {
         const { result, retryable } = await attemptCurrentGroupMemberResult(bot, groupId, userId, signal, timeoutMs);
         if (!retryable || attempt >= retries)
@@ -121,6 +204,85 @@ export async function currentGroupMemberResult(bot, groupId, userId, signal, opt
         await waitRetryDelay(RETRY_DELAY_MS, signal);
     }
     return Object.freeze({ kind: 'unavailable' });
+}
+/**
+ * By default (`maxAgeMs = 0`) every non-coalesced call performs a live uncached host RPC
+ * (`no_cache: true`) and never falls back to member-list caches. Callers that opt into a
+ * bounded `maxAgeMs` still fail closed on notice invalidation or clock rewind.
+ */
+export async function currentGroupMemberResult(bot, groupId, userId, signal, options) {
+    if (signal.aborted)
+        throw new DOMException('operation was aborted', 'AbortError');
+    const timeoutMs = Number.isFinite(options?.timeoutMs) && (options?.timeoutMs ?? 0) > 0
+        ? Math.trunc(options.timeoutMs)
+        : DEFAULT_MEMBER_LOOKUP_TIMEOUT_MS;
+    const retries = Number.isSafeInteger(options?.retries) && (options?.retries ?? -1) >= 0
+        ? options.retries
+        : DEFAULT_MEMBER_LOOKUP_RETRIES;
+    const maxAgeMs = normalizeMaxAgeMs(options?.maxAgeMs);
+    const now = options?.now ?? Date.now;
+    const minValidSeq = currentInvalidationSeq(groupId, userId);
+    const hasBotObject = bot !== null && typeof bot === 'object';
+    if (!hasBotObject) {
+        return await runLookupRetries(bot, groupId, userId, signal, timeoutMs, retries);
+    }
+    const state = stateForBot(bot);
+    const key = JSON.stringify([groupId, userId]);
+    if (maxAgeMs > 0) {
+        const cached = state.cache.get(key);
+        if (cached !== undefined) {
+            const elapsed = now() - cached.verifiedAtMs;
+            if (cached.seq >= minValidSeq && elapsed >= 0 && elapsed <= maxAgeMs) {
+                state.cache.delete(key);
+                state.cache.set(key, cached);
+                return Object.freeze({ kind: 'found', member: cached.member });
+            }
+            state.cache.delete(key);
+        }
+    }
+    const existing = state.inFlight.get(key);
+    if (existing !== undefined &&
+        existing.startSeq >= minValidSeq &&
+        existing.timeoutMs === timeoutMs &&
+        existing.retries === retries &&
+        !existing.controller.signal.aborted) {
+        try {
+            return await awaitWithCallerSignal(existing, signal);
+        }
+        catch (error) {
+            if (signal.aborted || !isAbortError(error))
+                throw error;
+        }
+    }
+    const startSeq = invalidationSeq;
+    const sharedController = new AbortController();
+    const entry = {
+        startSeq,
+        timeoutMs,
+        retries,
+        controller: sharedController,
+        waiters: 0,
+        promise: undefined
+    };
+    const promise = runLookupRetries(bot, groupId, userId, sharedController.signal, timeoutMs, retries)
+        .then(result => {
+        if (result.kind === 'found' && currentInvalidationSeq(groupId, userId) <= startSeq) {
+            storeCachedMember(state.cache, key, {
+                member: result.member,
+                verifiedAtMs: now(),
+                seq: startSeq
+            });
+        }
+        return result;
+    })
+        .finally(() => {
+        if (state.inFlight.get(key) === entry)
+            state.inFlight.delete(key);
+    });
+    promise.catch(() => undefined);
+    Object.assign(entry, { promise });
+    state.inFlight.set(key, entry);
+    return await awaitWithCallerSignal(entry, signal);
 }
 export async function currentGroupMember(bot, groupId, userId, signal, options) {
     const result = await currentGroupMemberResult(bot, groupId, userId, signal, options);

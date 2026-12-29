@@ -1,4 +1,4 @@
-import { currentGroupMember } from '../CurrentGroupMember.js'
+import { currentGroupMember, type GroupMemberLookupOptions } from '../CurrentGroupMember.js'
 import { AgentError } from '../../agent/contracts/error.js'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -118,6 +118,7 @@ export interface YunzaiToolRuntimeBridgeOptions {
   ) => Promise<ToolResource>
   readonly segment: () => YunzaiRecord
   readonly outboundFactory?: YunzaiOutboundPortFactory
+  readonly memberFreshnessMs?: number
   readonly logger?: {
     info?(event: Readonly<Record<string, unknown>>): void
     warn?(message: string): void
@@ -131,7 +132,7 @@ interface YunzaiToolCapture {
   readonly initialFacts: ToolRuntimeFacts
   readonly intent: ReturnType<typeof extractIntentEvidence>
   readonly pictures?: ReturnType<typeof currentPictures>
-  readonly refreshFacts: (target: ToolTarget, signal: AbortSignal) => Promise<ToolRuntimeFacts>
+  readonly refreshFacts: (target: ToolTarget, signal: AbortSignal, strictLive?: boolean) => Promise<ToolRuntimeFacts>
   readonly promptAddition: string
   readonly systemAddition: string
 }
@@ -298,7 +299,8 @@ async function sourceFor (
     actorId: string
     scope: SessionAddress['scope']
   }>,
-  boundarySignal?: AbortSignal
+  boundarySignal?: AbortSignal,
+  lookupOptions?: GroupMemberLookupOptions
 ): Promise<ToolRuntimeFactsSource> {
   const botId = trustedIdentity?.botId ?? identifier(options.getBotId(event), 'bot ID')
   const actorId = trustedIdentity?.actorId ?? identifier(
@@ -313,8 +315,10 @@ async function sourceFor (
     try { members = await memberMap(event, groupId) } catch {}
   }
   const [actorMember, botMember] = boundarySignal !== undefined && groupId !== null
-    ? await Promise.all([currentGroupMember(event.bot, groupId, actorId, boundarySignal),
-      currentGroupMember(event.bot, groupId, botId, boundarySignal)])
+    ? await Promise.all([
+      currentGroupMember(event.bot, groupId, actorId, boundarySignal, lookupOptions),
+      currentGroupMember(event.bot, groupId, botId, boundarySignal, lookupOptions)
+    ])
     : [members === null ? undefined : memberFromMap(members, actorId),
       members === null ? undefined : memberFromMap(members, botId)]
   if (boundarySignal !== undefined && groupId !== null && (actorMember == null || botMember == null)) {
@@ -1302,13 +1306,18 @@ export function createYunzaiToolRuntimeBridge (
     const source = await sourceFor(options, event, masters, trustedIdentity)
     const initialFacts = await resolveToolRuntimeFacts(source, { kind: 'none' })
     ensureControl(initialFacts.botId)
-    const refreshFacts = async (target: ToolTarget, signal: AbortSignal): Promise<ToolRuntimeFacts> => {
+    const memberFreshnessMs = Number.isFinite(options.memberFreshnessMs) && (options.memberFreshnessMs ?? 0) > 0
+      ? Math.trunc(options.memberFreshnessMs!)
+      : 0
+    const refreshFacts = async (target: ToolTarget, signal: AbortSignal, strictLive = true): Promise<ToolRuntimeFacts> => {
+      const lookupOptions = (!strictLive && memberFreshnessMs > 0) ? { maxAgeMs: memberFreshnessMs } : undefined
       const currentSource = await sourceFor(
         options,
         event,
         await options.getMasterIds(),
         trustedIdentity,
-        signal
+        signal,
+        lookupOptions
       )
       return resolveToolRuntimeFacts(currentSource, target, signal)
     }
@@ -1522,7 +1531,7 @@ export function createYunzaiToolRuntimeBridge (
         runId: checkpoint.runId,
         runRef: checkpoint.runRef,
         profile,
-        facts: await captured.refreshFacts(Object.freeze({ kind: 'none' }), signal),
+        facts: await captured.refreshFacts(Object.freeze({ kind: 'none' }), signal, false),
         intent: recoveredIntent ?? captured.intent,
         pictureSource: pictureSource(checkpoint, snapshot.id, captured.pictures, persistedCapability),
         now: new Date().toISOString()
@@ -1535,7 +1544,7 @@ export function createYunzaiToolRuntimeBridge (
         runId: checkpoint.runId,
         runRef: checkpoint.runRef,
         profile,
-        facts: await captured.refreshFacts(capability.target, signal),
+        facts: await captured.refreshFacts(capability.target, signal, capability.executionClass === 'side_effect'),
         intent: recoveredIntent ?? captured.intent,
         pictureSource: pictureSource(checkpoint, snapshot.id, captured.pictures, persistedCapability),
         now: new Date().toISOString()

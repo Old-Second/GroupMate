@@ -47,6 +47,8 @@ import { createYunzaiToolRuntimeBridge } from './tools/yunzai-tool-runtime.js';
 import { PolicyFetch } from './tools/policy-fetch.js';
 import { adaptYunzaiRequest } from './yunzai-request-adapter.js';
 export { resolveConfiguredModelCapabilityOverride } from './yunzai-request-projection.js';
+const DEFAULT_BRIDGE_MEMBER_FRESHNESS_MS = 30_000;
+const DEFAULT_BRIDGE_TOOL_MEMBER_FRESHNESS_MS = 15_000;
 export class AgentServiceBridge {
     #service;
     constructor(service) {
@@ -1051,6 +1053,10 @@ export function createYunzaiAgentServiceBridge(options, dependencies) {
     };
     const memoryRecall = dependencies.personalMemoryRecallSource;
     const now = options.now ?? (() => new Date());
+    const memberFreshnessMs = Number.isFinite(options.memberFreshnessMs) && (options.memberFreshnessMs ?? -1) >= 0
+        ? Math.trunc(options.memberFreshnessMs)
+        : DEFAULT_BRIDGE_MEMBER_FRESHNESS_MS;
+    const toolMemberFreshnessMs = Math.min(memberFreshnessMs, DEFAULT_BRIDGE_TOOL_MEMBER_FRESHNESS_MS);
     const generateId = options.generateId ?? randomUUID;
     const prepared = new Map();
     const botAccess = createBotAccess(options);
@@ -1081,6 +1087,7 @@ export function createYunzaiAgentServiceBridge(options, dependencies) {
         config: options.config,
         redis: options.redis,
         outboundFactory,
+        memberFreshnessMs: toolMemberFreshnessMs,
         logger: options.logger,
         visionModel: Object.freeze({
             adapter: dependencies.modelAdapter,
@@ -1205,10 +1212,26 @@ export function createYunzaiAgentServiceBridge(options, dependencies) {
             const authority = memoryRecall?.authority === undefined ? undefined : async (refs, boundarySignal) => await memoryRecall.authority(authorityInput, refs, boundarySignal);
             let retained = inherited;
             let discardSessionHistory = legacyHistory === true && memoryRecall !== undefined;
+            const scope = request.sessionAddress.scope;
+            const nowMs = () => now().getTime();
+            const sceneLookupOptions = memberFreshnessMs > 0 ? { maxAgeMs: memberFreshnessMs, now: nowMs } : undefined;
+            const scene = scope.kind === 'private' ? undefined : await captureSceneDependency(runtime.event.bot ?? {}, request.sessionAddress.botId, scope.groupId, request.actor.userId, signal, sceneLookupOptions);
             if (retained !== undefined) {
                 try {
-                    if (retained.scene !== undefined)
-                        await sceneBoundary(runtime.event.bot ?? {}, retained.scene)('provider', signal);
+                    if (retained.scene !== undefined) {
+                        if (scene !== undefined &&
+                            retained.scene.botId === scene.botId &&
+                            retained.scene.groupId === scene.groupId &&
+                            retained.scene.actorId === scene.actorId) {
+                            if (retained.scene.botJoinedAt !== scene.botJoinedAt ||
+                                retained.scene.actorJoinedAt !== scene.actorJoinedAt) {
+                                throw changedContextError();
+                            }
+                        }
+                        else {
+                            await sceneBoundary(runtime.event.bot ?? {}, retained.scene, { now: nowMs, memberFreshnessMs })('provider', signal);
+                        }
+                    }
                     await provenMemoryContextBoundary(retained, authority)('provider', signal);
                 }
                 catch {
@@ -1228,11 +1251,13 @@ export function createYunzaiAgentServiceBridge(options, dependencies) {
                     proof = await captureMemoryContextProof(memoryContext, authority, signal);
                 }
             }
-            const scope = request.sessionAddress.scope;
-            const scene = scope.kind === 'private' ? undefined : await captureSceneDependency(runtime.event.bot ?? {}, request.sessionAddress.botId, scope.groupId, request.actor.userId, signal);
             if (proof !== undefined && scene !== undefined)
                 proof = Object.freeze({ ...proof, scene });
-            const membershipGuard = scene === undefined ? undefined : sceneBoundary(runtime.event.bot ?? {}, scene);
+            const membershipGuard = scene === undefined ? undefined : sceneBoundary(runtime.event.bot ?? {}, scene, {
+                now: nowMs,
+                memberFreshnessMs,
+                toolMemberFreshnessMs
+            });
             const value = Object.freeze({
                 discardSessionHistory,
                 binding: Object.freeze({

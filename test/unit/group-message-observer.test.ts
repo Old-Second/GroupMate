@@ -233,3 +233,29 @@ test('group message observer works with a TRSS-Yunzai-style Proxy Bot that throw
   hub2.detach()
   assert.equal(emitter.listenerCount('message.group'), 0)
 })
+
+test('group message observer attaches, isolates, and detaches raw Bot.on(notice.group) listener', () => {
+  const bot = new EventEmitter()
+  const notices: unknown[] = []
+  const hub = createGroupMessageObserverHub({
+    hostBot: () => bot,
+    segment: () => ({}),
+    onGroupNotice: event => {
+      if ((event as { boom?: boolean }).boom) throw new Error('notice boom')
+      notices.push(event)
+    }
+  })
+
+  assert.equal(hub.attach(), true)
+  assert.equal(bot.listenerCount('notice.group'), 1)
+
+  const sampleNotice = { notice_type: 'group_decrease', self_id: 1, group_id: 2, user_id: 3 }
+  bot.emit('notice.group', { boom: true })
+  bot.emit('notice.group', sampleNotice)
+  assert.deepEqual(notices, [sampleNotice])
+
+  hub.detach()
+  assert.equal(bot.listenerCount('notice.group'), 0)
+  bot.emit('notice.group', { notice_type: 'group_increase', self_id: 1, group_id: 2, user_id: 4 })
+  assert.equal(notices.length, 1)
+})

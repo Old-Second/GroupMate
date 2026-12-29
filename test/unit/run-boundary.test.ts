@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ContextItem } from '../../src/agent/context/context-item.js'
-import { currentGroupMember, currentGroupMemberResult } from '../../src/runtime/CurrentGroupMember.js'
+import {
+  currentGroupMember,
+  currentGroupMemberResult,
+  invalidateGroupMemberCache
+} from '../../src/runtime/CurrentGroupMember.js'
 import { memoryContextBoundary } from '../../src/runtime/MemoryContextBoundary.js'
 import { captureMemoryContextProof, provenMemoryContextBoundary } from '../../src/runtime/MemoryContextBoundary.js'
 import { parseContextDependencyProof } from '../../src/agent/context/ContextDependency.js'
@@ -244,4 +248,151 @@ test('sceneBoundary tolerates transient RPC failures within grace window for non
   mode = 'transient'
   invalidateYunzaiGroupNotice({ notice_type: 'group_decrease', self_id: '1', group_id: '2', user_id: '3' })
   await assert.rejects(guard('response', signal), { code: 'authorization_changed' })
+})
+
+test('concurrent member lookups coalesce into one RPC and aborting one waiter does not cancel the other', async () => {
+  let calls = 0
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const bot = {
+    sendApi: async (_action: string, params: { group_id: number; user_id: number; no_cache: boolean }) => {
+      assert.equal(params.no_cache, true)
+      calls += 1
+      await gate
+      return { status: 'ok', retcode: 0, data: { user_id: params.user_id, group_id: params.group_id, role: 'member', join_time: 100 } }
+    }
+  }
+  const c1 = new AbortController()
+  const c2 = new AbortController()
+  const p1 = currentGroupMemberResult(bot, '20', '30', c1.signal)
+  const p2 = currentGroupMemberResult(bot, '20', '30', c2.signal)
+  assert.equal(calls, 1)
+
+  c1.abort()
+  await assert.rejects(p1, { name: 'AbortError' })
+  release()
+  assert.deepEqual(await p2, {
+    kind: 'found',
+    member: { userId: '30', role: 'member', joinedAt: 100 }
+  })
+  assert.equal(calls, 1)
+})
+
+test('member cache respects maxAgeMs, rejects clock rewind, never caches failures, and evicts on notices', async () => {
+  let clock = 50_000
+  let calls = 0
+  let mode: 'found' | 'not_found' | 'unavailable' = 'found'
+  let role: 'member' | 'admin' = 'member'
+  const bot = {
+    sendApi: async (_action: string, params: { group_id: number; user_id: number; no_cache: boolean }) => {
+      assert.equal(params.no_cache, true)
+      calls += 1
+      if (mode === 'not_found') return { status: 'failed', retcode: 1200 }
+      if (mode === 'unavailable') return null
+      return { status: 'ok', retcode: 0, data: { user_id: params.user_id, group_id: params.group_id, role, join_time: 200 } }
+    }
+  }
+
+  // First strict live fetch populates cache for later freshness-window callers
+  assert.deepEqual(
+    await currentGroupMemberResult(bot, '40', '50', signal, { now: () => clock }),
+    { kind: 'found', member: { userId: '50', role: 'member', joinedAt: 200 } }
+  )
+  assert.equal(calls, 1)
+
+  // Within maxAgeMs -> cache hit
+  clock = 55_000
+  assert.deepEqual(
+    await currentGroupMemberResult(bot, '40', '50', signal, { maxAgeMs: 10_000, now: () => clock }),
+    { kind: 'found', member: { userId: '50', role: 'member', joinedAt: 200 } }
+  )
+  assert.equal(calls, 1)
+
+  // Default maxAgeMs=0 always bypasses cache
+  role = 'admin'
+  assert.deepEqual(
+    await currentGroupMemberResult(bot, '40', '50', signal, { now: () => clock }),
+    { kind: 'found', member: { userId: '50', role: 'admin', joinedAt: 200 } }
+  )
+  assert.equal(calls, 2)
+
+  // Clock rewind (elapsed < 0) refuses stale entry and fetches live
+  clock = 54_000
+  assert.deepEqual(
+    await currentGroupMemberResult(bot, '40', '50', signal, { maxAgeMs: 10_000, now: () => clock }),
+    { kind: 'found', member: { userId: '50', role: 'admin', joinedAt: 200 } }
+  )
+  assert.equal(calls, 3)
+
+  // Expiry refetches live
+  clock = 65_000
+  assert.deepEqual(
+    await currentGroupMemberResult(bot, '40', '50', signal, { maxAgeMs: 10_000, now: () => clock }),
+    { kind: 'found', member: { userId: '50', role: 'admin', joinedAt: 200 } }
+  )
+  assert.equal(calls, 4)
+
+  // Direct invalidation (even with no active scene ticket) evicts immediately
+  invalidateGroupMemberCache('40', '50')
+  assert.deepEqual(
+    await currentGroupMemberResult(bot, '40', '50', signal, { maxAgeMs: 10_000, now: () => clock }),
+    { kind: 'found', member: { userId: '50', role: 'admin', joinedAt: 200 } }
+  )
+  assert.equal(calls, 5)
+
+  // Group notice for unrelated user leaves actor cached; notice for actor or bot evicts
+  invalidateYunzaiGroupNotice({ notice_type: 'group_decrease', self_id: 'bot1', group_id: '40', user_id: '999' })
+  assert.equal((await currentGroupMemberResult(bot, '40', '50', signal, { maxAgeMs: 10_000, now: () => clock })).kind, 'found')
+  assert.equal(calls, 5)
+
+  invalidateYunzaiGroupNotice({ notice_type: 'group_admin', self_id: 'bot1', group_id: '40', user_id: '50' })
+  assert.equal((await currentGroupMemberResult(bot, '40', '50', signal, { maxAgeMs: 10_000, now: () => clock })).kind, 'found')
+  assert.equal(calls, 6)
+
+  invalidateYunzaiGroupNotice({ notice_type: 'group_decrease', self_id: 'bot1', group_id: '40', user_id: 'bot1' })
+  assert.equal((await currentGroupMemberResult(bot, '40', '50', signal, { maxAgeMs: 10_000, now: () => clock })).kind, 'found')
+  assert.equal(calls, 7)
+
+  // not_found and unavailable are never cached
+  mode = 'not_found'
+  invalidateGroupMemberCache('40')
+  assert.equal((await currentGroupMemberResult(bot, '40', '50', signal, { maxAgeMs: 10_000, now: () => clock })).kind, 'not_found')
+  assert.equal((await currentGroupMemberResult(bot, '40', '50', signal, { maxAgeMs: 10_000, now: () => clock })).kind, 'not_found')
+  assert.equal(calls, 9)
+
+  mode = 'unavailable'
+  assert.equal((await currentGroupMemberResult(bot, '40', '50', signal, { maxAgeMs: 10_000, now: () => clock })).kind, 'unavailable')
+  assert.equal((await currentGroupMemberResult(bot, '40', '50', signal, { maxAgeMs: 10_000, now: () => clock })).kind, 'unavailable')
+  assert.equal(calls, 11)
+})
+
+test('sceneBoundary applies memberFreshnessMs and toolMemberFreshnessMs separately and still fails closed on notice', async () => {
+  let clock = 100_000
+  let calls = 0
+  const bot = {
+    sendApi: async (_action: string, params: { group_id: number; user_id: number; no_cache: boolean }) => {
+      calls += 1
+      return { status: 'ok', retcode: 0, data: { user_id: params.user_id, group_id: params.group_id, role: 'member', join_time: 100 } }
+    }
+  }
+  const scene = await captureSceneDependency(bot, 'bot-f', 'grp-f', 'actor-f', signal, { maxAgeMs: 30_000, now: () => clock })
+  assert.equal(calls, 2)
+  const guard = sceneBoundary(bot, scene, { now: () => clock, memberFreshnessMs: 30_000, toolMemberFreshnessMs: 10_000 })
+
+  // At +5s: both provider and tool hit cache
+  clock = 105_000
+  await guard('provider', signal)
+  await guard('tool', signal)
+  assert.equal(calls, 2)
+
+  // At +15s: tool exceeds 10s toolMemberFreshnessMs and refreshes; provider stays warm
+  clock = 115_000
+  await guard('response', signal)
+  assert.equal(calls, 2)
+  await guard('tool', signal)
+  assert.equal(calls, 4)
+
+  // Notice invalidates immediately even within freshness window
+  invalidateYunzaiGroupNotice({ notice_type: 'group_decrease', self_id: 'bot-f', group_id: 'grp-f', user_id: 'actor-f' })
+  await assert.rejects(guard('provider', signal), { code: 'authorization_changed' })
 })

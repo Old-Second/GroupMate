@@ -126,7 +126,7 @@ async function memberMap(event, groupId) {
         throw new Error('member map unavailable');
     return members;
 }
-async function sourceFor(options, event, masters, trustedIdentity, boundarySignal) {
+async function sourceFor(options, event, masters, trustedIdentity, boundarySignal, lookupOptions) {
     const botId = trustedIdentity?.botId ?? identifier(options.getBotId(event), 'bot ID');
     const actorId = trustedIdentity?.actorId ?? identifier(event.sender?.user_id ?? event.user_id, 'actor ID');
     const groupId = trustedIdentity === undefined
@@ -140,8 +140,10 @@ async function sourceFor(options, event, masters, trustedIdentity, boundarySigna
         catch { }
     }
     const [actorMember, botMember] = boundarySignal !== undefined && groupId !== null
-        ? await Promise.all([currentGroupMember(event.bot, groupId, actorId, boundarySignal),
-            currentGroupMember(event.bot, groupId, botId, boundarySignal)])
+        ? await Promise.all([
+            currentGroupMember(event.bot, groupId, actorId, boundarySignal, lookupOptions),
+            currentGroupMember(event.bot, groupId, botId, boundarySignal, lookupOptions)
+        ])
         : [members === null ? undefined : memberFromMap(members, actorId),
             members === null ? undefined : memberFromMap(members, botId)];
     if (boundarySignal !== undefined && groupId !== null && (actorMember == null || botMember == null)) {
@@ -1090,8 +1092,12 @@ export function createYunzaiToolRuntimeBridge(options) {
         const source = await sourceFor(options, event, masters, trustedIdentity);
         const initialFacts = await resolveToolRuntimeFacts(source, { kind: 'none' });
         ensureControl(initialFacts.botId);
-        const refreshFacts = async (target, signal) => {
-            const currentSource = await sourceFor(options, event, await options.getMasterIds(), trustedIdentity, signal);
+        const memberFreshnessMs = Number.isFinite(options.memberFreshnessMs) && (options.memberFreshnessMs ?? 0) > 0
+            ? Math.trunc(options.memberFreshnessMs)
+            : 0;
+        const refreshFacts = async (target, signal, strictLive = true) => {
+            const lookupOptions = (!strictLive && memberFreshnessMs > 0) ? { maxAgeMs: memberFreshnessMs } : undefined;
+            const currentSource = await sourceFor(options, event, await options.getMasterIds(), trustedIdentity, signal, lookupOptions);
             return resolveToolRuntimeFacts(currentSource, target, signal);
         };
         const visibleToolServices = visibleServices(options, event, policyFetch, initialFacts.botId);
@@ -1305,7 +1311,7 @@ export function createYunzaiToolRuntimeBridge(options) {
                 runId: checkpoint.runId,
                 runRef: checkpoint.runRef,
                 profile,
-                facts: await captured.refreshFacts(Object.freeze({ kind: 'none' }), signal),
+                facts: await captured.refreshFacts(Object.freeze({ kind: 'none' }), signal, false),
                 intent: recoveredIntent ?? captured.intent,
                 pictureSource: pictureSource(checkpoint, snapshot.id, captured.pictures, persistedCapability),
                 now: new Date().toISOString()
@@ -1314,7 +1320,7 @@ export function createYunzaiToolRuntimeBridge(options) {
                 runId: checkpoint.runId,
                 runRef: checkpoint.runRef,
                 profile,
-                facts: await captured.refreshFacts(capability.target, signal),
+                facts: await captured.refreshFacts(capability.target, signal, capability.executionClass === 'side_effect'),
                 intent: recoveredIntent ?? captured.intent,
                 pictureSource: pictureSource(checkpoint, snapshot.id, captured.pictures, persistedCapability),
                 now: new Date().toISOString()

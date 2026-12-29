@@ -1,4 +1,4 @@
-import { currentGroupMember, currentGroupMemberResult } from './CurrentGroupMember.js';
+import { currentGroupMember, currentGroupMemberResult, invalidateGroupMemberCache } from './CurrentGroupMember.js';
 import { changedContextError } from './MemoryContextBoundary.js';
 const MAX_GROUPS = 64;
 const MAX_TICKETS_PER_GROUP = 32;
@@ -6,18 +6,22 @@ const DEFAULT_TRANSIENT_GRACE_MS = 30_000;
 const tickets = new Map();
 const keyFor = (botId, groupId) => JSON.stringify([botId, groupId]);
 export function invalidateGroupScene(botId, groupId, targetUserId) {
+    const memberTarget = targetUserId === undefined || targetUserId === '' || targetUserId === botId
+        ? undefined
+        : targetUserId;
+    invalidateGroupMemberCache(groupId, memberTarget);
     const key = keyFor(botId, groupId);
     const groupTickets = tickets.get(key);
     if (groupTickets === undefined)
         return;
-    if (targetUserId === undefined || targetUserId === '' || targetUserId === botId) {
+    if (memberTarget === undefined) {
         for (const ticket of groupTickets)
             ticket.valid = false;
         tickets.delete(key);
         return;
     }
     for (const ticket of groupTickets) {
-        if (ticket.actorId === targetUserId) {
+        if (ticket.actorId === memberTarget) {
             ticket.valid = false;
             groupTickets.delete(ticket);
         }
@@ -37,9 +41,11 @@ export function invalidateYunzaiGroupNotice(event) {
     if (botId && groupId)
         invalidateGroupScene(botId, groupId, targetUserId || undefined);
 }
-export async function captureSceneDependency(bot, botId, groupId, actorId, signal) {
-    const [actor, self] = await Promise.all([currentGroupMember(bot, groupId, actorId, signal),
-        currentGroupMember(bot, groupId, botId, signal)]);
+export async function captureSceneDependency(bot, botId, groupId, actorId, signal, options) {
+    const [actor, self] = await Promise.all([
+        currentGroupMember(bot, groupId, actorId, signal, options),
+        currentGroupMember(bot, groupId, botId, signal, options)
+    ]);
     if (actor === null || self === null)
         throw changedContextError();
     return Object.freeze({ botId, groupId, actorId, botJoinedAt: self.joinedAt, actorJoinedAt: actor.joinedAt });
@@ -47,6 +53,8 @@ export async function captureSceneDependency(bot, botId, groupId, actorId, signa
 export function sceneBoundary(bot, scene, options) {
     const now = options?.now ?? Date.now;
     const transientGraceMs = options?.transientGraceMs ?? DEFAULT_TRANSIENT_GRACE_MS;
+    const memberFreshnessMs = options?.memberFreshnessMs ?? 0;
+    const toolMemberFreshnessMs = options?.toolMemberFreshnessMs ?? 0;
     const key = keyFor(scene.botId, scene.groupId);
     let groupTickets = tickets.get(key);
     if (groupTickets === undefined) {
@@ -76,9 +84,11 @@ export function sceneBoundary(bot, scene, options) {
     return async (boundary, signal) => {
         if (!ticket.valid)
             throw changedContextError();
+        const maxAgeMs = boundary === 'tool' ? toolMemberFreshnessMs : memberFreshnessMs;
+        const lookupOptions = maxAgeMs > 0 ? { maxAgeMs, now } : undefined;
         const [actor, self] = await Promise.all([
-            currentGroupMemberResult(bot, scene.groupId, scene.actorId, signal),
-            currentGroupMemberResult(bot, scene.groupId, scene.botId, signal)
+            currentGroupMemberResult(bot, scene.groupId, scene.actorId, signal, lookupOptions),
+            currentGroupMemberResult(bot, scene.groupId, scene.botId, signal, lookupOptions)
         ]);
         if (!ticket.valid)
             throw changedContextError();

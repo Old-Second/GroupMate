@@ -1,4 +1,9 @@
-import { currentGroupMember, currentGroupMemberResult } from './CurrentGroupMember.js'
+import {
+  currentGroupMember,
+  currentGroupMemberResult,
+  invalidateGroupMemberCache,
+  type GroupMemberLookupOptions
+} from './CurrentGroupMember.js'
 import { changedContextError } from './MemoryContextBoundary.js'
 import type { RunBoundaryGuard } from '../agent/run/RunBoundary.js'
 
@@ -15,6 +20,8 @@ interface SceneTicket {
 export interface SceneBoundaryOptions {
   readonly now?: () => number
   readonly transientGraceMs?: number
+  readonly memberFreshnessMs?: number
+  readonly toolMemberFreshnessMs?: number
 }
 
 const MAX_GROUPS = 64
@@ -24,16 +31,20 @@ const tickets = new Map<string, Set<SceneTicket>>()
 const keyFor = (botId: string, groupId: string): string => JSON.stringify([botId, groupId])
 
 export function invalidateGroupScene (botId: string, groupId: string, targetUserId?: string): void {
+  const memberTarget = targetUserId === undefined || targetUserId === '' || targetUserId === botId
+    ? undefined
+    : targetUserId
+  invalidateGroupMemberCache(groupId, memberTarget)
   const key = keyFor(botId, groupId)
   const groupTickets = tickets.get(key)
   if (groupTickets === undefined) return
-  if (targetUserId === undefined || targetUserId === '' || targetUserId === botId) {
+  if (memberTarget === undefined) {
     for (const ticket of groupTickets) ticket.valid = false
     tickets.delete(key)
     return
   }
   for (const ticket of groupTickets) {
-    if (ticket.actorId === targetUserId) {
+    if (ticket.actorId === memberTarget) {
       ticket.valid = false
       groupTickets.delete(ticket)
     }
@@ -53,10 +64,17 @@ export function invalidateYunzaiGroupNotice (event: Record<string, any>): void {
 }
 
 export async function captureSceneDependency (
-  bot: Record<string, any>, botId: string, groupId: string, actorId: string, signal: AbortSignal
+  bot: Record<string, any>,
+  botId: string,
+  groupId: string,
+  actorId: string,
+  signal: AbortSignal,
+  options?: GroupMemberLookupOptions
 ): Promise<SceneDependency> {
-  const [actor, self] = await Promise.all([currentGroupMember(bot, groupId, actorId, signal),
-    currentGroupMember(bot, groupId, botId, signal)])
+  const [actor, self] = await Promise.all([
+    currentGroupMember(bot, groupId, actorId, signal, options),
+    currentGroupMember(bot, groupId, botId, signal, options)
+  ])
   if (actor === null || self === null) throw changedContextError()
   return Object.freeze({ botId, groupId, actorId, botJoinedAt: self.joinedAt, actorJoinedAt: actor.joinedAt })
 }
@@ -68,6 +86,8 @@ export function sceneBoundary (
 ): RunBoundaryGuard {
   const now = options?.now ?? Date.now
   const transientGraceMs = options?.transientGraceMs ?? DEFAULT_TRANSIENT_GRACE_MS
+  const memberFreshnessMs = options?.memberFreshnessMs ?? 0
+  const toolMemberFreshnessMs = options?.toolMemberFreshnessMs ?? 0
   const key = keyFor(scene.botId, scene.groupId)
   let groupTickets = tickets.get(key)
   if (groupTickets === undefined) {
@@ -94,9 +114,11 @@ export function sceneBoundary (
   groupTickets.add(ticket)
   return async (boundary, signal) => {
     if (!ticket.valid) throw changedContextError()
+    const maxAgeMs = boundary === 'tool' ? toolMemberFreshnessMs : memberFreshnessMs
+    const lookupOptions = maxAgeMs > 0 ? { maxAgeMs, now } : undefined
     const [actor, self] = await Promise.all([
-      currentGroupMemberResult(bot, scene.groupId, scene.actorId, signal),
-      currentGroupMemberResult(bot, scene.groupId, scene.botId, signal)
+      currentGroupMemberResult(bot, scene.groupId, scene.actorId, signal, lookupOptions),
+      currentGroupMemberResult(bot, scene.groupId, scene.botId, signal, lookupOptions)
     ])
     if (!ticket.valid) throw changedContextError()
     if (actor.kind === 'found' && self.kind === 'found') {

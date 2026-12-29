@@ -510,12 +510,70 @@ test('a dispatched action whose host outcome is lost becomes an unknown result',
       'tool_outcome_unknown',
       muteOutcome
     )
-    assert.equal(host.named('muteMember').length, 1, muteOutcome)
+  assert.equal(host.named('muteMember').length, 1, muteOutcome)
     const key = [...redis.setCalls].at(-1)?.key ?? ''
     const stored = JSON.parse(await redis.get(key) ?? 'null')
     assert.equal(stored?.state, 'indeterminate', muteOutcome)
     assert.deepEqual(Object.keys(stored ?? {}).sort(), ['schemaVersion', 'state', 'updatedAt'], muteOutcome)
   }
+})
+
+test('memberFreshnessMs reuses warm member facts for read_only checks but keeps side_effect tools strictly live', async () => {
+  let actorRole: 'admin' | 'member' = 'admin'
+  let rpcCalls = 0
+  const host = createHost({
+    roles: { [ACTOR_ID]: 'admin', [TARGET_ID]: 'member', [BOT_ID]: 'admin' }
+  })
+  const origLookup = host.event.bot.getGroupMemberInfo
+  host.event.bot.getGroupMemberInfo = async (groupId: unknown, userId: unknown, noCache: boolean) => {
+    rpcCalls += 1
+    assert.equal(noCache, true)
+    if (String(userId) === ACTOR_ID) {
+      return { user_id: Number(ACTOR_ID), group_id: Number(groupId), role: actorRole, join_time: 1 }
+    }
+    return await origLookup(groupId, userId, noCache)
+  }
+  const bridge = createYunzaiToolRuntimeBridge({
+    config: config({ toolPolicyProfile: 'strict' }),
+    redis: new FakeRedis(),
+    getMasterIds: async () => [],
+    getBotId: () => BOT_ID,
+    segment: () => ({}),
+    memberFreshnessMs: 15_000
+  })
+  const run = await bridge.prepareAgentRun({ event: host.event, prompt: `查询并禁言 QQ:${TARGET_ID} 60 秒` })
+  const checkpoint = { runId: 'run-freshness', step: 1 } as RunCheckpoint
+  const signal = new AbortController().signal
+  const prepCtx1 = await run.binding.prepareToolContext(checkpoint, signal)
+  assert.equal(rpcCalls, 2)
+  // Second prepareToolContext hits cache when warm
+  await run.binding.prepareToolContext(checkpoint, signal)
+  assert.equal(rpcCalls, 2)
+
+  // read_only capability uses warm freshness window for actor & bot
+  const readPrepared = await bridge.runtime.prepare({
+    runId: checkpoint.runId, snapshotId: run.snapshot.id, callId: 'read-1',
+    requestedName: 'queryUserinfo', arguments: { userId: 'self' }
+  }, prepCtx1, run.snapshot)
+  assert.equal(readPrepared.kind, 'ready')
+  const beforeRead = rpcCalls
+  await run.binding.contextFor(readPrepared.capability, checkpoint, signal)
+  assert.equal(rpcCalls, beforeRead)
+
+  // side_effect capability (jinyan) ALWAYS bypasses freshness cache and catches revocation
+  actorRole = 'member'
+  const sidePrepared = await bridge.runtime.prepare({
+    runId: checkpoint.runId, snapshotId: run.snapshot.id, callId: 'mute-1',
+    requestedName: 'jinyan', arguments: { userId: TARGET_ID, seconds: 60 }
+  }, prepCtx1, run.snapshot)
+  assert.equal(sidePrepared.kind, 'approval_required')
+  const beforeSide = rpcCalls
+  const liveCtx = await run.binding.contextFor(sidePrepared.capability, checkpoint, signal)
+  assert.ok(rpcCalls >= beforeSide + 2)
+  assert.equal(liveCtx.facts.actorGroupRole, 'member')
+  const denied = await bridge.runtime.executePrepared(sidePrepared.capability, liveCtx, run.snapshot, signal)
+  assert.equal(denied.status, 'denied')
+  assert.equal(host.named('muteMember').length, 0)
 })
 
 class ControlPlaneRedis implements RedisToolClient {
