@@ -3,8 +3,9 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } f
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkpointRuntimeSqlite, configureRuntimeSqlite } from '../sqlite-runtime-pragma.js';
+import { DEFAULT_MAX_DHASH_DISTANCE, arePerceptuallyDuplicate, hammingDistanceHex256, isUsableDHash256 } from './sticker-perceptual-hash.js';
 export const STICKER_SQLITE_APPLICATION_ID = 0x474d5354;
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const SCHEMA_STATEMENTS = [
     `CREATE TABLE stickers(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -25,10 +26,20 @@ const SCHEMA_STATEMENTS = [
     last_seen_at_ms INTEGER NOT NULL CHECK(last_seen_at_ms >= 0),
     tagged_at_ms INTEGER,
     last_used_at_ms INTEGER,
-    tag_attempts INTEGER NOT NULL DEFAULT 0 CHECK(tag_attempts >= 0)
+    tag_attempts INTEGER NOT NULL DEFAULT 0 CHECK(tag_attempts >= 0),
+    dhash TEXT NOT NULL DEFAULT '',
+    img_width INTEGER NOT NULL DEFAULT 0 CHECK(img_width >= 0),
+    img_height INTEGER NOT NULL DEFAULT 0 CHECK(img_height >= 0)
   ) STRICT`,
     'CREATE INDEX idx_stickers_status_sighting ON stickers(status, sighting_count DESC, last_seen_at_ms DESC)',
     'CREATE INDEX idx_stickers_lru ON stickers(status, last_used_at_ms ASC, sighting_count ASC, last_seen_at_ms ASC)',
+    "CREATE INDEX idx_stickers_dhash ON stickers(dhash) WHERE dhash != ''",
+    `CREATE TABLE sticker_sha_aliases(
+    sha256 TEXT PRIMARY KEY CHECK(length(sha256) = 64),
+    sticker_id INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL CHECK(created_at_ms >= 0)
+  ) STRICT, WITHOUT ROWID`,
+    'CREATE INDEX idx_sticker_sha_aliases_sticker ON sticker_sha_aliases(sticker_id)',
     `CREATE VIRTUAL TABLE stickers_fts USING fts5(
     summary,
     text_in_image,
@@ -123,7 +134,10 @@ function rowToRecord(row) {
         lastSeenAtMs: Number(row.last_seen_at_ms),
         taggedAtMs: row.tagged_at_ms === null || row.tagged_at_ms === undefined ? null : Number(row.tagged_at_ms),
         lastUsedAtMs: row.last_used_at_ms === null || row.last_used_at_ms === undefined ? null : Number(row.last_used_at_ms),
-        tagAttempts: Number(row.tag_attempts ?? 0)
+        tagAttempts: Number(row.tag_attempts ?? 0),
+        dhash: String(row.dhash ?? ''),
+        imgWidth: Number(row.img_width ?? 0),
+        imgHeight: Number(row.img_height ?? 0)
     });
 }
 function escapeLikePattern(term) {
@@ -219,6 +233,10 @@ export class StickerStore {
                     throw err;
                 }
             }
+            else if (appId === STICKER_SQLITE_APPLICATION_ID && userVer === 1) {
+                this.#migrateV1ToV2();
+                this.#ensureTrigramFts();
+            }
             else if (appId !== STICKER_SQLITE_APPLICATION_ID || userVer !== SCHEMA_VERSION) {
                 throw new TypeError('sticker sqlite store schema mismatch');
             }
@@ -228,6 +246,38 @@ export class StickerStore {
         }
         catch (err) {
             this.#db.close();
+            throw err;
+        }
+    }
+    #migrateV1ToV2() {
+        this.#db.exec('BEGIN IMMEDIATE');
+        try {
+            const cols = this.#db.prepare('PRAGMA table_info(stickers)').all();
+            const colNames = new Set(cols.map(c => String(c.name ?? '')));
+            if (!colNames.has('dhash')) {
+                this.#db.exec("ALTER TABLE stickers ADD COLUMN dhash TEXT NOT NULL DEFAULT ''");
+            }
+            if (!colNames.has('img_width')) {
+                this.#db.exec('ALTER TABLE stickers ADD COLUMN img_width INTEGER NOT NULL DEFAULT 0 CHECK(img_width >= 0)');
+            }
+            if (!colNames.has('img_height')) {
+                this.#db.exec('ALTER TABLE stickers ADD COLUMN img_height INTEGER NOT NULL DEFAULT 0 CHECK(img_height >= 0)');
+            }
+            this.#db.exec("CREATE INDEX IF NOT EXISTS idx_stickers_dhash ON stickers(dhash) WHERE dhash != ''");
+            this.#db.exec(`CREATE TABLE IF NOT EXISTS sticker_sha_aliases(
+        sha256 TEXT PRIMARY KEY CHECK(length(sha256) = 64),
+        sticker_id INTEGER NOT NULL,
+        created_at_ms INTEGER NOT NULL CHECK(created_at_ms >= 0)
+      ) STRICT, WITHOUT ROWID`);
+            this.#db.exec('CREATE INDEX IF NOT EXISTS idx_sticker_sha_aliases_sticker ON sticker_sha_aliases(sticker_id)');
+            this.#db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+            this.#db.exec('COMMIT');
+        }
+        catch (err) {
+            try {
+                this.#db.exec('ROLLBACK');
+            }
+            catch { /* ignore rollback error when transaction is already closed */ }
             throw err;
         }
     }
@@ -290,6 +340,67 @@ export class StickerStore {
         const row = this.#db.prepare('SELECT * FROM stickers WHERE sha256 = ?').get(sha256);
         return row === undefined ? null : rowToRecord(row);
     }
+    resolveBySha256OrAlias(sha256) {
+        const direct = this.getBySha256(sha256);
+        if (direct !== null)
+            return direct;
+        const alias = this.#db.prepare('SELECT sticker_id FROM sticker_sha_aliases WHERE sha256 = ?').get(sha256);
+        if (alias?.sticker_id === undefined)
+            return null;
+        return this.getById(Number(alias.sticker_id));
+    }
+    recordAlias(aliasSha256, stickerId, nowMs) {
+        if (!/^[0-9a-f]{64}$/u.test(aliasSha256) || !Number.isSafeInteger(stickerId) || stickerId <= 0)
+            return;
+        this.#db.prepare(`INSERT INTO sticker_sha_aliases(sha256, sticker_id, created_at_ms)
+       VALUES (?, ?, ?)
+       ON CONFLICT(sha256) DO NOTHING`).run(aliasSha256, stickerId, nowMs);
+    }
+    setPerceptualHash(stickerId, dhash, width, height) {
+        if (!Number.isSafeInteger(stickerId) || stickerId <= 0)
+            return;
+        if (!/^[0-9a-f]{64}$/u.test(dhash) || !Number.isSafeInteger(width) || width <= 0 ||
+            !Number.isSafeInteger(height) || height <= 0) {
+            return;
+        }
+        this.#db.prepare('UPDATE stickers SET dhash = ?, img_width = ?, img_height = ? WHERE id = ?').run(dhash, width, height, stickerId);
+    }
+    findPerceptualMatch(input) {
+        if (!isUsableDHash256(input.dhash) || input.width <= 0 || input.height <= 0)
+            return null;
+        const maxDistance = input.maxDistance ?? DEFAULT_MAX_DHASH_DISTANCE;
+        const rows = this.#db.prepare("SELECT * FROM stickers WHERE dhash != '' AND img_width > 0 AND img_height > 0").all();
+        const statusPriority = (status) => {
+            if (status === 'ready')
+                return 0;
+            if (status === 'blocked')
+                return 1;
+            if (status === 'queued')
+                return 2;
+            if (status === 'pending')
+                return 3;
+            return 4;
+        };
+        let best = null;
+        for (const row of rows) {
+            const record = rowToRecord(row);
+            if (!arePerceptuallyDuplicate({ dhash: input.dhash, width: input.width, height: input.height }, { dhash: record.dhash, width: record.imgWidth, height: record.imgHeight }, maxDistance)) {
+                continue;
+            }
+            if (record.status !== 'blocked' && !existsSync(this.blobPathFor(record))) {
+                continue;
+            }
+            const distance = hammingDistanceHex256(input.dhash, record.dhash);
+            const priority = statusPriority(record.status);
+            if (best === null ||
+                distance < best.distance ||
+                (distance === best.distance && priority < best.priority) ||
+                (distance === best.distance && priority === best.priority && record.id < best.record.id)) {
+                best = { record, distance, priority };
+            }
+        }
+        return best === null ? null : Object.freeze({ record: best.record, distance: best.distance });
+    }
     getById(id) {
         if (!Number.isSafeInteger(id) || id <= 0)
             return null;
@@ -305,6 +416,9 @@ export class StickerStore {
             let status;
             let sightingCount;
             let newlyQueued = false;
+            const dhash = input.dhash !== undefined && /^[0-9a-f]{64}$/u.test(input.dhash) ? input.dhash : '';
+            const imgWidth = input.imgWidth !== undefined && Number.isSafeInteger(input.imgWidth) && input.imgWidth > 0 ? input.imgWidth : 0;
+            const imgHeight = input.imgHeight !== undefined && Number.isSafeInteger(input.imgHeight) && input.imgHeight > 0 ? input.imgHeight : 0;
             if (existing === undefined) {
                 created = true;
                 sightingCount = 1;
@@ -312,8 +426,9 @@ export class StickerStore {
                 newlyQueued = status === 'queued';
                 const res = this.#db.prepare(`INSERT INTO stickers(
             sha256, ext, mime_type, byte_size, status, sighting_count,
-            last_source_url, first_seen_at_ms, last_seen_at_ms
-          ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)`).run(input.sha256, input.ext, input.mimeType, input.byteSize, status, input.sourceUrl, input.nowMs, input.nowMs);
+            last_source_url, first_seen_at_ms, last_seen_at_ms,
+            dhash, img_width, img_height
+          ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`).run(input.sha256, input.ext, input.mimeType, input.byteSize, status, input.sourceUrl, input.nowMs, input.nowMs, dhash, imgWidth, imgHeight);
                 id = Number(res.lastInsertRowid);
             }
             else {
@@ -327,8 +442,11 @@ export class StickerStore {
                 // Blocked stickers stay blocked forever (unless owner explicitly unblocks); never re-queue!
                 this.#db.prepare(`UPDATE stickers
            SET sighting_count = ?, status = ?, last_seen_at_ms = ?,
-               last_source_url = CASE WHEN ? != '' THEN ? ELSE last_source_url END
-           WHERE id = ?`).run(sightingCount, status, input.nowMs, input.sourceUrl, input.sourceUrl, id);
+               last_source_url = CASE WHEN ? != '' THEN ? ELSE last_source_url END,
+               dhash = CASE WHEN dhash = '' AND ? != '' THEN ? ELSE dhash END,
+               img_width = CASE WHEN img_width = 0 AND ? > 0 THEN ? ELSE img_width END,
+               img_height = CASE WHEN img_height = 0 AND ? > 0 THEN ? ELSE img_height END
+           WHERE id = ?`).run(sightingCount, status, input.nowMs, input.sourceUrl, input.sourceUrl, dhash, dhash, imgWidth, imgWidth, imgHeight, imgHeight, id);
             }
             this.#db.prepare(`INSERT INTO sticker_group_sightings(sticker_id, group_id, count, last_seen_at_ms)
          VALUES (?, ?, 1, ?)
@@ -642,10 +760,12 @@ export class StickerStore {
                 const delFts = this.#db.prepare('DELETE FROM stickers_fts WHERE rowid = ?');
                 const delSightings = this.#db.prepare('DELETE FROM sticker_group_sightings WHERE sticker_id = ?');
                 const delBlocks = this.#db.prepare('DELETE FROM sticker_group_blocks WHERE sticker_id = ?');
+                const delAliases = this.#db.prepare('DELETE FROM sticker_sha_aliases WHERE sticker_id = ?');
                 for (const item of toRemove) {
                     delFts.run(item.id);
                     delSightings.run(item.id);
                     delBlocks.run(item.id);
+                    delAliases.run(item.id);
                     delSticker.run(item.id);
                     evictedCount += 1;
                     freedBytes += item.byte_size;
@@ -748,11 +868,13 @@ export class StickerStore {
             const delSticker = this.#db.prepare("DELETE FROM stickers WHERE id = ? AND status IN ('pending', 'tag_failed')");
             const delSightings = this.#db.prepare('DELETE FROM sticker_group_sightings WHERE sticker_id = ?');
             const delBlocks = this.#db.prepare('DELETE FROM sticker_group_blocks WHERE sticker_id = ?');
+            const delAliases = this.#db.prepare('DELETE FROM sticker_sha_aliases WHERE sticker_id = ?');
             for (const item of expired) {
                 const res = delSticker.run(item.id);
                 if (Number(res.changes) > 0) {
                     delSightings.run(item.id);
                     delBlocks.run(item.id);
+                    delAliases.run(item.id);
                     evictedCount += 1;
                     freedBytes += item.byte_size;
                 }
@@ -809,6 +931,7 @@ export class StickerStore {
             this.#db.prepare('DELETE FROM stickers_fts WHERE rowid = ?').run(stickerId);
             this.#db.prepare('DELETE FROM sticker_group_sightings WHERE sticker_id = ?').run(stickerId);
             this.#db.prepare('DELETE FROM sticker_group_blocks WHERE sticker_id = ?').run(stickerId);
+            this.#db.prepare('DELETE FROM sticker_sha_aliases WHERE sticker_id = ?').run(stickerId);
             this.#db.prepare('DELETE FROM stickers WHERE id = ?').run(stickerId);
             this.#db.exec('COMMIT');
         }
@@ -829,6 +952,7 @@ export class StickerStore {
             this.#db.exec('DELETE FROM stickers_fts');
             this.#db.exec('DELETE FROM sticker_group_sightings');
             this.#db.exec('DELETE FROM sticker_group_blocks');
+            this.#db.exec('DELETE FROM sticker_sha_aliases');
             this.#db.exec('DELETE FROM sticker_send_events');
             this.#db.exec('DELETE FROM stickers');
             this.#db.exec('COMMIT');

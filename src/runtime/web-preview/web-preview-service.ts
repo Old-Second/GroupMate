@@ -113,10 +113,10 @@ function hostnameOf (rawUrl: string): string {
 }
 
 function isBotMentioned (event: Record<string, any>, botId: string): boolean {
-  if (event.atme === true) return true
+  if (event.atme === true || event.atBot === true) return true
   if (!Array.isArray(event.message) || botId === '') return false
   return event.message.some(seg =>
-    seg !== null && typeof seg === 'object' && seg.type === 'at' && String(seg.qq ?? '') === botId
+    seg !== null && typeof seg === 'object' && seg.type === 'at' && String(seg.qq ?? seg.data?.qq ?? '') === botId
   )
 }
 
@@ -398,7 +398,14 @@ export class WebPreviewService {
 
   async observeGroupMessage (input: WebPreviewAutoInput): Promise<void> {
     const event = (input.event !== null && typeof input.event === 'object' ? input.event : {}) as Record<string, any>
-    if (event.isGroup !== true) return
+    const isGroup = event.isGroup === true ||
+      (event.isGroup !== false && event.message_type === 'group')
+    if (!isGroup) return
+    const group = event.group !== null && typeof event.group === 'object' ? event.group : null
+    if (group !== null && (Number(group.mute_left) > 0 ||
+      (group.all_muted === true && group.is_admin !== true && group.is_owner !== true))) {
+      return
+    }
     const cfg = this.#config()
     if (cfg.webPreviewEnabled === false || cfg.webPreviewAutoInGroup === false) return
     const groupId = normalizeId(event.group_id)

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import {
   inlineModelImageDataUrl,
@@ -21,7 +22,17 @@ import {
   downloadStickerBlob,
   extractAnimatedStickerCandidates
 } from '../../src/runtime/stickers/sticker-ingestor.js'
-import { StickerStore } from '../../src/runtime/stickers/sticker-store.js'
+import {
+  DEFAULT_MAX_DHASH_DISTANCE,
+  DHASH_HEIGHT,
+  DHASH_WIDTH,
+  arePerceptuallyDuplicate,
+  computeDHash256FromRgba,
+  hammingDistanceHex256,
+  isAnimatedImageBytes,
+  isUsableDHash256
+} from '../../src/runtime/stickers/sticker-perceptual-hash.js'
+import { STICKER_SQLITE_APPLICATION_ID, StickerStore } from '../../src/runtime/stickers/sticker-store.js'
 import { StickerService, formatTurnStickerCandidates } from '../../src/runtime/stickers/sticker-service.js'
 import { createYunzaiAgentServiceBridge } from '../../src/runtime/agent-service-bridge.js'
 import { prepareYunzaiMessageEvidence } from '../../src/runtime/message-input.js'
@@ -96,7 +107,7 @@ test('sticker config resolves user-requested defaults and clamps bounds', () => 
   assert.equal(defaults.maxFileSizeMiB, 16)
   assert.equal(defaults.maxCount, 2_000)
   assert.equal(defaults.maxDiskMiB, 256)
-  assert.equal(defaults.pendingTtlDays, 3)
+  assert.equal(defaults.pendingTtlDays, 14)
   assert.equal(defaults.tagMinSightings, 2)
   assert.equal(defaults.tagBatchSize, 32)
   assert.equal(defaults.tagBatchIntervalSeconds, 3_600)
@@ -123,9 +134,12 @@ test('sticker config resolves user-requested defaults and clamps bounds', () => 
   assert.equal(custom.sendDailyLimitPerGroup, 120)
 })
 
-test('extractAnimatedStickerCandidates captures only animated stickers and ignores normal photos', () => {
+test('extractAnimatedStickerCandidates captures sub_type 1/7/11 and mface while ignoring normal photos, misc sub_types, and face', () => {
   const candidates = extractAnimatedStickerCandidates([
     { type: 'image', url: 'https://img.example/photo.jpg', sub_type: 0, summary: '[图片]' },
+    { type: 'image', url: 'https://img.example/misc13.suf', sub_type: 13 },
+    { type: 'image', url: 'https://img.example/misc14.suf', sub_type: '14' },
+    { type: 'face', id: 178 },
     { type: 'image', url: 'https://img.example/sticker1.gif', sub_type: 1 },
     { type: 'image', url: 'https://img.example/sticker2.webp', subType: '1' },
     { type: 'image', url: 'https://img.example/sticker3.png', summary: '[动画表情]' },
@@ -138,6 +152,20 @@ test('extractAnimatedStickerCandidates captures only animated stickers and ignor
     'https://img.example/sticker2.webp',
     'https://img.example/sticker3.png',
     'https://img.example/sticker4.gif'
+  ])
+
+  const extra = extractAnimatedStickerCandidates([
+    { type: 'image', url: 'https://img.example/sub7.jpg', sub_type: 7 },
+    { type: 'image', url: 'https://img.example/sub11.gif', sub_type: '11' },
+    { type: 'mface', url: 'https://img.example/mface1.gif', summary: '[嚼饺者]' },
+    { type: 'mface', data: { url: 'https://img.example/mface2.png', summary: '[猫脑过载]' } },
+    { type: 'image', url: 'https://img.example/photo-with-meme-summary.jpg', sub_type: 0, summary: '[动画表情]' }
+  ])
+  assert.deepEqual(extra.map(c => c.url), [
+    'https://img.example/sub7.jpg',
+    'https://img.example/sub11.gif',
+    'https://img.example/mface1.gif',
+    'https://img.example/mface2.png'
   ])
   assert.equal(detectImageMagic(makeGifBytes('a'))?.ext, 'gif')
   assert.equal(detectImageMagic(makePngBytes('b'))?.ext, 'png')
@@ -250,8 +278,12 @@ test('sighting threshold, batch vision tagging, blocked retention, global pool w
   })
 
   try {
-    // 1. Sightings 1 and 2 stay pending (minSightings=3)
+    // 1. Sightings 1 and 2 stay pending (minSightings=3) and keep blob on disk
     await service.ingestCandidates('10001', ['https://qq.example/a1'])
+    const afterFirst = store.getById(1)
+    assert.ok(afterFirst)
+    assert.equal(afterFirst.status, 'pending')
+    assert.equal(existsSync(store.blobPathFor(afterFirst)), true, 'pending blob must be retained on disk')
     await service.ingestCandidates('10001', ['https://qq.example/a2'])
     assert.equal(store.countQueued(), 0)
     assert.equal(modelCalls.length, 0)
@@ -1129,6 +1161,269 @@ test('YunzaiAgentServiceBridge injects sticker candidates after history, execute
   } finally {
     await bridge.shutdown('offline')
     stickerService.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function buildMinimalGif (frameCount: number): Uint8Array {
+  const parts: number[] = [
+    // GIF89a header + 1x1 logical screen descriptor (no GCT)
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00
+  ]
+  for (let i = 0; i < frameCount; i += 1) {
+    // Image descriptor (no LCT) + LZW min code size + 1 sub-block + terminator
+    parts.push(0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00)
+  }
+  parts.push(0x3b) // trailer
+  return Uint8Array.from(parts)
+}
+
+function buildMinimalWebp (animated: boolean): Uint8Array {
+  const flags = animated ? 0x02 : 0x00
+  const payload = Buffer.alloc(animated ? 30 : 30)
+  payload.write('RIFF', 0, 'ascii')
+  payload.writeUInt32LE(22, 4)
+  payload.write('WEBP', 8, 'ascii')
+  payload.write('VP8X', 12, 'ascii')
+  payload.writeUInt32LE(10, 16)
+  payload[20] = flags
+  return Uint8Array.from(payload)
+}
+
+function buildMinimalPng (withActl: boolean): Uint8Array {
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const out = Buffer.alloc(12 + data.byteLength)
+    out.writeUInt32BE(data.byteLength, 0)
+    out.write(type, 4, 'ascii')
+    data.copy(out, 8)
+    return out
+  }
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const ihdrData = Buffer.alloc(13)
+  ihdrData.writeUInt32BE(10, 0)
+  ihdrData.writeUInt32BE(10, 4)
+  const pieces = [sig, chunk('IHDR', ihdrData)]
+  if (withActl) pieces.push(chunk('acTL', Buffer.alloc(8)))
+  pieces.push(chunk('IDAT', Buffer.alloc(4)), chunk('IEND', Buffer.alloc(0)))
+  return Uint8Array.from(Buffer.concat(pieces))
+}
+
+function makePatternRgba (seedOffset: number): Uint8Array {
+  const rgba = new Uint8Array(DHASH_WIDTH * DHASH_HEIGHT * 4)
+  for (let y = 0; y < DHASH_HEIGHT; y += 1) {
+    for (let x = 0; x < DHASH_WIDTH; x += 1) {
+      const val = (((x * 37 + y * 53 + seedOffset * 19) ^ (x * y * 7)) & 0xff)
+      const base = (y * DHASH_WIDTH + x) * 4
+      rgba[base] = val
+      rgba[base + 1] = val
+      rgba[base + 2] = val
+      rgba[base + 3] = 255
+    }
+  }
+  return rgba
+}
+
+test('sticker perceptual hash detects animated containers and enforces dHash distance, popcount, and aspect-ratio guards', () => {
+  assert.equal(isAnimatedImageBytes(buildMinimalGif(1), 'image/gif'), false)
+  assert.equal(isAnimatedImageBytes(buildMinimalGif(2), 'image/gif'), true)
+  assert.equal(isAnimatedImageBytes(buildMinimalWebp(false), 'image/webp'), false)
+  assert.equal(isAnimatedImageBytes(buildMinimalWebp(true), 'image/webp'), true)
+  assert.equal(isAnimatedImageBytes(buildMinimalPng(false), 'image/png'), false)
+  assert.equal(isAnimatedImageBytes(buildMinimalPng(true), 'image/png'), true)
+
+  const flat = new Uint8Array(DHASH_WIDTH * DHASH_HEIGHT * 4).fill(128)
+  const flatHash = computeDHash256FromRgba(flat, DHASH_WIDTH, DHASH_HEIGHT)!
+  assert.equal(flatHash, '0'.repeat(64))
+  assert.equal(isUsableDHash256(flatHash), false)
+
+  const patternA = computeDHash256FromRgba(makePatternRgba(1), DHASH_WIDTH, DHASH_HEIGHT)!
+  const patternB = computeDHash256FromRgba(makePatternRgba(2), DHASH_WIDTH, DHASH_HEIGHT)!
+  assert.equal(isUsableDHash256(patternA), true)
+  assert.equal(hammingDistanceHex256(patternA, patternA), 0)
+  assert.ok(hammingDistanceHex256(patternA, patternB) > DEFAULT_MAX_DHASH_DISTANCE)
+
+  const flipped1 = `${(Number.parseInt(patternA[0]!, 16) ^ 0x1).toString(16)}${patternA.slice(1)}`
+  assert.equal(hammingDistanceHex256(patternA, flipped1), 1)
+  assert.equal(arePerceptuallyDuplicate(
+    { dhash: patternA, width: 300, height: 300 },
+    { dhash: flipped1, width: 600, height: 600 }
+  ), true)
+  assert.equal(arePerceptuallyDuplicate(
+    { dhash: patternA, width: 300, height: 300 },
+    { dhash: flipped1, width: 400, height: 300 }
+  ), false, 'aspect ratio drift beyond 1.08 must prevent merging')
+  assert.equal(arePerceptuallyDuplicate(
+    { dhash: patternA, width: 300, height: 300, isAnimated: true },
+    { dhash: flipped1, width: 300, height: 300 }
+  ), false, 'animated images must never be merged via static dHash')
+})
+
+test('StickerStore migrates v1 SQLite database to v2 preserving existing rows and FTS5 index', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gm-sticker-v1mig-'))
+  const dbPath = path.join(dir, 'stickers.sqlite')
+  const blobDir = path.join(dir, 'blobs')
+  try {
+    // Create an authentic v1 database
+    const rawDb = new DatabaseSync(dbPath)
+    rawDb.exec(`CREATE TABLE stickers(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sha256 TEXT NOT NULL UNIQUE CHECK(length(sha256) = 64),
+      ext TEXT NOT NULL CHECK(length(ext) BETWEEN 1 AND 8),
+      mime_type TEXT NOT NULL CHECK(length(mime_type) BETWEEN 1 AND 64),
+      byte_size INTEGER NOT NULL CHECK(byte_size > 0),
+      status TEXT NOT NULL CHECK(status IN ('pending', 'queued', 'ready', 'blocked', 'tag_failed')),
+      sighting_count INTEGER NOT NULL CHECK(sighting_count >= 1),
+      use_count INTEGER NOT NULL DEFAULT 0 CHECK(use_count >= 0),
+      summary TEXT NOT NULL DEFAULT '',
+      text_in_image TEXT NOT NULL DEFAULT '',
+      emotions_json TEXT NOT NULL DEFAULT '[]',
+      usage_hint TEXT NOT NULL DEFAULT '',
+      safety_reason TEXT NOT NULL DEFAULT '',
+      last_source_url TEXT NOT NULL DEFAULT '',
+      first_seen_at_ms INTEGER NOT NULL CHECK(first_seen_at_ms >= 0),
+      last_seen_at_ms INTEGER NOT NULL CHECK(last_seen_at_ms >= 0),
+      tagged_at_ms INTEGER,
+      last_used_at_ms INTEGER,
+      tag_attempts INTEGER NOT NULL DEFAULT 0 CHECK(tag_attempts >= 0)
+    ) STRICT`)
+    rawDb.exec("CREATE VIRTUAL TABLE stickers_fts USING fts5(summary, text_in_image, emotions, usage_hint, tokenize='trigram')")
+    rawDb.exec('CREATE TABLE sticker_group_sightings(sticker_id INTEGER NOT NULL, group_id TEXT NOT NULL, count INTEGER NOT NULL, last_seen_at_ms INTEGER NOT NULL, PRIMARY KEY(sticker_id, group_id)) STRICT, WITHOUT ROWID')
+    rawDb.exec('CREATE TABLE sticker_group_blocks(group_id TEXT NOT NULL, sticker_id INTEGER NOT NULL, blocked_at_ms INTEGER NOT NULL, PRIMARY KEY(group_id, sticker_id)) STRICT, WITHOUT ROWID')
+    rawDb.exec('CREATE TABLE sticker_send_events(id INTEGER PRIMARY KEY AUTOINCREMENT, group_id TEXT NOT NULL, sticker_id INTEGER NOT NULL, sent_at_ms INTEGER NOT NULL) STRICT')
+    rawDb.exec('CREATE TABLE sticker_tag_usage(day_key TEXT PRIMARY KEY, tagged_count INTEGER NOT NULL) STRICT, WITHOUT ROWID')
+    rawDb.prepare(
+      `INSERT INTO stickers(sha256, ext, mime_type, byte_size, status, sighting_count, summary, text_in_image, emotions_json, usage_hint, first_seen_at_ms, last_seen_at_ms, tagged_at_ms)
+       VALUES (?, 'gif', 'image/gif', 128, 'ready', 5, '老库表情猫猫', '喵呜', '["开心"]', '卖萌', 1000, 2000, 2000)`
+    ).run('a'.repeat(64))
+    rawDb.prepare("INSERT INTO stickers_fts(rowid, summary, text_in_image, emotions, usage_hint) VALUES (1, '老库表情猫猫', '喵呜', '开心', '卖萌')").run()
+    rawDb.prepare("INSERT INTO sticker_group_sightings(sticker_id, group_id, count, last_seen_at_ms) VALUES (1, '90001', 5, 2000)").run()
+    rawDb.exec(`PRAGMA application_id = ${STICKER_SQLITE_APPLICATION_ID}`)
+    rawDb.exec('PRAGMA user_version = 1')
+    rawDb.close()
+
+    const store = new StickerStore(dbPath, blobDir)
+    try {
+      const rec = store.getById(1)
+      assert.ok(rec)
+      assert.equal(rec.summary, '老库表情猫猫')
+      assert.equal(rec.dhash, '')
+      assert.equal(rec.imgWidth, 0)
+      assert.equal(rec.imgHeight, 0)
+      assert.equal(store.search({ groupId: '90001', query: '表情猫', poolScope: 'global', limit: 5 }).length, 1)
+
+      const aliasSha = 'b'.repeat(64)
+      store.recordAlias(aliasSha, 1, 3_000)
+      assert.equal(store.resolveBySha256OrAlias(aliasSha)?.id, 1)
+    } finally {
+      store.close()
+    }
+
+    const checkDb = new DatabaseSync(dbPath)
+    const ver = checkDb.prepare('PRAGMA user_version').get() as { user_version: number }
+    const tableExists = checkDb.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name='sticker_sha_aliases'").get()
+    checkDb.close()
+    assert.equal(ver.user_version, 2)
+    assert.ok(tableExists)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('StickerService two-stage SHA-256 + perceptual dHash dedup merges re-encoded copies, skips animated GIFs, protects blocked items, and cleans aliases', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gm-sticker-dhash-'))
+  const store = new StickerStore(path.join(dir, 'stickers.sqlite'), path.join(dir, 'blobs'))
+  const pngOrig = makePngBytes('meme-a-original')
+  const pngReencoded = makePngBytes('meme-a-recompressed')
+  const pngDistinct = makePngBytes('meme-b-different')
+  const pngUnsafeOrig = makePngBytes('unsafe-orig')
+  const pngUnsafeReenc = makePngBytes('unsafe-reencoded')
+  const animGif = buildMinimalGif(2)
+
+  const hashA = computeDHash256FromRgba(makePatternRgba(10), DHASH_WIDTH, DHASH_HEIGHT)!
+  const hashANear = `${(Number.parseInt(hashA[0]!, 16) ^ 0x3).toString(16)}${hashA.slice(1)}` // distance = 2
+  const hashB = computeDHash256FromRgba(makePatternRgba(25), DHASH_WIDTH, DHASH_HEIGHT)!
+  const hashU = computeDHash256FromRgba(makePatternRgba(40), DHASH_WIDTH, DHASH_HEIGHT)!
+
+  const fingerprintByPayload = new Map<string, { dhash: string; width: number; height: number; isAnimated: boolean }>([
+    [Buffer.from(pngOrig).toString('base64'), { dhash: hashA, width: 320, height: 320, isAnimated: false }],
+    [Buffer.from(pngReencoded).toString('base64'), { dhash: hashANear, width: 480, height: 480, isAnimated: false }],
+    [Buffer.from(pngDistinct).toString('base64'), { dhash: hashB, width: 320, height: 320, isAnimated: false }],
+    [Buffer.from(pngUnsafeOrig).toString('base64'), { dhash: hashU, width: 300, height: 300, isAnimated: false }],
+    [Buffer.from(pngUnsafeReenc).toString('base64'), { dhash: hashU, width: 300, height: 300, isAnimated: false }]
+  ])
+
+  let fingerprintCalls = 0
+  const diags: Readonly<Record<string, unknown>>[] = []
+  const service = new StickerService({
+    store,
+    config: () => ({ stickerTagMinSightings: 2, stickerTagBatchSize: 10 }),
+    fetchFn: mockFetchFromMap(new Map([
+      ['https://qq.example/a-orig.png', pngOrig],
+      ['https://qq.example/a-reenc.png', pngReencoded],
+      ['https://qq.example/a-reenc-2.png', pngReencoded],
+      ['https://qq.example/b.png', pngDistinct],
+      ['https://qq.example/u-orig.png', pngUnsafeOrig],
+      ['https://qq.example/u-reenc.png', pngUnsafeReenc],
+      ['https://qq.example/anim.gif', animGif]
+    ])),
+    fingerprintImage: async bytes => {
+      fingerprintCalls += 1
+      return fingerprintByPayload.get(Buffer.from(bytes).toString('base64')) ?? null
+    },
+    onDiagnostic: entry => diags.push(entry),
+    enableFlushTimer: false
+  })
+
+  try {
+    // 1. Original static meme stays pending with blob retained on disk
+    await service.ingestCandidates('10001', ['https://qq.example/a-orig.png'])
+    assert.equal(fingerprintCalls, 1)
+    assert.equal(store.getById(1)?.status, 'pending')
+    assert.equal(store.getById(1)?.dhash, hashA)
+    assert.equal(existsSync(store.blobPathFor(store.getById(1)!)), true)
+
+    // 2. Re-encoded copy merges via dHash, deletes duplicate blob, records alias, and promotes #1 to queued (sightings=2)
+    await service.ingestCandidates('10002', ['https://qq.example/a-reenc.png'])
+    assert.equal(fingerprintCalls, 2)
+    assert.equal(store.getStats('10001', Date.now()).totalCount, 1)
+    assert.equal(store.getById(1)?.sightingCount, 2)
+    assert.equal(store.getById(1)?.status, 'queued')
+    assert.equal(diags.at(-1)?.dedup, 'perceptual_dhash')
+
+    // 3. Another sighting of the re-encoded copy (new URL, same re-encoded SHA) hits alias WITHOUT calling fingerprintImage
+    await service.ingestCandidates('10002', ['https://qq.example/a-reenc-2.png'])
+    assert.equal(fingerprintCalls, 2, 'alias hit must bypass perceptual fingerprinting')
+    assert.equal(store.getById(1)?.sightingCount, 3)
+    assert.equal(diags.at(-1)?.dedup, 'sha_alias')
+
+    // 4. Distinct meme creates a second row
+    await service.ingestCandidates('10001', ['https://qq.example/b.png'])
+    assert.equal(store.getStats('10001', Date.now()).totalCount, 2)
+    assert.equal(fingerprintCalls, 3)
+
+    // 5. Animated GIF bypasses fingerprintImage completely
+    await service.ingestCandidates('10001', ['https://qq.example/anim.gif'])
+    assert.equal(fingerprintCalls, 3, 'animated GIF must not invoke fingerprintImage')
+    assert.equal(store.getStats('10001', Date.now()).totalCount, 3)
+
+    // 6. Blocked meme re-encode merges into blocked row and remains blocked
+    await service.ingestCandidates('10001', ['https://qq.example/u-orig.png'])
+    const unsafeRec = store.getById(4)!
+    store.applyTagResult(unsafeRec.id, {
+      safe: false, safetyReason: '违规', summary: 'bad', textInImage: '', emotions: [], usageHint: ''
+    }, Date.now())
+    await service.ingestCandidates('10001', ['https://qq.example/u-reenc.png'])
+    assert.equal(store.getById(unsafeRec.id)?.status, 'blocked')
+    assert.equal(store.getById(unsafeRec.id)?.sightingCount, 2)
+
+    // 7. Deleting canonical row removes its SHA aliases too
+    assert.equal(store.deleteGlobal(1), true)
+    const verifyDb = new DatabaseSync(path.join(dir, 'stickers.sqlite'))
+    const remainingFor1 = verifyDb.prepare('SELECT count(*) AS n FROM sticker_sha_aliases WHERE sticker_id = 1').get() as { n: number }
+    verifyDb.close()
+    assert.equal(remainingFor1.n, 0)
+  } finally {
+    service.close()
     rmSync(dir, { recursive: true, force: true })
   }
 })

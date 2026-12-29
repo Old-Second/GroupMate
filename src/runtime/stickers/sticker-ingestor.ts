@@ -27,6 +27,7 @@ interface DetectedImageType {
 
 const MAX_EXTRACTED_PER_MESSAGE = 4
 const DOWNLOAD_TIMEOUT_MS = 15_000
+const ALLOWED_IMAGE_SUB_TYPES = new Set([1, 7, 11])
 
 export function detectImageMagic (header: Uint8Array): DetectedImageType | null {
   if (header.length < 12) return null
@@ -63,8 +64,12 @@ function isHttpUrl (value: string): boolean {
 }
 
 /**
- * Extracts ONLY animated sticker segments from a Yunzai message array.
- * Ordinary group photos (sub_type=0 / normal image) are strictly ignored.
+ * Extracts sticker segments from a Yunzai message array:
+ * - images marked asface=true
+ * - images with sub_type in {1 (animated sticker), 7 (QQ meme/hot image), 11 (sticker/animated)}
+ * - images without sub_type whose summary is exactly '[动画表情]'
+ * - QQ mall stickers (type === 'mface')
+ * Ordinary group photos (sub_type=0) and miscellaneous formats (sub_type=13/14) are strictly ignored.
  */
 export function extractAnimatedStickerCandidates (message: unknown): readonly IncomingStickerCandidate[] {
   if (!Array.isArray(message)) return Object.freeze([])
@@ -86,10 +91,13 @@ export function extractAnimatedStickerCandidates (message: unknown): readonly In
     let isSticker = false
     if (item.asface === true || data?.asface === true) {
       isSticker = true
+    } else if (item.type === 'mface') {
+      isSticker = true
     } else if (item.type === 'image') {
-      const subType = item.sub_type ?? item.subType ?? data?.sub_type ?? data?.subType
-      if (Number(subType) === 1) {
-        isSticker = true
+      const subTypeRaw = item.sub_type ?? item.subType ?? data?.sub_type ?? data?.subType
+      const hasSubType = subTypeRaw !== undefined && subTypeRaw !== null && String(subTypeRaw).trim() !== ''
+      if (hasSubType) {
+        isSticker = ALLOWED_IMAGE_SUB_TYPES.has(Number(subTypeRaw))
       } else {
         const summary = String(item.summary ?? data?.summary ?? '').trim()
         if (summary === '[动画表情]') isSticker = true

@@ -262,3 +262,66 @@ test('WebPreviewService explicit #截图 intercepts CAPTCHA page and falls back 
   assert.match(cardHtmlSeen, /原页面触发人机验证，已自动改用摘要卡片/)
   assert.match(cardHtmlSeen, /真实文章标题/)
 })
+
+test('WebPreviewService observeGroupMessage accepts raw message_type=group events and skips muted groups and atBot mentions', async () => {
+  const redis = new FakeRedis()
+  const service = new WebPreviewService({
+    config: () => ({
+      webPreviewEnabled: true,
+      webPreviewAutoInGroup: true,
+      webPreviewCooldownSeconds: 0,
+      webPreviewDisableGroups: [],
+      webPreviewIgnoreDomains: []
+    }),
+    redis,
+    authorizeUrl: async () => true,
+    policyFetch: {
+      async request (opts) {
+        return mockHtmlResponse(
+          opts.url,
+          '<html><head><title>原生监听测试页</title><meta name="description" content="来自底层事件的链接预览测试。"/></head><body>正文内容很长很完整。</body></html>'
+        )
+      }
+    },
+    renderCard: async () => SAMPLE_PNG
+  })
+
+  const sentImages: Buffer[] = []
+  const observeRaw = async (url: string, overrides: Record<string, unknown> = {}) => {
+    const text = `分享 ${url}`
+    await service.observeGroupMessage({
+      event: {
+        post_type: 'message',
+        message_type: 'group',
+        group_id: 30009,
+        user_id: 10002,
+        self_id: 88888,
+        message: [{ type: 'text', text }],
+        ...overrides
+      },
+      text,
+      replyImage: async buf => { sentImages.push(buf) },
+      replyText: async () => undefined
+    })
+  }
+
+  // Raw event without isGroup succeeds
+  await observeRaw('https://example.com/raw-ok')
+  assert.equal(sentImages.length, 1)
+
+  // Muted bot or all-muted non-admin group is skipped
+  await observeRaw('https://example.com/raw-muted-1', { group: { mute_left: 60 } })
+  await observeRaw('https://example.com/raw-muted-2', { group: { all_muted: true, is_admin: false, is_owner: false } })
+  assert.equal(sentImages.length, 1)
+
+  // atBot flag and nested segment data.qq mention are skipped
+  await observeRaw('https://example.com/raw-at-1', { atBot: true })
+  await observeRaw('https://example.com/raw-at-2', {
+    message: [{ type: 'at', data: { qq: '88888' } }, { type: 'text', text: 'https://example.com/raw-at-2' }]
+  })
+  assert.equal(sentImages.length, 1)
+
+  // All-muted group where bot IS admin still previews
+  await observeRaw('https://example.com/raw-admin-ok', { group: { all_muted: true, is_admin: true } })
+  assert.equal(sentImages.length, 2)
+})

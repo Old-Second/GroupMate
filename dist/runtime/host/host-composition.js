@@ -31,6 +31,7 @@ import { configureTranslationService, translate } from '../translation-service.j
 import { createHostBilling } from './host-billing.js';
 import { createHostBotRegistry } from './host-bot-registry.js';
 import { createHostBrowserRenderPorts, createHostPictureRenderer } from './host-browser-picture.js';
+import { createGroupMessageObserverHub } from './group-message-observer.js';
 import { collectEventImageUrls, createHostChatPolicy } from './host-chat-policy.js';
 import { projectBymPolicySnapshot, projectButtonPolicySnapshot, projectPresentationSafeConfig, resolveTtsMode } from './host-config-projection.js';
 import { finiteInteger, normalizedText } from './host-config-values.js';
@@ -242,6 +243,21 @@ export async function bootstrapGroupMateHost(dependencies) {
         logger: runtimeLogger
     });
     let cognitionMemoryRuntime = null;
+    let stickerService = null;
+    let stickerStore = null;
+    let atMePort = null;
+    let webPreviewService = null;
+    const groupObserverHub = createGroupMessageObserverHub({
+        hostBot: dependencies.hostBot,
+        segment: dependencies.segment,
+        onSticker: event => stickerService?.observeGroupEvent(event),
+        onCognition: event => cognitionMemoryRuntime?.groupObservation.observe(event),
+        onAtMe: event => atMePort?.observe(event),
+        onWebPreview: async (input) => {
+            await webPreviewService?.observeGroupMessage(input);
+        },
+        logger: runtimeLogger
+    });
     try {
         cognitionMemoryRuntime = createCognitionMemoryRuntime({
             storageDirectory: resolvePluginPath('data', 'memory'),
@@ -274,7 +290,9 @@ export async function bootstrapGroupMateHost(dependencies) {
             }
         });
         configureProductionPersonalMemoryCommandPortV1(cognitionMemoryRuntime.commands);
-        configureProductionCognitionObservationPort(cognitionMemoryRuntime.groupObservation);
+        configureProductionCognitionObservationPort({
+            observe: event => groupObserverHub.observeChannel('cognition', event)
+        });
     }
     catch {
         const failedRuntime = cognitionMemoryRuntime;
@@ -285,8 +303,6 @@ export async function bootstrapGroupMateHost(dependencies) {
             code: 'construction_failed'
         }));
     }
-    let stickerService = null;
-    let stickerStore = null;
     try {
         stickerStore = new StickerStore(resolvePluginPath('data', 'stickers', 'stickers.sqlite'), resolvePluginPath('data', 'stickers', 'blobs'));
         stickerService = new StickerService({
@@ -318,6 +334,7 @@ export async function bootstrapGroupMateHost(dependencies) {
                     headers: resp.contentType ? { 'content-type': resp.contentType } : {}
                 });
             },
+            fingerprintImage: (bytes, mimeType, signal) => browserPorts.computeImageFingerprint(bytes, mimeType, signal),
             getMasterIds: async () => (await masterIds()).map(id => String(id)),
             tagModel: {
                 adapter: modelPort,
@@ -336,7 +353,7 @@ export async function bootstrapGroupMateHost(dependencies) {
             }))
         });
         configureProductionStickerObservationPortV1({
-            observe: event => stickerService?.observeGroupEvent(event)
+            observe: event => groupObserverHub.observeChannel('sticker', event)
         });
         configureProductionStickerCommandPortV1({
             handle: async (input) => stickerService !== null ? await stickerService.handleCommand(input) : false
@@ -418,6 +435,10 @@ export async function bootstrapGroupMateHost(dependencies) {
             modelFactory: () => modelPort,
             onShutdown: () => {
                 try {
+                    groupObserverHub.detach();
+                }
+                catch { /* best-effort shutdown cleanup */ }
+                try {
                     groupReportService?.close();
                 }
                 catch { /* best-effort shutdown cleanup */ }
@@ -429,6 +450,10 @@ export async function bootstrapGroupMateHost(dependencies) {
         });
     }
     catch (error) {
+        try {
+            groupObserverHub.detach();
+        }
+        catch { /* best-effort startup rollback cleanup */ }
         try {
             await cognitionMemoryRuntime?.close();
         }
@@ -452,7 +477,14 @@ export async function bootstrapGroupMateHost(dependencies) {
             redis: redisClient,
             enabled: () => config.atMeTrackerEnabled !== false
         });
-        configureProductionAtMePortV1(createYunzaiAtMePort(atMeTracker));
+        const createdAtMePort = createYunzaiAtMePort(atMeTracker);
+        atMePort = createdAtMePort;
+        configureProductionAtMePortV1(Object.freeze({
+            observe: event => groupObserverHub.observeChannel('at_me', event),
+            handleQuery: input => createdAtMePort.handleQuery(input),
+            handleClearSelf: input => createdAtMePort.handleClearSelf(input),
+            handleClearAll: input => createdAtMePort.handleClearAll(input)
+        }));
     }
     catch {
         runtimeLogger.error(Object.freeze({
@@ -577,7 +609,7 @@ export async function bootstrapGroupMateHost(dependencies) {
     }
     try {
         const webPreviewNetworkPolicy = new NetworkPolicy();
-        const webPreviewService = new WebPreviewService({
+        const createdWebPreviewService = new WebPreviewService({
             config: () => config,
             redis: redisClient,
             policyFetch,
@@ -604,9 +636,10 @@ export async function bootstrapGroupMateHost(dependencies) {
                 event: 'groupmate.web_preview', ...entry
             }))
         });
+        webPreviewService = createdWebPreviewService;
         configureProductionWebPreviewPortV1({
-            handleCommand: async (input) => await webPreviewService.handleCommand(input),
-            observeGroupMessage: async (input) => await webPreviewService.observeGroupMessage(input)
+            handleCommand: async (input) => await createdWebPreviewService.handleCommand(input),
+            observeGroupMessage: async (input) => await groupObserverHub.observeWebPreview(input)
         });
     }
     catch {
@@ -614,6 +647,10 @@ export async function bootstrapGroupMateHost(dependencies) {
             event: 'groupmate.web_preview.initialization_failure',
             code: 'construction_failed'
         }));
+    }
+    const groupObserverAttached = groupObserverHub.attach();
+    if (!groupObserverAttached) {
+        runtimeLogger.info(Object.freeze({ event: 'groupmate.host.group_observer', attached: false }));
     }
     const { files, apps } = await loadHostApps({
         files: dependencies.listAppFiles(resolvePluginPath('apps')),
@@ -634,6 +671,10 @@ export async function bootstrapGroupMateHost(dependencies) {
     const wrappedAgent = Object.freeze({
         ...productionAgent,
         shutdown: async () => {
+            try {
+                groupObserverHub.detach();
+            }
+            catch { /* best effort cleanup */ }
             try {
                 groupReportService?.close();
             }

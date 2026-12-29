@@ -1,4 +1,4 @@
-import { existsSync, unlinkSync } from 'node:fs'
+import { existsSync, readFileSync, unlinkSync } from 'node:fs'
 import {
   formatGroupWhitelistStatus,
   isGroupAllowedForAiFeature
@@ -12,6 +12,12 @@ import {
   extractAnimatedStickerCandidates,
   type StickerFetchFn
 } from './sticker-ingestor.js'
+import {
+  isAnimatedImageBytes,
+  isUsableDHash256,
+  type StickerFingerprintFn,
+  type StickerImageFingerprint
+} from './sticker-perceptual-hash.js'
 import {
   StickerStore,
   type StickerRecord,
@@ -30,6 +36,7 @@ export interface StickerServiceOptions {
   readonly config: () => Readonly<Record<string, unknown>>
   readonly tagModel?: StickerTagModelPort
   readonly fetchFn?: StickerFetchFn
+  readonly fingerprintImage?: StickerFingerprintFn
   readonly getMasterIds?: () => Promise<readonly string[]>
   readonly now?: () => number
   readonly onDiagnostic?: (entry: Readonly<Record<string, unknown>>) => void
@@ -58,6 +65,7 @@ function formatMiB (bytes: number): string {
 
 const MAX_INGEST_QUEUE_PENDING = 64
 const MAX_URL_SHA_CACHE_ENTRIES = 512
+const MAX_FINGERPRINT_BYTES = 16 * 1_024 * 1_024
 
 function sanitizeStickerHintText (value: string, maxChars: number): string {
   return value.replace(/[\r\n\t\p{Cc}]+/gu, ' ').replace(/\s{2,}/gu, ' ').trim().slice(0, maxChars)
@@ -88,6 +96,7 @@ export class StickerService {
   readonly #config: () => Readonly<Record<string, unknown>>
   readonly #tagModel: StickerTagModelPort | undefined
   readonly #fetchFn: StickerFetchFn | undefined
+  readonly #fingerprintImage: StickerFingerprintFn | undefined
   readonly #getMasterIds: (() => Promise<readonly string[]>) | undefined
   readonly #now: () => number
   readonly #onDiagnostic: ((entry: Readonly<Record<string, unknown>>) => void) | undefined
@@ -105,6 +114,7 @@ export class StickerService {
     this.#config = options.config
     this.#tagModel = options.tagModel
     this.#fetchFn = options.fetchFn
+    this.#fingerprintImage = options.fingerprintImage
     this.#getMasterIds = options.getMasterIds
     this.#now = options.now ?? (() => Date.now())
     this.#onDiagnostic = options.onDiagnostic
@@ -195,10 +205,11 @@ export class StickerService {
     const cfg = this.currentConfig()
     if (!cfg.enabled) return
     const ev = event as Record<string, unknown>
+    if (ev.post_type === 'message_sent') return
     const groupId = normalizeId(ev.group_id)
     if (groupId === '') return
     // Ignore bot's own echoed messages
-    const selfId = normalizeId(ev.self_id)
+    const selfId = normalizeId(ev.self_id ?? (ev.bot as Record<string, unknown> | undefined)?.uin)
     const userId = normalizeId(ev.user_id)
     if (selfId !== '' && userId === selfId) return
     if (!this.#isGroupAllowedByWhitelist(groupId)) return
@@ -235,6 +246,21 @@ export class StickerService {
     this.#urlShaCache.set(url, sha256)
   }
 
+  async #computeStaticFingerprint (
+    filePath: string,
+    mimeType: string,
+    byteSize: number
+  ): Promise<StickerImageFingerprint | null> {
+    if (this.#fingerprintImage === undefined || byteSize > MAX_FINGERPRINT_BYTES) return null
+    try {
+      const bytes = readFileSync(filePath)
+      if (isAnimatedImageBytes(bytes, mimeType)) return null
+      return await this.#fingerprintImage(bytes, mimeType).catch(() => null)
+    } catch {
+      return null
+    }
+  }
+
   async ingestCandidates (groupId: string, urls: readonly string[]): Promise<number> {
     if (this.#closed || urls.length === 0) return 0
     const cfg = this.currentConfig()
@@ -246,7 +272,7 @@ export class StickerService {
       if (this.#closed) break
       const cachedSha = this.#urlShaCache.get(url)
       if (cachedSha !== undefined) {
-        const existing = this.#store.getBySha256(cachedSha)
+        const existing = this.#store.resolveBySha256OrAlias(cachedSha)
         const needsBlobFetch = existing !== null &&
           existing.status === 'pending' &&
           existing.sightingCount + 1 >= cfg.tagMinSightings &&
@@ -290,7 +316,84 @@ export class StickerService {
         continue
       }
       const { blob } = outcome
-      const prior = this.#store.getBySha256(blob.sha256)
+      // Stage 1: exact SHA-256 or previously learned perceptual alias
+      const existing = this.#store.resolveBySha256OrAlias(blob.sha256)
+      if (existing !== null) {
+        const canonicalPath = this.#store.blobPathFor(existing)
+        const isAliasHit = existing.sha256 !== blob.sha256
+        if (isAliasHit && blob.filePath !== canonicalPath) {
+          try { unlinkSync(blob.filePath) } catch { /* best-effort duplicate blob cleanup */ }
+        }
+        if (existing.dhash === '' && this.#fingerprintImage !== undefined && existsSync(canonicalPath)) {
+          const fp = await this.#computeStaticFingerprint(canonicalPath, existing.mimeType, existing.byteSize)
+          if (fp !== null && !fp.isAnimated && fp.dhash !== '' && fp.width > 0 && fp.height > 0) {
+            try {
+              this.#store.setPerceptualHash(existing.id, fp.dhash, fp.width, fp.height)
+            } catch { /* best-effort lazy perceptual hash backfill */ }
+          }
+        }
+        this.#rememberUrlSha(url, existing.sha256)
+        const sighting = this.#store.recordSighting({
+          sha256: existing.sha256,
+          ext: existing.ext,
+          mimeType: existing.mimeType,
+          byteSize: existing.byteSize,
+          groupId,
+          sourceUrl: existing.status === 'ready' || existing.status === 'blocked' ? '' : url,
+          minSightings: cfg.tagMinSightings,
+          nowMs: this.#now()
+        })
+        recorded += 1
+        this.#onDiagnostic?.(Object.freeze({
+          action: 'ingest_recorded',
+          stickerId: sighting.id,
+          created: sighting.created,
+          status: sighting.status,
+          sightingCount: sighting.sightingCount,
+          ...(isAliasHit ? { dedup: 'sha_alias' } : {})
+        }))
+        continue
+      }
+
+      // Stage 2: perceptual 256-bit dHash dedup for brand-new static SHA-256s
+      const fp = await this.#computeStaticFingerprint(blob.filePath, blob.mimeType, blob.byteSize)
+      if (fp !== null && !fp.isAnimated && isUsableDHash256(fp.dhash)) {
+        const match = this.#store.findPerceptualMatch({
+          dhash: fp.dhash,
+          width: fp.width,
+          height: fp.height
+        })
+        if (match !== null) {
+          this.#store.recordAlias(blob.sha256, match.record.id, this.#now())
+          const canonicalPath = this.#store.blobPathFor(match.record)
+          if (blob.filePath !== canonicalPath) {
+            try { unlinkSync(blob.filePath) } catch { /* best-effort duplicate blob cleanup */ }
+          }
+          this.#rememberUrlSha(url, match.record.sha256)
+          const sighting = this.#store.recordSighting({
+            sha256: match.record.sha256,
+            ext: match.record.ext,
+            mimeType: match.record.mimeType,
+            byteSize: match.record.byteSize,
+            groupId,
+            sourceUrl: match.record.status === 'ready' || match.record.status === 'blocked' ? '' : url,
+            minSightings: cfg.tagMinSightings,
+            nowMs: this.#now()
+          })
+          recorded += 1
+          this.#onDiagnostic?.(Object.freeze({
+            action: 'ingest_recorded',
+            stickerId: sighting.id,
+            created: false,
+            status: sighting.status,
+            sightingCount: sighting.sightingCount,
+            dedup: 'perceptual_dhash',
+            hammingDistance: match.distance
+          }))
+          continue
+        }
+      }
+
       this.#rememberUrlSha(url, blob.sha256)
       const sighting = this.#store.recordSighting({
         sha256: blob.sha256,
@@ -298,14 +401,14 @@ export class StickerService {
         mimeType: blob.mimeType,
         byteSize: blob.byteSize,
         groupId,
-        sourceUrl: prior?.status === 'ready' || prior?.status === 'blocked' ? '' : url,
+        sourceUrl: url,
         minSightings: cfg.tagMinSightings,
-        nowMs: this.#now()
+        nowMs: this.#now(),
+        ...(fp !== null && !fp.isAnimated && fp.dhash !== ''
+          ? { dhash: fp.dhash, imgWidth: fp.width, imgHeight: fp.height }
+          : {})
       })
-      // Avoid hoarding disk for 1-2 sighting pending stickers; re-download cleanly when queued.
-      if (sighting.status === 'pending' && cfg.tagMinSightings > 1 && prior?.status !== 'blocked') {
-        try { unlinkSync(blob.filePath) } catch { /* best-effort deferred blob removal */ }
-      }
+      // Keep pending blobs on disk until pendingTtlDays or capacity eviction so threshold changes and delayed tagging never lose originals.
       recorded += 1
       this.#onDiagnostic?.(Object.freeze({
         action: 'ingest_recorded',

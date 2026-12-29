@@ -4,7 +4,7 @@ export const DEFAULT_STICKER_RUNTIME_CONFIG = Object.freeze({
     maxFileSizeMiB: 16,
     maxCount: 2_000,
     maxDiskMiB: 256,
-    pendingTtlDays: 3,
+    pendingTtlDays: 14,
     tagMinSightings: 2,
     tagBatchSize: 32,
     tagBatchIntervalSeconds: 3_600,

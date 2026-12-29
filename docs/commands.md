@@ -240,11 +240,11 @@
 | 入口 | 类型 | 说明 |
 | --- | --- | --- |
 | ChatGPT主动随机说话 | 定时任务 | `apps/entertainment.js` 注册，cron `0 <0-10> 7-23/helloInterval * * ?`，只在 `initiativeChatGroups` 列出的群里按 `helloProbability` 触发 |
-| 群认知采集 | `message.group` 事件 | `apps/cognition_learning.js` 在群聊中被动缓冲群聊消息供自动归纳群档案与成员画像，始终返回 `false` 不阻断其他插件 |
+| 群认知采集 | 底层 `Bot.on('message.group')` + `message.group` 事件 | 主路径直挂底层 `Bot.on('message.group')` 绕开宿主发言 CD 截断，`apps/cognition_learning.js` 的 `accept()` 保留为去重回退入口；被动缓冲群聊消息供自动归纳群档案与成员画像，不阻断其他插件 |
 | 群状态变更 | `notice.group` 事件 | `apps/groupmate_notice.js` 在群成员或权限变化时失效在途任务的权限证据，始终返回 `false` 不阻断其他插件 |
-| 群表情包学习 | `message.group` 事件 | `apps/sticker_learning.js` 被动采集群聊动画表情（不收普通照片），累计达到门槛后批量异步视觉打标，始终返回 `false` 不阻断其他插件 |
-| 群艾特监听 | `message.group` 事件 | `apps/at_me_learning.js` 被动记录群内数值 @ 提及（忽略 @全体 与自艾特），始终返回 `false` 不阻断其他插件 |
-| 群内链接自动预览 | `message.group` 事件 | `apps/web_preview.js` 仅匹配完整公网 `http(s)://` 链接并异步生成摘要卡片（拦截人机验证、同链接 10 分钟去重、群冷却 30 秒，跳过 `#` 命令与 `@` 机器人消息），始终返回 `false` 不阻断其他插件 |
+| 群表情包学习 | 底层 `Bot.on('message.group')` + `message.group` 事件 | 主路径直挂底层 `Bot.on('message.group')` 绕开宿主发言 CD 截断，`apps/sticker_learning.js` 的 `accept()` 保留为去重回退入口；采集 `image(sub_type=1/7/11)` 与 `mface`（仍排除 `sub_type=0` 普通照片与 `13/14`），支持 SHA-256 + 静态图 256-bit dHash 两级去重，累计达标后批量异步视觉打标 |
+| 群艾特监听 | 底层 `Bot.on('message.group')` + `message.group` 事件 | 主路径直挂底层 `Bot.on('message.group')` 绕开宿主发言 CD 截断，`apps/at_me_learning.js` 的 `accept()` 保留为去重回退入口；被动记录群内数值 @ 提及（忽略 @全体 与自艾特） |
+| 群内链接自动预览 | 底层 `Bot.on('message.group')` + `message.group` 事件 | 主路径直挂底层 `Bot.on('message.group')` 绕开宿主发言 CD 截断，`apps/web_preview.js` 的 `accept()` 保留为去重回退入口；仅匹配完整公网 `http(s)://` 链接并异步生成摘要卡片（拦截人机验证、同链接 10 分钟去重、群冷却 30 秒，跳过禁言群、`#` 命令与 `@` 机器人消息） |
 | 群戳一戳互动 | `notice.group.poke` 事件 | `apps/poke.js`，被群友戳一戳时按冷却短句回应或随机反戳（受 `enablePokeReply` / `pokeCooldownSeconds` / `pokeBackProbability` 控制） |
 | `chatgpt.markdown.convert` | 宿主 handler | `apps/md.js`，`enableMd` 开启时把回复转为 Markdown；需要适配器实现 `segment.markdown` |
 | `chatgpt.button.post` | 宿主 handler | `apps/button.js`，`enableMd` 开启时为回复附加按钮 |

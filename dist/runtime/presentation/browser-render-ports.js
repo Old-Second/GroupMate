@@ -1,5 +1,7 @@
 import { createBrowserReleaseLog, releaseBrowserAfterRender } from '../browser-release.js';
 import { finiteInteger } from '../host/host-config-values.js';
+import { inspectImageDimensions } from '../image-dimensions.js';
+import { DHASH_HEIGHT, DHASH_WIDTH, computeDHash256FromRgba, isAnimatedImageBytes } from '../stickers/sticker-perceptual-hash.js';
 import { detectBlockedWebPage, isSafeSubresourceUrl } from '../web-preview/web-preview-classifier.js';
 const BROWSER_RELEASE_TIMEOUT_MS = 5_000;
 const MAX_PICTURE_RASTER_BYTES = 32 * 1024 * 1024;
@@ -451,10 +453,88 @@ export function createBrowserRenderPorts(host) {
             }
         }
     }
+    async function computeImageFingerprint(bytes, mimeType, signal) {
+        if (signal?.aborted)
+            return null;
+        if (bytes.byteLength === 0 || bytes.byteLength > MAX_RESIZE_INPUT_BYTES)
+            return null;
+        if (isAnimatedImageBytes(bytes, mimeType)) {
+            const dims = inspectImageDimensions(bytes);
+            return Object.freeze({
+                dhash: '',
+                width: dims?.width ?? 0,
+                height: dims?.height ?? 0,
+                isAnimated: true
+            });
+        }
+        const boundary = createBrowserOperationBoundary(DEFAULT_RESIZE_TIMEOUT_MS, signal);
+        const active = boundary.signal;
+        let lease;
+        let page;
+        try {
+            const manager = await step(active, () => host.manager());
+            lease = await step(active, () => acquire(manager), async (late) => await late?.finish(true));
+            if (!lease)
+                return null;
+            const { browser } = lease;
+            const current = await step(active, () => browser.newPage(), async (late) => { await closePageWithinBoundary(late); });
+            page = current;
+            const dataUrl = `data:${mimeType};base64,${Buffer.from(bytes).toString('base64')}`;
+            const sampled = await step(active, () => current.evaluate(async (payload) => {
+                const img = new Image();
+                const loaded = await new Promise(resolve => {
+                    img.onload = () => resolve(true);
+                    img.onerror = () => resolve(false);
+                    img.src = payload.dataUrl;
+                });
+                if (!loaded || img.naturalWidth <= 0 || img.naturalHeight <= 0)
+                    return null;
+                const canvas = document.createElement('canvas');
+                canvas.width = payload.width;
+                canvas.height = payload.height;
+                const ctx = canvas.getContext('2d');
+                if (!ctx)
+                    return null;
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, payload.width, payload.height);
+                ctx.drawImage(img, 0, 0, payload.width, payload.height);
+                const rgba = ctx.getImageData(0, 0, payload.width, payload.height).data;
+                return {
+                    width: img.naturalWidth,
+                    height: img.naturalHeight,
+                    rgba: Array.from(rgba)
+                };
+            }, { dataUrl, width: DHASH_WIDTH, height: DHASH_HEIGHT }));
+            if (sampled === null || typeof sampled !== 'object' || !Array.isArray(sampled.rgba))
+                return null;
+            const dhash = computeDHash256FromRgba(Uint8Array.from(sampled.rgba), DHASH_WIDTH, DHASH_HEIGHT);
+            if (dhash === null)
+                return null;
+            return Object.freeze({
+                dhash,
+                width: sampled.width,
+                height: sampled.height,
+                isAnimated: false
+            });
+        }
+        catch {
+            return null;
+        }
+        finally {
+            try {
+                const pageClosed = !page || await closePageWithinBoundary(page);
+                await lease?.finish(!pageClosed || active.aborted || host.closeRemoteBrowser());
+            }
+            finally {
+                boundary.dispose();
+            }
+        }
+    }
     return Object.freeze({
         local: Object.freeze({ render: capture }),
         remote: Object.freeze({ capture }),
         resizeImage,
+        computeImageFingerprint,
         captureWebPage
     });
 }
