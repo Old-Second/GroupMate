@@ -2,6 +2,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { MAX_MODEL_IMAGE_URLS } from '../../agent/model/model-adapter.js';
 import { MODEL_TASK_POLICIES, resolveReasoningOutputLimit } from '../reasoning-tier.js';
 import { detectImageMagic } from './sticker-ingestor.js';
+import { formatAnimatedStoryboardHint } from '../animated-storyboard.js';
 import { prepareBoundedImageDataUrl } from '../image-dimensions.js';
 const MAX_INLINE_BLOB_BYTES = 4 * 1_024 * 1_024;
 const MAX_RESIZABLE_BLOB_BYTES = 16 * 1_024 * 1_024;
@@ -13,6 +14,7 @@ const SYSTEM_PROMPT = [
     '用户会按顺序提供 1 到 8 张聊天表情包（编号从 1 开始，对应提供的图片顺序）。',
     '请对每一张表情包输出简明准确的中文语义标签，并判断其是否适合在普通熟人 QQ 群聊中发送。',
     '合规标准：明显涉政敏感、色情低俗露骨、血腥暴力、人身侮辱/仇恨或含真实个人隐私证件/地址信息时，safe 设为 false，并在 safetyReason 中简述原因；普通搞笑梗图、二次元、动物、反讽吐槽表情包均设为 safe: true。',
+    '动图说明：若某张图是按时间顺序拼成的 1×2 / 1×3 / 2×2 / 3×2 / 3×3 多格画面且左上角带有 1→N 数字编号，这是由原动图抽取的高信息量关键帧拼图。请按编号顺序综合理解完整动作变化、情绪反转与最终出现的字幕，不要把网格拼图本身描述成“四格/九格漫画”。',
     '只输出严格 JSON 数组，不要输出任何额外解释或前后缀文字。数组每项格式：',
     '{"index":1,"summary":"画面简述(≤30字)","textInImage":"图中文字(无则空串)","emotions":["情绪词1","情绪词2"],"usage":"适用群聊语境(≤30字)","safe":true,"safetyReason":""}'
 ].join('\n');
@@ -95,9 +97,6 @@ async function prepareStickerMedia(record, port) {
             const mime = detected?.mimeType ?? record.mimeType;
             if (!INLINE_MIME_TYPES.has(mime))
                 return null;
-            if (mime === 'image/gif' && bytes.byteLength > MAX_INLINE_BLOB_BYTES) {
-                return null;
-            }
             const rawMaxDim = port.maxVisionImageDimension?.();
             const maxDim = typeof rawMaxDim === 'number' && Number.isFinite(rawMaxDim)
                 ? Math.min(4_096, Math.max(512, Math.floor(rawMaxDim)))
@@ -105,7 +104,8 @@ async function prepareStickerMedia(record, port) {
             const bounded = await prepareBoundedImageDataUrl(bytes, mime, {
                 maxDimension: maxDim,
                 maxBytes: MAX_INLINE_BLOB_BYTES,
-                ...(port.resizeImage === undefined ? {} : { resizeWithBrowser: port.resizeImage })
+                ...(port.resizeImage === undefined ? {} : { resizeWithBrowser: port.resizeImage }),
+                ...(port.renderAnimatedStoryboard === undefined ? {} : { renderAnimatedStoryboard: port.renderAnimatedStoryboard })
             });
             if (!bounded.ok) {
                 // Oversized image could not be bounded locally; do not fall back to expired URLs.
@@ -115,7 +115,8 @@ async function prepareStickerMedia(record, port) {
                 record,
                 transport: 'data_url',
                 payload: bounded.dataUrl,
-                rawBytes: bounded.bytes
+                rawBytes: bounded.bytes,
+                ...(bounded.storyboard === undefined ? {} : { storyboard: bounded.storyboard })
             });
         }
         catch {
@@ -212,9 +213,17 @@ async function runSingleVisionCall(prepared, port) {
         return { kind: 'failed' };
     const transport = deduped[0].transport;
     const payloads = Object.freeze(deduped.map(item => item.payload));
-    const prompt = deduped.length === 1
+    const storyboardNotes = deduped
+        .map((item, idx) => item.storyboard === undefined
+        ? ''
+        : formatAnimatedStoryboardHint(item.storyboard, `其中第 ${idx + 1} 张`))
+        .filter(Boolean);
+    const basePrompt = deduped.length === 1
         ? '请对这 1 张表情包（index=1）输出 JSON 数组。'
         : `请按图片顺序对这 ${deduped.length} 张表情包（index=1 到 ${deduped.length}）分别标注并输出 JSON 数组。`;
+    const prompt = storyboardNotes.length === 0
+        ? basePrompt
+        : `${basePrompt}\n${storyboardNotes.join('\n')}`;
     const userMessage = transport === 'data_url'
         ? Object.freeze({ role: 'user', content: prompt, imageDataUrls: payloads })
         : Object.freeze({ role: 'user', content: prompt, imageUrls: payloads });

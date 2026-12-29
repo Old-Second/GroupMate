@@ -43,7 +43,12 @@ export function createHostModelPort(dependencies) {
     };
     return Object.freeze({
         requestIdentity: request => getAdapter().requestIdentity(request),
-        complete: async (request, signal) => await getAdapter().complete(request, signal),
+        complete: async (request, signal) => {
+            const prepared = dependencies.transformRequest !== undefined
+                ? await dependencies.transformRequest(request, signal)
+                : request;
+            return await getAdapter().complete(prepared, signal);
+        },
         async generate({ prompt, response }, signal) {
             const controller = new AbortController();
             const forwardAbort = () => controller.abort(signal?.reason);

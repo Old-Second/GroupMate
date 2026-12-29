@@ -1114,6 +1114,7 @@ export function createYunzaiToolRuntimeBridge(options) {
             },
             ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel }),
             ...(options.resizeVisionImage === undefined ? {} : { resizeVisionImage: options.resizeVisionImage }),
+            ...(options.renderAnimatedStoryboard === undefined ? {} : { renderAnimatedStoryboard: options.renderAnimatedStoryboard }),
             ...(options.deepseekClient === undefined ? {} : { deepseekClient: options.deepseekClient }),
             resolveDocumentFileUrl: async ({ fileId, groupId }, signal) => {
                 const bot = event.bot;

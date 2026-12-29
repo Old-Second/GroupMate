@@ -1,5 +1,6 @@
 import { readResourceKeys } from '../agent/tools/resource-key.js';
 import { detectImageMagic } from '../runtime/stickers/sticker-ingestor.js';
+import { formatAnimatedStoryboardHint } from '../runtime/animated-storyboard.js';
 import { prepareBoundedImageDataUrl } from '../runtime/image-dimensions.js';
 import { MODEL_TASK_POLICIES, resolveTaskOutputLimit } from '../runtime/reasoning-tier.js';
 import { clipToolTextByBytes, decodeText, fixedOriginPolicy, isToolResult, openImagePolicy, readOnlyDefinition, request, textResult, upstreamFailure } from './query-tool-support.js';
@@ -76,7 +77,10 @@ export function createImageCaptionTool(options) {
                     maxBytes: MAX_VISION_INLINE_BYTES,
                     ...(options.resizeWithBrowser === undefined
                         ? {}
-                        : { resizeWithBrowser: options.resizeWithBrowser })
+                        : { resizeWithBrowser: options.resizeWithBrowser }),
+                    ...(options.renderAnimatedStoryboard === undefined
+                        ? {}
+                        : { renderAnimatedStoryboard: options.renderAnimatedStoryboard })
                 });
                 if (!bounded.ok) {
                     return upstreamFailure(bounded.reason === 'too_wide_or_tall'
@@ -84,9 +88,12 @@ export function createImageCaptionTool(options) {
                         : '图片体积过大或为空，暂时无法识别。', false);
                 }
                 const dataUrl = bounded.dataUrl;
-                const prompt = question !== ''
+                const basePrompt = question !== ''
                     ? `请结合这张图片准确简洁地回答：${question}`
                     : '请简明准确地描述这张图片的主要画面与图中文字。';
+                const prompt = bounded.storyboard === undefined
+                    ? basePrompt
+                    : `${basePrompt}\n${formatAnimatedStoryboardHint(bounded.storyboard)}`;
                 const visionReasoning = options.visionModel?.reasoning?.() ?? Object.freeze({ enabled: false });
                 const outputLimit = resolveTaskOutputLimit('image_caption', visionReasoning);
                 const visionRequest = Object.freeze({

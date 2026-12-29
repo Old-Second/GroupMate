@@ -1427,3 +1427,66 @@ test('StickerService two-stage SHA-256 + perceptual dHash dedup merges re-encode
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('sticker tagging renders multi-frame storyboards for both small and >4 MiB animated GIFs while preserving original GIF blobs', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gm-sticker-storyboard-'))
+  const store = new StickerStore(path.join(dir, 'stickers.sqlite'), path.join(dir, 'blobs'))
+  const smallAnimGif = buildMinimalGif(2)
+  const bigAnimGif = Buffer.alloc(4 * 1_024 * 1_024 + 512)
+  Buffer.from(smallAnimGif).copy(bigAnimGif, 0)
+  const storyboardJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46])
+  let storyboardCalls = 0
+  let capturedPrompt = ''
+  let capturedDataUrls: readonly string[] = []
+
+  const service = new StickerService({
+    store,
+    config: () => ({ stickerTagMinSightings: 1, stickerTagBatchSize: 10, stickerMaxFileSizeMiB: 16 }),
+    fetchFn: mockFetchFromMap(new Map([
+      ['https://qq.example/small-anim.gif', smallAnimGif],
+      ['https://qq.example/big-anim.gif', Uint8Array.from(bigAnimGif)]
+    ])),
+    enableFlushTimer: false,
+    tagModel: {
+      model: () => 'vision-model',
+      renderAnimatedStoryboard: async () => {
+        storyboardCalls += 1
+        return {
+          bytes: storyboardJpeg,
+          mimeType: 'image/jpeg',
+          meta: { frameCount: 6, totalSourceFrames: 29, durationMs: 2_900, cols: 3, rows: 2 }
+        }
+      },
+      adapter: {
+        async complete (req: ModelRequest): Promise<ModelTurn> {
+          const userMsg = req.messages.find(m => m.role === 'user')
+          capturedPrompt = userMsg?.content ?? ''
+          capturedDataUrls = userMsg && 'imageDataUrls' in userMsg ? (userMsg.imageDataUrls ?? []) : []
+          return {
+            text: JSON.stringify([
+              { index: 1, summary: '小动图反转梗', textInImage: '来了', emotions: ['搞笑'], usage: '接梗', safe: true, safetyReason: '' }
+            ]),
+            toolCalls: [],
+            finishReason: 'stop'
+          }
+        }
+      }
+    }
+  })
+
+  try {
+    await service.ingestCandidates('30001', ['https://qq.example/small-anim.gif', 'https://qq.example/big-anim.gif'])
+    assert.equal(await service.flushTagBatch(), 2, 'identical storyboard payload should expand cleanly to both GIF records')
+    assert.equal(storyboardCalls, 2)
+    assert.equal(capturedDataUrls.length, 1)
+    assert.match(capturedDataUrls[0] ?? '', /^data:image\/jpeg;base64,/)
+    assert.match(capturedPrompt, /3×2 网格共 6 帧/)
+    assert.equal(store.getById(1)?.byteSize, smallAnimGif.byteLength)
+    assert.equal(store.getById(2)?.byteSize, bigAnimGif.byteLength)
+    assert.equal(store.getById(1)?.ext, 'gif')
+    assert.equal(store.getById(2)?.ext, 'gif')
+  } finally {
+    service.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

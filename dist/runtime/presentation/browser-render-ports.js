@@ -1,5 +1,6 @@
 import { createBrowserReleaseLog, releaseBrowserAfterRender } from '../browser-release.js';
 import { finiteInteger } from '../host/host-config-values.js';
+import { MAX_STORYBOARD_CANDIDATES, STORYBOARD_GAP_PX, STORYBOARD_THUMB_DIM, computeCandidateFrameIndices, planAnimatedStoryboard } from '../animated-storyboard.js';
 import { inspectImageDimensions } from '../image-dimensions.js';
 import { DHASH_HEIGHT, DHASH_WIDTH, computeDHash256FromRgba, isAnimatedImageBytes } from '../stickers/sticker-perceptual-hash.js';
 import { detectBlockedWebPage, isSafeSubresourceUrl } from '../web-preview/web-preview-classifier.js';
@@ -209,8 +210,6 @@ export function createBrowserRenderPorts(host) {
         if (signal?.aborted)
             return null;
         if (bytes.byteLength === 0 || bytes.byteLength > MAX_RESIZE_INPUT_BYTES)
-            return null;
-        if (mimeType === 'image/gif')
             return null;
         const safeMaxDim = Math.min(Math.max(Math.trunc(maxDimension || 2_048), 512), 4_096);
         const safeMaxBytes = Math.min(Math.max(Math.trunc(maxBytes || DEFAULT_RESIZE_MAX_BYTES), 64 * 1024), MAX_IMAGE_BYTES);
@@ -530,11 +529,282 @@ export function createBrowserRenderPorts(host) {
             }
         }
     }
+    async function renderAnimatedStoryboard(bytes, mimeType, options = {}, signal) {
+        if (signal?.aborted)
+            return null;
+        if (bytes.byteLength === 0 || bytes.byteLength > MAX_RESIZE_INPUT_BYTES)
+            return null;
+        if (!isAnimatedImageBytes(bytes, mimeType))
+            return null;
+        const maxDim = Math.min(Math.max(Math.trunc(options.maxDimension ?? 1_280), 256), 1_280);
+        const maxBytes = Math.min(Math.max(Math.trunc(options.maxBytes ?? DEFAULT_RESIZE_MAX_BYTES), 64 * 1024), MAX_IMAGE_BYTES);
+        const boundary = createBrowserOperationBoundary(25_000, signal);
+        const active = boundary.signal;
+        let lease;
+        let page;
+        let decoderActiveOnPage = false;
+        try {
+            const manager = await step(active, () => host.manager());
+            lease = await step(active, () => acquire(manager), async (late) => await late?.finish(true));
+            if (!lease)
+                return null;
+            const { browser } = lease;
+            const current = await step(active, () => browser.newPage(), async (late) => { await closePageWithinBoundary(late); });
+            page = current;
+            const dataUrl = `data:${mimeType};base64,${Buffer.from(bytes).toString('base64')}`;
+            const probeResult = await step(active, () => current.evaluate(async (payload) => {
+                const g = globalThis;
+                const DecoderCtor = g.ImageDecoder;
+                if (typeof DecoderCtor !== 'function')
+                    return { kind: 'unavailable' };
+                const supported = typeof DecoderCtor.isTypeSupported === 'function'
+                    ? await DecoderCtor.isTypeSupported(payload.mimeType).catch(() => false)
+                    : true;
+                if (!supported)
+                    return { kind: 'unavailable' };
+                const resp = await fetch(payload.dataUrl);
+                const buf = new Uint8Array(await resp.arrayBuffer());
+                const decoder = new DecoderCtor({ data: buf, type: payload.mimeType });
+                try {
+                    await decoder.tracks.ready;
+                    const totalFrames = Math.max(1, Math.trunc(decoder.tracks.selectedTrack?.frameCount ?? 1));
+                    if (totalFrames <= 1) {
+                        decoder.close();
+                        return { kind: 'static' };
+                    }
+                    const indices = [];
+                    if (totalFrames <= payload.maxCandidates) {
+                        for (let i = 0; i < totalFrames; i += 1)
+                            indices.push(i);
+                    }
+                    else {
+                        const seen = new Set();
+                        for (let i = 0; i < payload.maxCandidates; i += 1) {
+                            const idx = Math.min(totalFrames - 1, Math.round((i * (totalFrames - 1)) / (payload.maxCandidates - 1)));
+                            if (!seen.has(idx)) {
+                                seen.add(idx);
+                                indices.push(idx);
+                            }
+                        }
+                        if (indices[indices.length - 1] !== totalFrames - 1)
+                            indices.push(totalFrames - 1);
+                    }
+                    const dim = payload.thumbDim;
+                    const canvas = document.createElement('canvas');
+                    canvas.width = dim;
+                    canvas.height = dim;
+                    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                    if (!ctx) {
+                        decoder.close();
+                        return { kind: 'unavailable' };
+                    }
+                    const candidates = [];
+                    let srcWidth = 0;
+                    let srcHeight = 0;
+                    let durationSum = 0;
+                    for (const frameIndex of indices) {
+                        let decoded = null;
+                        try {
+                            decoded = await decoder.decode({ frameIndex });
+                            const img = decoded.image;
+                            if (srcWidth === 0 && img.displayWidth > 0)
+                                srcWidth = img.displayWidth;
+                            if (srcHeight === 0 && img.displayHeight > 0)
+                                srcHeight = img.displayHeight;
+                            const durMs = img.duration && img.duration > 0 ? img.duration / 1_000 : 100;
+                            durationSum += durMs;
+                            ctx.fillStyle = '#ffffff';
+                            ctx.fillRect(0, 0, dim, dim);
+                            ctx.drawImage(img, 0, 0, dim, dim);
+                            const rgba = ctx.getImageData(0, 0, dim, dim).data;
+                            const gray = new Uint8Array(dim * dim);
+                            for (let p = 0; p < dim * dim; p += 1) {
+                                const o = p * 4;
+                                gray[p] = (rgba[o] * 77 + rgba[o + 1] * 150 + rgba[o + 2] * 29) >> 8;
+                            }
+                            let bin = '';
+                            for (let p = 0; p < gray.length; p += 1)
+                                bin += String.fromCharCode(gray[p]);
+                            candidates.push({ frameIndex, durationMs: durMs, thumbBase64: btoa(bin) });
+                        }
+                        catch {
+                            // Skip individual unreadable frames without aborting the entire animation probe.
+                        }
+                        finally {
+                            decoded?.image.close();
+                        }
+                    }
+                    if (candidates.length === 0 || srcWidth <= 0 || srcHeight <= 0) {
+                        decoder.close();
+                        return { kind: 'unavailable' };
+                    }
+                    const estimatedDurationMs = Math.round((durationSum / candidates.length) * totalFrames);
+                    g.__gmStoryboardDecoder = decoder;
+                    return {
+                        kind: 'probe',
+                        totalFrames,
+                        width: srcWidth,
+                        height: srcHeight,
+                        estimatedDurationMs,
+                        candidates
+                    };
+                }
+                catch {
+                    try {
+                        decoder.close();
+                    }
+                    catch { /* ignore decoder close failure */ }
+                    return { kind: 'unavailable' };
+                }
+            }, {
+                dataUrl,
+                mimeType,
+                maxCandidates: MAX_STORYBOARD_CANDIDATES,
+                thumbDim: STORYBOARD_THUMB_DIM
+            }));
+            if (probeResult.kind !== 'probe')
+                return null;
+            decoderActiveOnPage = true;
+            const plan = planAnimatedStoryboard({
+                totalFrames: probeResult.totalFrames,
+                width: probeResult.width,
+                height: probeResult.height,
+                estimatedDurationMs: probeResult.estimatedDurationMs,
+                candidates: probeResult.candidates.map(item => ({
+                    frameIndex: item.frameIndex,
+                    durationMs: item.durationMs,
+                    thumb: Uint8Array.from(Buffer.from(item.thumbBase64, 'base64'))
+                }))
+            }, maxDim);
+            if (plan.chosenFrameIndices.length < 2) {
+                return null;
+            }
+            const encoded = await step(active, () => current.evaluate(async (payload) => {
+                const g = globalThis;
+                const decoder = g.__gmStoryboardDecoder;
+                if (!decoder)
+                    return null;
+                delete g.__gmStoryboardDecoder;
+                try {
+                    const totalW = payload.cols * payload.cellWidth + (payload.cols + 1) * payload.gap;
+                    const totalH = payload.rows * payload.cellHeight + (payload.rows + 1) * payload.gap;
+                    const canvas = document.createElement('canvas');
+                    canvas.width = totalW;
+                    canvas.height = totalH;
+                    const ctx = canvas.getContext('2d');
+                    if (!ctx)
+                        return null;
+                    ctx.fillStyle = '#111827';
+                    ctx.fillRect(0, 0, totalW, totalH);
+                    const badgeSize = Math.max(18, Math.min(26, Math.round(Math.min(payload.cellWidth, payload.cellHeight) * 0.12)));
+                    ctx.font = `700 ${Math.round(badgeSize * 0.62)}px sans-serif`;
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    for (let k = 0; k < payload.chosenFrameIndices.length; k += 1) {
+                        const frameIndex = payload.chosenFrameIndices[k];
+                        const col = k % payload.cols;
+                        const row = Math.floor(k / payload.cols);
+                        const cellX = payload.gap + col * (payload.cellWidth + payload.gap);
+                        const cellY = payload.gap + row * (payload.cellHeight + payload.gap);
+                        ctx.fillStyle = '#ffffff';
+                        ctx.fillRect(cellX, cellY, payload.cellWidth, payload.cellHeight);
+                        let decoded = null;
+                        try {
+                            decoded = await decoder.decode({ frameIndex });
+                            const img = decoded.image;
+                            const iw = Math.max(1, img.displayWidth);
+                            const ih = Math.max(1, img.displayHeight);
+                            const scale = Math.min(payload.cellWidth / iw, payload.cellHeight / ih);
+                            const drawW = Math.max(1, Math.round(iw * scale));
+                            const drawH = Math.max(1, Math.round(ih * scale));
+                            const offsetX = cellX + Math.round((payload.cellWidth - drawW) / 2);
+                            const offsetY = cellY + Math.round((payload.cellHeight - drawH) / 2);
+                            ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
+                        }
+                        finally {
+                            decoded?.image.close();
+                        }
+                        const pad = 4;
+                        ctx.fillStyle = 'rgba(17, 24, 39, 0.78)';
+                        ctx.fillRect(cellX + pad, cellY + pad, badgeSize, badgeSize);
+                        ctx.fillStyle = '#ffffff';
+                        ctx.fillText(String(k + 1), cellX + pad + badgeSize / 2, cellY + pad + badgeSize / 2 + 0.5);
+                    }
+                    const estimateBytes = (uri) => {
+                        const comma = uri.indexOf(',');
+                        if (comma < 0)
+                            return Number.POSITIVE_INFINITY;
+                        const b64 = uri.slice(comma + 1);
+                        const pad = b64.endsWith('==') ? 2 : (b64.endsWith('=') ? 1 : 0);
+                        return Math.floor((b64.length * 3) / 4) - pad;
+                    };
+                    for (const q of [0.86, 0.76, 0.66, 0.56]) {
+                        const jpgUri = canvas.toDataURL('image/jpeg', q);
+                        if (estimateBytes(jpgUri) <= payload.maxBytes) {
+                            return jpgUri.slice(jpgUri.indexOf(',') + 1);
+                        }
+                    }
+                    return null;
+                }
+                finally {
+                    try {
+                        decoder.close();
+                    }
+                    catch { /* ignore decoder close failure */ }
+                }
+            }, {
+                cols: plan.cols,
+                rows: plan.rows,
+                cellWidth: plan.cellWidth,
+                cellHeight: plan.cellHeight,
+                gap: STORYBOARD_GAP_PX,
+                chosenFrameIndices: [...plan.chosenFrameIndices],
+                maxBytes
+            }));
+            decoderActiveOnPage = false;
+            if (typeof encoded !== 'string' || encoded === '')
+                return null;
+            const outBytes = new Uint8Array(Buffer.from(encoded, 'base64'));
+            if (outBytes.byteLength === 0 || outBytes.byteLength > maxBytes)
+                return null;
+            // Sanity check candidate helper import stays aligned if ever queried externally.
+            void computeCandidateFrameIndices;
+            return Object.freeze({
+                bytes: outBytes,
+                mimeType: 'image/jpeg',
+                meta: plan.meta
+            });
+        }
+        catch {
+            return null;
+        }
+        finally {
+            if (decoderActiveOnPage && page !== undefined) {
+                try {
+                    await bounded(page.evaluate(() => {
+                        const g = globalThis;
+                        const decoder = g.__gmStoryboardDecoder;
+                        delete g.__gmStoryboardDecoder;
+                        decoder?.close?.();
+                    }), undefined);
+                }
+                catch { /* ignore stale decoder cleanup errors */ }
+            }
+            try {
+                const pageClosed = !page || await closePageWithinBoundary(page);
+                await lease?.finish(!pageClosed || active.aborted || host.closeRemoteBrowser());
+            }
+            finally {
+                boundary.dispose();
+            }
+        }
+    }
     return Object.freeze({
         local: Object.freeze({ render: capture }),
         remote: Object.freeze({ capture }),
         resizeImage,
         computeImageFingerprint,
+        renderAnimatedStoryboard,
         captureWebPage
     });
 }

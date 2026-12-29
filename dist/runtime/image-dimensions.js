@@ -1,3 +1,4 @@
+import { isAnimatedImageBytes } from './stickers/sticker-perceptual-hash.js';
 function readUInt24LE(bytes, offset) {
     return bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16);
 }
@@ -93,6 +94,23 @@ export async function prepareBoundedImageDataUrl(inputBytes, mimeType, options =
     const maxBytes = options.maxBytes ?? 4 * 1_024 * 1_024;
     if (inputBytes.byteLength === 0)
         return { ok: false, reason: 'empty' };
+    // Prefer multi-frame high-information storyboard for ALL animated images so vision models
+    // never misread a GIF/animated WebP from only its first frame (and oversized GIFs succeed).
+    if (options.renderAnimatedStoryboard !== undefined && isAnimatedImageBytes(inputBytes, mimeType)) {
+        const sb = await options.renderAnimatedStoryboard(inputBytes, mimeType, {
+            maxDimension: Math.min(maxDimension, 1_280),
+            maxBytes
+        }).catch(() => null);
+        if (sb !== null && sb.bytes.byteLength > 0 && sb.bytes.byteLength <= maxBytes) {
+            return {
+                ok: true,
+                dataUrl: `data:${sb.mimeType};base64,${Buffer.from(sb.bytes).toString('base64')}`,
+                bytes: sb.bytes.byteLength,
+                resized: true,
+                storyboard: sb.meta
+            };
+        }
+    }
     const dims = inspectImageDimensions(inputBytes);
     const exceedsDim = dims !== null && (dims.width > maxDimension || dims.height > maxDimension);
     const exceedsBytes = inputBytes.byteLength > maxBytes;
@@ -104,7 +122,7 @@ export async function prepareBoundedImageDataUrl(inputBytes, mimeType, options =
             resized: false
         };
     }
-    if (dims?.format !== 'gif' && options.resizeWithBrowser !== undefined) {
+    if (options.resizeWithBrowser !== undefined) {
         const resized = await options.resizeWithBrowser(inputBytes, mimeType, maxDimension, maxBytes);
         if (resized !== null && resized.bytes.byteLength > 0 && resized.bytes.byteLength <= maxBytes) {
             return {

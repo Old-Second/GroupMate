@@ -1,3 +1,9 @@
+import type {
+  AnimatedStoryboardMeta,
+  AnimatedStoryboardRenderFn
+} from './animated-storyboard.js'
+import { isAnimatedImageBytes } from './stickers/sticker-perceptual-hash.js'
+
 export type SupportedImageFormat = 'png' | 'jpeg' | 'gif' | 'webp'
 
 export interface ImageDimensions {
@@ -109,10 +115,17 @@ export interface BoundedImageDataUrlOptions {
     readonly bytes: Uint8Array
     readonly mimeType: string
   } | null>
+  readonly renderAnimatedStoryboard?: AnimatedStoryboardRenderFn
 }
 
 export type BoundedImageDataUrlResult =
-  | { readonly ok: true; readonly dataUrl: string; readonly bytes: number; readonly resized: boolean }
+  | {
+      readonly ok: true
+      readonly dataUrl: string
+      readonly bytes: number
+      readonly resized: boolean
+      readonly storyboard?: AnimatedStoryboardMeta
+    }
   | { readonly ok: false; readonly reason: 'empty' | 'too_large' | 'too_wide_or_tall' }
 
 export async function prepareBoundedImageDataUrl (
@@ -123,6 +136,24 @@ export async function prepareBoundedImageDataUrl (
   const maxDimension = Math.min(Math.max(Math.trunc(options.maxDimension ?? 2_048), 512), 4_096)
   const maxBytes = options.maxBytes ?? 4 * 1_024 * 1_024
   if (inputBytes.byteLength === 0) return { ok: false, reason: 'empty' }
+
+  // Prefer multi-frame high-information storyboard for ALL animated images so vision models
+  // never misread a GIF/animated WebP from only its first frame (and oversized GIFs succeed).
+  if (options.renderAnimatedStoryboard !== undefined && isAnimatedImageBytes(inputBytes, mimeType)) {
+    const sb = await options.renderAnimatedStoryboard(inputBytes, mimeType, {
+      maxDimension: Math.min(maxDimension, 1_280),
+      maxBytes
+    }).catch(() => null)
+    if (sb !== null && sb.bytes.byteLength > 0 && sb.bytes.byteLength <= maxBytes) {
+      return {
+        ok: true,
+        dataUrl: `data:${sb.mimeType};base64,${Buffer.from(sb.bytes).toString('base64')}`,
+        bytes: sb.bytes.byteLength,
+        resized: true,
+        storyboard: sb.meta
+      }
+    }
+  }
 
   const dims = inspectImageDimensions(inputBytes)
   const exceedsDim = dims !== null && (dims.width > maxDimension || dims.height > maxDimension)
@@ -137,7 +168,7 @@ export async function prepareBoundedImageDataUrl (
     }
   }
 
-  if (dims?.format !== 'gif' && options.resizeWithBrowser !== undefined) {
+  if (options.resizeWithBrowser !== undefined) {
     const resized = await options.resizeWithBrowser(inputBytes, mimeType, maxDimension, maxBytes)
     if (resized !== null && resized.bytes.byteLength > 0 && resized.bytes.byteLength <= maxBytes) {
       return {

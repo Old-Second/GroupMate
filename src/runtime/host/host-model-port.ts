@@ -1,5 +1,5 @@
 import { DeepSeekResponsesAdapter } from '../../agent/model/deepseek-responses-adapter.js'
-import { ModelProviderError } from '../../agent/model/model-adapter.js'
+import { ModelProviderError, type ModelRequest } from '../../agent/model/model-adapter.js'
 import { OpenAICompatibleAdapter } from '../../agent/model/openai-compatible-adapter.js'
 import { resolveOpenAICompatibleModelRuntimeConfig } from '../model-runtime-config.js'
 import {
@@ -15,6 +15,7 @@ const SUGGESTION_TIMEOUT_MS = 5_000
 export interface HostModelPortDependencies {
   readonly config: HostConfigSource
   readonly fetch: NonNullable<ConstructorParameters<typeof OpenAICompatibleAdapter>[0]['fetch']>
+  readonly transformRequest?: (request: ModelRequest, signal: AbortSignal) => Promise<ModelRequest>
 }
 
 export function createHostModelPort (
@@ -57,7 +58,12 @@ export function createHostModelPort (
   }
   return Object.freeze<ProductionModelPort>({
     requestIdentity: request => getAdapter().requestIdentity(request),
-    complete: async (request, signal) => await getAdapter().complete(request, signal),
+    complete: async (request, signal) => {
+      const prepared = dependencies.transformRequest !== undefined
+        ? await dependencies.transformRequest(request, signal)
+        : request
+      return await getAdapter().complete(prepared, signal)
+    },
     async generate ({ prompt, response }, signal) {
       const controller = new AbortController()
       const forwardAbort = () => controller.abort(signal?.reason)

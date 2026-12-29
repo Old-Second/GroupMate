@@ -1,3 +1,4 @@
+import { createAnimatedRequestImageTransformer } from '../animated-request-images.js';
 import { configureProductionAtMePortV1, createAtMeTracker, createYunzaiAtMePort } from '../at-me-tracker.js';
 import { resolveYunzaiGroupHistoryCursor } from '../agent-service-bridge.js';
 import { configureAuxiliaryCompletionService } from '../auxiliary-completion-service.js';
@@ -184,11 +185,24 @@ export async function bootstrapGroupMateHost(dependencies) {
         loadPostprocessors: dependencies.loadPostprocessors,
         convertFaces: dependencies.convertFaces
     });
-    const modelPort = createHostModelPort({ config, fetch: dependencies.fetch });
     const browserPorts = createHostBrowserRenderPorts({
         config,
         manager: dependencies.loadBrowserManager,
         logger: runtimeLogger
+    });
+    const animatedImageTransformer = createAnimatedRequestImageTransformer({
+        policyFetch,
+        renderAnimatedStoryboard: (bytes, mimeType, options, signal) => browserPorts.renderAnimatedStoryboard(bytes, mimeType, options, signal),
+        resizeImage: (bytes, mimeType, maxDim, maxBytes, signal) => browserPorts.resizeImage(bytes, mimeType, maxDim, maxBytes, signal),
+        maxVisionImageDimension: () => {
+            const raw = Number(config.maxVisionImageDimension);
+            return Number.isFinite(raw) ? Math.min(4_096, Math.max(512, Math.floor(raw))) : 1_280;
+        }
+    });
+    const modelPort = createHostModelPort({
+        config,
+        fetch: dependencies.fetch,
+        transformRequest: animatedImageTransformer
     });
     const pictureRenderer = createHostPictureRenderer({
         config,
@@ -341,6 +355,7 @@ export async function bootstrapGroupMateHost(dependencies) {
                 model: () => normalizedText(config.model, 128),
                 reasoning: () => resolveTierReasoningOptions(config, 'vision'),
                 resizeImage: (bytes, mimeType, maxDim, maxBytes) => browserPorts.resizeImage(bytes, mimeType, maxDim, maxBytes),
+                renderAnimatedStoryboard: (bytes, mimeType, options, signal) => browserPorts.renderAnimatedStoryboard(bytes, mimeType, options, signal),
                 onUsage: (usage, batchCount) => runtimeLogger.info(Object.freeze({
                     event: 'groupmate.stickers.tag_usage',
                     batchCount,
@@ -416,6 +431,7 @@ export async function bootstrapGroupMateHost(dependencies) {
                 },
                 loadGroupHistory: loadHostGroupHistory,
                 resizeVisionImage: (bytes, mimeType, maxDim, maxBytes) => browserPorts.resizeImage(bytes, mimeType, maxDim, maxBytes),
+                renderAnimatedStoryboard: (bytes, mimeType, options, signal) => browserPorts.renderAnimatedStoryboard(bytes, mimeType, options, signal),
                 segment: dependencies.segment,
                 logger: runtimeLogger
             },

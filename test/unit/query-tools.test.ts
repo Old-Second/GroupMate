@@ -824,6 +824,51 @@ test('imageCaption downscales oversized static images via resizeWithBrowser inst
   assert.match(JSON.stringify(result), /缩放后的高清截图描述/)
 })
 
+test('imageCaption renders adaptive multi-frame storyboard for animated GIFs and adds reading hint', async () => {
+  const animGif = Buffer.from([
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+    0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00,
+    0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00,
+    0x3b
+  ])
+  const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46])
+  const fixture = policyFetchFixture(() => ({
+    status: 200,
+    statusText: 'OK',
+    headers: { 'content-type': 'image/gif' },
+    body: (async function * () { yield animGif })()
+  }))
+  let capturedPrompt = ''
+  let capturedDataUrls: readonly string[] = []
+  const created = createQueryToolRuntime({
+    ...runtimeOptions(fixture.policyFetch),
+    config: { ...runtimeOptions(fixture.policyFetch).config, extraUrl: '' },
+    renderAnimatedStoryboard: async () => ({
+      bytes: fakeJpeg,
+      mimeType: 'image/jpeg',
+      meta: { frameCount: 9, totalSourceFrames: 51, durationMs: 4_260, cols: 3, rows: 3 }
+    }),
+    visionModel: {
+      model: () => 'vision-test-model',
+      adapter: {
+        complete: async req => {
+          const user = req.messages.find(m => m.role === 'user')
+          capturedPrompt = user?.content ?? ''
+          capturedDataUrls = user && 'imageDataUrls' in user ? (user.imageDataUrls ?? []) : []
+          return { text: '猫猫先眨眼然后笑喷', finishReason: 'stop', toolCalls: [] }
+        }
+      }
+    }
+  })
+  const tool = created.definitions.find(t => t.name === 'imageCaption')!
+  const result = await tool.execute({ imageUrl: 'https://cdn.example/meme.gif', userId: '', question: '动图里发生了什么' }, context)
+  assert.equal(result.status, 'success')
+  assert.equal(capturedDataUrls.length, 1)
+  assert.match(capturedDataUrls[0] ?? '', /^data:image\/jpeg;base64,/)
+  assert.match(capturedPrompt, /3×3 网格共 9 帧/)
+  assert.match(JSON.stringify(result), /猫猫先眨眼然后笑喷/)
+})
+
 test('imageCaption resolves historical session image #ref labels and rejects unknown refs', async () => {
   const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52])
   const fixture = policyFetchFixture(() => ({

@@ -4,6 +4,10 @@ import { PolicyFetch } from '../runtime/tools/policy-fetch.js'
 import { readResourceKeys } from '../agent/tools/resource-key.js'
 import { detectImageMagic } from '../runtime/stickers/sticker-ingestor.js'
 import {
+  formatAnimatedStoryboardHint,
+  type AnimatedStoryboardRenderFn
+} from '../runtime/animated-storyboard.js'
+import {
   prepareBoundedImageDataUrl,
   type BoundedImageDataUrlOptions
 } from '../runtime/image-dimensions.js'
@@ -26,6 +30,7 @@ export interface ImageCaptionToolOptions {
   readonly resolveImageRef?: (ref: string) => string | null
   readonly maxVisionImageDimension?: number
   readonly resizeWithBrowser?: BoundedImageDataUrlOptions['resizeWithBrowser']
+  readonly renderAnimatedStoryboard?: AnimatedStoryboardRenderFn
 }
 
 const MAX_VISION_INLINE_BYTES = 6 * 1_024 * 1_024
@@ -105,7 +110,10 @@ export function createImageCaptionTool (options: ImageCaptionToolOptions): ToolD
           maxBytes: MAX_VISION_INLINE_BYTES,
           ...(options.resizeWithBrowser === undefined
             ? {}
-            : { resizeWithBrowser: options.resizeWithBrowser })
+            : { resizeWithBrowser: options.resizeWithBrowser }),
+          ...(options.renderAnimatedStoryboard === undefined
+            ? {}
+            : { renderAnimatedStoryboard: options.renderAnimatedStoryboard })
         })
         if (!bounded.ok) {
           return upstreamFailure(
@@ -116,9 +124,12 @@ export function createImageCaptionTool (options: ImageCaptionToolOptions): ToolD
           )
         }
         const dataUrl = bounded.dataUrl
-        const prompt = question !== ''
+        const basePrompt = question !== ''
           ? `请结合这张图片准确简洁地回答：${question}`
           : '请简明准确地描述这张图片的主要画面与图中文字。'
+        const prompt = bounded.storyboard === undefined
+          ? basePrompt
+          : `${basePrompt}\n${formatAnimatedStoryboardHint(bounded.storyboard)}`
           const visionReasoning = options.visionModel?.reasoning?.() ?? Object.freeze({ enabled: false })
           const outputLimit = resolveTaskOutputLimit('image_caption', visionReasoning)
           const visionRequest: ModelRequest = Object.freeze({

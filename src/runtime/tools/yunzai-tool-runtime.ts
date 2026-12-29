@@ -79,6 +79,7 @@ import { assertPreparedEvidence, type PreparedYunzaiMessageEvidenceV1 } from '..
 import type { GroupActivityService } from '../activities/GroupActivityService.js'
 import type { StickerService } from '../stickers/sticker-service.js'
 import type { ImageCaptionVisionModelPort } from '../../tools/ImageCaptionTool.js'
+import type { AnimatedStoryboardRenderFn } from '../animated-storyboard.js'
 import type { BoundedImageDataUrlOptions } from '../image-dimensions.js'
 
 type YunzaiValue = string | number
@@ -92,6 +93,7 @@ export interface YunzaiToolRuntimeBridgeOptions {
   readonly cognitionService?: CognitionService
   readonly visionModel?: ImageCaptionVisionModelPort
   readonly resizeVisionImage?: BoundedImageDataUrlOptions['resizeWithBrowser']
+  readonly renderAnimatedStoryboard?: AnimatedStoryboardRenderFn
   readonly policyFetch?: PolicyFetch
   readonly deepseekClient?: DeepSeekToolClient
   readonly getMasterIds: () => Promise<readonly YunzaiValue[]>
@@ -1328,6 +1330,7 @@ export function createYunzaiToolRuntimeBridge (
       },
       ...(options.visionModel === undefined ? {} : { visionModel: options.visionModel }),
       ...(options.resizeVisionImage === undefined ? {} : { resizeVisionImage: options.resizeVisionImage }),
+      ...(options.renderAnimatedStoryboard === undefined ? {} : { renderAnimatedStoryboard: options.renderAnimatedStoryboard }),
       ...(options.deepseekClient === undefined ? {} : { deepseekClient: options.deepseekClient }),
       resolveDocumentFileUrl: async ({ fileId, groupId }, signal?: AbortSignal) => {
         const bot = event.bot
