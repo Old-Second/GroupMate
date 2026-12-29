@@ -160,3 +160,12 @@ export function resolveTierReasoningOptions (
       )
   }
 }
+
+export function resolveStickerTagReasoningOptions (
+  config: Readonly<Record<string, unknown>> | null | undefined
+): ModelReasoningOptions {
+  const vision = resolveTierReasoningOptions(config, 'vision')
+  if (!vision.enabled) return vision
+  if (vision.effort === 'max' || vision.effort === 'ultra') return vision
+  return Object.freeze({ enabled: true, effort: 'high' })
+}

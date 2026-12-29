@@ -3,7 +3,7 @@ import { configureProductionAtMePortV1, createAtMeTracker, createYunzaiAtMePort 
 import { resolveYunzaiGroupHistoryCursor } from '../agent-service-bridge.js';
 import { configureAuxiliaryCompletionService } from '../auxiliary-completion-service.js';
 import { fetchPaginatedGroupHistory } from '../cognition/cognition-service.js';
-import { MODEL_TASK_POLICIES, resolveTierReasoningOptions } from '../reasoning-tier.js';
+import { MODEL_TASK_POLICIES, resolveStickerTagReasoningOptions, resolveTierReasoningOptions } from '../reasoning-tier.js';
 import { fetchFullDayGroupHistory } from '../report/group-report-history.js';
 import { renderGroupReportImage } from '../report/group-report-renderer.js';
 import { GroupReportService } from '../report/group-report-service.js';
@@ -363,7 +363,7 @@ export async function bootstrapGroupMateHost(dependencies) {
             tagModel: {
                 adapter: modelPort,
                 model: () => normalizedText(config.model, 128),
-                reasoning: () => resolveTierReasoningOptions(config, 'vision'),
+                reasoning: () => resolveStickerTagReasoningOptions(config),
                 resizeImage: (bytes, mimeType, maxDim, maxBytes) => browserPorts.resizeImage(bytes, mimeType, maxDim, maxBytes),
                 renderAnimatedStoryboard: (bytes, mimeType, options, signal) => browserPorts.renderAnimatedStoryboard(bytes, mimeType, options, signal),
                 onUsage: (usage, batchCount) => runtimeLogger.info(Object.freeze({

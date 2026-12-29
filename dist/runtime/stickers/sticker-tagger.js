@@ -4,6 +4,8 @@ import { MODEL_TASK_POLICIES, resolveReasoningOutputLimit } from '../reasoning-t
 import { detectImageMagic } from './sticker-ingestor.js';
 import { formatAnimatedStoryboardHint } from '../animated-storyboard.js';
 import { prepareBoundedImageDataUrl } from '../image-dimensions.js';
+export const DEFAULT_STICKER_TAG_TIMEOUT_MS = 120_000;
+export const MAX_ANIMATED_CHUNK_IMAGES = 2;
 const MAX_INLINE_BLOB_BYTES = 4 * 1_024 * 1_024;
 const MAX_RESIZABLE_BLOB_BYTES = 16 * 1_024 * 1_024;
 const MAX_CHUNK_INLINE_BYTES = 3 * 1_024 * 1_024;
@@ -228,8 +230,10 @@ async function runSingleVisionCall(prepared, port) {
         ? Object.freeze({ role: 'user', content: prompt, imageDataUrls: payloads })
         : Object.freeze({ role: 'user', content: prompt, imageUrls: payloads });
     const reasoning = port.reasoning?.() ?? Object.freeze({ enabled: false });
+    const hasStoryboard = storyboardNotes.length > 0;
+    const perItemThinking = hasStoryboard ? 1_024 : 512;
     const baseLimit = Math.min(MODEL_TASK_POLICIES.sticker_tag.baseLimit, Math.max(512, deduped.length * 256));
-    const thinkingLimit = Math.min(MODEL_TASK_POLICIES.sticker_tag.lowThinkingLimit, Math.max(1_024, deduped.length * 512));
+    const thinkingLimit = Math.min(MODEL_TASK_POLICIES.sticker_tag.lowThinkingLimit, Math.max(1_024, deduped.length * perItemThinking));
     const outputLimit = resolveReasoningOutputLimit(reasoning, baseLimit, thinkingLimit, MODEL_TASK_POLICIES.sticker_tag.maxCeiling);
     const request = Object.freeze({
         model,
@@ -246,7 +250,7 @@ async function runSingleVisionCall(prepared, port) {
         temperature: MODEL_TASK_POLICIES.sticker_tag.temperature
     });
     const controller = new AbortController();
-    const timeoutMs = port.timeoutMs ?? 60_000;
+    const timeoutMs = port.timeoutMs ?? DEFAULT_STICKER_TAG_TIMEOUT_MS;
     const timer = setTimeout(() => {
         controller.abort(new DOMException('sticker tagging timed out', 'TimeoutError'));
     }, timeoutMs);
@@ -292,17 +296,23 @@ function packMediaChunks(items) {
     const chunks = [];
     let current = [];
     let currentBytes = 0;
+    let currentHasStoryboard = false;
     for (const item of items) {
-        const wouldOverflowCount = current.length >= MAX_MODEL_IMAGE_URLS;
+        const itemHasStoryboard = item.storyboard !== undefined;
+        const nextHasStoryboard = currentHasStoryboard || itemHasStoryboard;
+        const maxChunkCount = nextHasStoryboard ? MAX_ANIMATED_CHUNK_IMAGES : MAX_MODEL_IMAGE_URLS;
+        const wouldOverflowCount = current.length >= maxChunkCount;
         const wouldOverflowBytes = current.length > 0 && (currentBytes + item.rawBytes > MAX_CHUNK_INLINE_BYTES);
         const transportMismatch = current.length > 0 && current[0].transport !== item.transport;
         if (wouldOverflowCount || wouldOverflowBytes || transportMismatch) {
             chunks.push(current);
             current = [];
             currentBytes = 0;
+            currentHasStoryboard = false;
         }
         current.push(item);
         currentBytes += item.rawBytes;
+        currentHasStoryboard = currentHasStoryboard || itemHasStoryboard;
     }
     if (current.length > 0)
         chunks.push(current);

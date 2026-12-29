@@ -91,3 +91,11 @@ export function resolveTierReasoningOptions(config, tier) {
             return toModelReasoningOptions(normalizeReasoningTierEffort(cfg.visionReasoningEffort, DEFAULT_REASONING_TIER_EFFORTS.vision));
     }
 }
+export function resolveStickerTagReasoningOptions(config) {
+    const vision = resolveTierReasoningOptions(config, 'vision');
+    if (!vision.enabled)
+        return vision;
+    if (vision.effort === 'max' || vision.effort === 'ultra')
+        return vision;
+    return Object.freeze({ enabled: true, effort: 'high' });
+}

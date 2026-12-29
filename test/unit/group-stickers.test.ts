@@ -34,6 +34,11 @@ import {
 } from '../../src/runtime/stickers/sticker-perceptual-hash.js'
 import { STICKER_SQLITE_APPLICATION_ID, StickerStore } from '../../src/runtime/stickers/sticker-store.js'
 import { StickerService, formatTurnStickerCandidates } from '../../src/runtime/stickers/sticker-service.js'
+import {
+  DEFAULT_STICKER_TAG_TIMEOUT_MS,
+  MAX_ANIMATED_CHUNK_IMAGES,
+  tagStickerBatch
+} from '../../src/runtime/stickers/sticker-tagger.js'
 import { createYunzaiAgentServiceBridge } from '../../src/runtime/agent-service-bridge.js'
 import { prepareYunzaiMessageEvidence } from '../../src/runtime/message-input.js'
 import { RunProgressPresenter } from '../../src/runtime/run-progress-presenter.js'
@@ -1619,6 +1624,92 @@ test('YunzaiAgentServiceBridge preserves accompanying text with sendSticker and 
   } finally {
     await bridge.shutdown('offline')
     stickerService.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('tagStickerBatch caps animated storyboard chunks to 2 images and scales high reasoning output budget', async () => {
+  assert.equal(DEFAULT_STICKER_TAG_TIMEOUT_MS, 120_000)
+  assert.equal(MAX_ANIMATED_CHUNK_IMAGES, 2)
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'gm-sticker-anim-chunk-'))
+  const store = new StickerStore(path.join(dir, 'stickers.sqlite'), path.join(dir, 'blobs'))
+  const makeStaticPng = (tag: number): Uint8Array => Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.from(`static-${tag}`)
+  ])
+  const makeAnimGif = (tag: number): Uint8Array => Buffer.concat([
+    Buffer.from(buildMinimalGif(3)),
+    Buffer.from(`anim-${tag}`)
+  ])
+
+  const makeRecord = (bytes: Uint8Array, ext: 'gif' | 'png', mimeType: string, idx: number) => {
+    const sha = idx.toString(16).padStart(64, '0')
+    writeFileSync(store.blobPathFor({ sha256: sha, ext }), bytes)
+    const sighting = store.recordSighting({
+      sha256: sha, ext, mimeType, byteSize: bytes.byteLength,
+      groupId: '40001', sourceUrl: '', minSightings: 1, nowMs: 1_000 + idx
+    })
+    return store.getById(sighting.id)!
+  }
+
+  const animRecords = [1, 2, 3, 4, 5].map(i => makeRecord(makeAnimGif(i), 'gif', 'image/gif', i))
+  const staticRecords = [11, 12, 13].map(i => makeRecord(makeStaticPng(i), 'png', 'image/png', i))
+  const calls: Array<{ count: number; maxOutputTokens?: number; reasoning?: unknown }> = []
+
+  const port = {
+    adapter: {
+      async complete (req: ModelRequest): Promise<ModelTurn> {
+        const userMsg = req.messages.find(m => m.role === 'user')
+        const count = userMsg && 'imageDataUrls' in userMsg ? (userMsg.imageDataUrls?.length ?? 0) : 0
+        calls.push({ count, maxOutputTokens: req.maxOutputTokens, reasoning: req.reasoning }) // secret-scan:allow
+        return {
+          text: JSON.stringify(Array.from({ length: count }, (_, idx) => ({
+            index: idx + 1,
+            summary: `表情 ${idx + 1}`,
+            textInImage: '',
+            emotions: ['搞笑'],
+            usage: '测试',
+            safe: true,
+            safetyReason: ''
+          }))),
+          toolCalls: [],
+          finishReason: 'stop'
+        }
+      }
+    },
+    model: () => 'fixture-model',
+    reasoning: () => ({ enabled: true, effort: 'high' as const }),
+    resolveBlobPath: (rec: { sha256: string; ext: string }) => store.blobPathFor(rec),
+    renderAnimatedStoryboard: async (bytes: Uint8Array) => ({
+      bytes: Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), bytes]),
+      mimeType: 'image/jpeg' as const,
+      meta: { frameCount: 4, totalSourceFrames: 12, durationMs: 1_200, cols: 2, rows: 2 }
+    })
+  }
+
+  try {
+    // 5 distinct animated storyboards -> [2, 2, 1]
+    calls.length = 0
+    const animResults = await tagStickerBatch(animRecords, port)
+    assert.equal(animResults.filter(r => r.ok).length, 5)
+    assert.deepEqual(calls.map(c => c.count), [2, 2, 1])
+    assert.deepEqual(calls[0]?.reasoning, { enabled: true, effort: 'high' })
+    assert.equal(calls[0]?.maxOutputTokens, 4_096)
+
+    // 3 static images + 1 animated storyboard -> [3, 1] (never packs storyboard into a >2 chunk)
+    calls.length = 0
+    const mixedResults = await tagStickerBatch([...staticRecords, animRecords[0]!], port)
+    assert.equal(mixedResults.filter(r => r.ok).length, 4)
+    assert.deepEqual(calls.map(c => c.count), [3, 1])
+
+    // 2 static images under high reasoning -> 2 * 512 = 1024 * 2 = 2048
+    calls.length = 0
+    const staticResults = await tagStickerBatch(staticRecords.slice(0, 2), port)
+    assert.equal(staticResults.filter(r => r.ok).length, 2)
+    assert.equal(calls[0]?.maxOutputTokens, 2_048)
+  } finally {
+    store.close()
     rmSync(dir, { recursive: true, force: true })
   }
 })

@@ -5,6 +5,7 @@ import {
   MODEL_TASK_POLICIES,
   normalizeReasoningTierEffort,
   resolveReasoningOutputLimit,
+  resolveStickerTagReasoningOptions,
   resolveTaskOutputLimit,
   resolveTierReasoningOptions
 } from '../../src/runtime/reasoning-tier.js'
@@ -23,6 +24,11 @@ test('5-tier reasoning defaults match chat=high, bym=low, lightweight=none, dige
   assert.deepEqual(resolveTierReasoningOptions({}, 'lightweight'), { enabled: false })
   assert.deepEqual(resolveTierReasoningOptions({}, 'digest'), { enabled: true, effort: 'low' })
   assert.deepEqual(resolveTierReasoningOptions({}, 'vision'), { enabled: true, effort: 'low' })
+  assert.deepEqual(resolveStickerTagReasoningOptions({}), { enabled: true, effort: 'high' })
+  assert.deepEqual(resolveStickerTagReasoningOptions({ visionReasoningEffort: 'low' }), { enabled: true, effort: 'high' })
+  assert.deepEqual(resolveStickerTagReasoningOptions({ visionReasoningEffort: 'high' }), { enabled: true, effort: 'high' })
+  assert.deepEqual(resolveStickerTagReasoningOptions({ visionReasoningEffort: 'max' }), { enabled: true, effort: 'max' })
+  assert.deepEqual(resolveStickerTagReasoningOptions({ visionReasoningEffort: 'none' }), { enabled: false })
 })
 
 test('reasoning tier normalization maps legacy names and honors explicit none/disabled', () => {

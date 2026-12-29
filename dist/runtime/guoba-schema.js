@@ -67,7 +67,7 @@ export function buildGuobaSchemas({ vitsRoleOptions, voicevoxRoleOptions, azureR
         field('apiReasoningEffort', '普通对话思考强度', `普通对话（@机器人 / #chat / #chat1 与工具调用）思考强度，默认 high；${reasoningEffortHelp}`, 'Select', { options: reasoningTierOptions }),
         field('lightweightReasoningEffort', '轻量即时交互思考强度', '定时打招呼、戳一戳回复、翻译、建议回复与随机参与智能门控统一使用的思考强度，默认 none。', 'Select', { options: reasoningTierOptions }),
         field('digestReasoningEffort', '离线总结与记忆思考强度', '个人/群记忆抽取、群认知与私聊画像归纳、群聊日报 AI 总结统一使用的思考强度，默认 low。', 'Select', { options: reasoningTierOptions }),
-        field('visionReasoningEffort', '视觉识图思考强度', '表情包视觉打标与内置 imageCaption 识图统一使用的思考强度，默认 low。', 'Select', { options: reasoningTierOptions }),
+        field('visionReasoningEffort', '视觉识图思考强度', '内置 imageCaption 识图使用的思考强度，默认 low；离线表情包打标在未设为 none 时自动提升至至少 high，以增强动图与梗图识别准确率。', 'Select', { options: reasoningTierOptions }),
         field('forwardReasoning', '转发思考过程', '将兼容服务返回的 reasoning_content 以转发消息展示；可能增加消息数量并暴露模型推理文本。', 'Switch'),
         field('forwardToolDetails', '转发工具执行详情', '以转发消息展示脱敏后的工具名、参数和结果摘要；仍可能暴露用户输入、任务目标和执行结果，群聊中请按需开启。', 'Switch'),
         field('enableGroupContext', '读取群聊上下文', '将近期群聊记录加入模型上下文；会增加 Token 消耗并向模型服务发送相关消息内容。', 'Switch'),
