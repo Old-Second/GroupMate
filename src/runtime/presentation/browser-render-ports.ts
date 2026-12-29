@@ -54,6 +54,7 @@ interface InterceptedRequestLike {
   frame?(): unknown
   continue(): Promise<void>
   abort(errorCode?: string): Promise<void>
+  respond?(response: { status: number; contentType: string; body: string }): Promise<void>
 }
 
 interface Page {
@@ -660,6 +661,7 @@ export function createBrowserRenderPorts (host: BrowserHost): {
     const active = boundary.signal
     let lease: Awaited<ReturnType<typeof acquire>>
     let page: Page | undefined
+    let reqListener: ((req: InterceptedRequestLike) => void) | undefined
     let decoderActiveOnPage = false
 
     try {
@@ -669,6 +671,26 @@ export function createBrowserRenderPorts (host: BrowserHost): {
       const { browser } = lease
       const current = await step(active, () => browser.newPage(), async late => { await closePageWithinBoundary(late) })
       page = current
+      // WebCodecs ImageDecoder requires a SecureContext; about:blank has origin "null" and hides it.
+      // Fulfill one synthetic HTTPS document locally via request interception with zero network egress.
+      const secureOrigin = 'https://storyboard.invalid/'
+      if (typeof current.setRequestInterception === 'function' && typeof current.on === 'function') {
+        await step(active, () => current.setRequestInterception!(true))
+        reqListener = (req: InterceptedRequestLike) => {
+          const reqUrl = req.url()
+          if (reqUrl === secureOrigin && typeof req.respond === 'function') {
+            void req.respond({ status: 200, contentType: 'text/html', body: '<!doctype html>' }).catch(() => undefined)
+            return
+          }
+          if (reqUrl.startsWith('data:')) {
+            void req.continue().catch(() => undefined)
+            return
+          }
+          void req.abort('blockedbyclient').catch(() => undefined)
+        }
+        current.on('request', reqListener)
+        await step(active, () => current.goto(secureOrigin, { waitUntil: 'domcontentloaded', timeout: 10_000 }))
+      }
       const dataUrl = `data:${mimeType};base64,${Buffer.from(bytes).toString('base64')}`
 
       const probeResult = await step(active, () => current.evaluate(async (payload: {
@@ -934,6 +956,9 @@ export function createBrowserRenderPorts (host: BrowserHost): {
             decoder?.close?.()
           }), undefined)
         } catch { /* ignore stale decoder cleanup errors */ }
+      }
+      if (page !== undefined && reqListener !== undefined && typeof page.off === 'function') {
+        try { page.off('request', reqListener) } catch { /* ignore listener detach errors */ }
       }
       try {
         const pageClosed = !page || await closePageWithinBoundary(page)

@@ -12,6 +12,7 @@ import {
   type StoryboardProbeCandidate
 } from '../../src/runtime/animated-storyboard.js'
 import { createAnimatedRequestImageTransformer } from '../../src/runtime/animated-request-images.js'
+import { createBrowserRenderPorts, type PictureBrowserManager } from '../../src/runtime/presentation/browser-render-ports.js'
 import type { ModelRequest } from '../../src/agent/model/model-adapter.js'
 
 function makeBlankThumb (val = 0): Uint8Array {
@@ -197,4 +198,79 @@ test('createAnimatedRequestImageTransformer converts animated GIF URLs once via 
   // Fetch failure fails open without throwing
   const failOut = await transformer(makeReq(['https://img.example/fail.gif']), new AbortController().signal)
   assert.deepEqual(failOut.messages[0]?.role === 'user' ? failOut.messages[0].imageUrls : [], ['https://img.example/fail.gif'])
+})
+
+test('createBrowserRenderPorts.renderAnimatedStoryboard uses an intercepted HTTPS origin and blocks non-data requests', async () => {
+  const navigated: string[] = []
+  const responded: string[] = []
+  const aborted: string[] = []
+  let reqHandler: ((req: {
+    url(): string
+    respond?(r: { status: number; contentType: string; body: string }): Promise<void>
+    continue(): Promise<void>
+    abort(code?: string): Promise<void>
+  }) => void) | undefined
+  let evaluateStep = 0
+
+  const page = {
+    isClosed: () => false,
+    close: async () => undefined,
+    setViewport: async () => undefined,
+    setContent: async () => undefined,
+    setRequestInterception: async () => undefined,
+    on: (ev: string, fn: typeof reqHandler) => { if (ev === 'request') reqHandler = fn },
+    off: (ev: string, fn: typeof reqHandler) => { if (ev === 'request' && reqHandler === fn) reqHandler = undefined },
+    goto: async (url: string) => {
+      navigated.push(url)
+      reqHandler?.({
+        url: () => url,
+        respond: async () => { responded.push(url) },
+        continue: async () => undefined,
+        abort: async () => undefined
+      })
+      reqHandler?.({
+        url: () => 'https://external.example/leak.js',
+        continue: async () => undefined,
+        abort: async () => { aborted.push('https://external.example/leak.js') }
+      })
+    },
+    evaluate: async () => {
+      evaluateStep += 1
+      if (evaluateStep === 1) {
+        return {
+          kind: 'probe',
+          totalFrames: 2,
+          width: 200,
+          height: 200,
+          estimatedDurationMs: 400,
+          candidates: [
+            { frameIndex: 0, durationMs: 200, thumbBase64: Buffer.from(makeRichThumb(1)).toString('base64') },
+            { frameIndex: 1, durationMs: 200, thumbBase64: Buffer.from(makeRichThumb(2)).toString('base64') }
+          ]
+        }
+      }
+      return Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]).toString('base64')
+    },
+    screenshot: async () => new Uint8Array()
+  }
+  const browser = {
+    isConnected: () => true,
+    close: async () => undefined,
+    newPage: async () => page
+  }
+  const ports = createBrowserRenderPorts({
+    manager: async () => ({ browser, getBrowser: async () => browser }) as unknown as PictureBrowserManager,
+    timeout: () => 5_000,
+    closeRemoteBrowser: () => false,
+    onRelease: () => undefined
+  })
+
+  const res = await ports.renderAnimatedStoryboard(makeTwoFrameGif(), 'image/gif')
+  assert.ok(res)
+  assert.equal(res.mimeType, 'image/jpeg')
+  assert.deepEqual(res.meta, { frameCount: 2, totalSourceFrames: 2, durationMs: 400, cols: 2, rows: 1 })
+  assert.deepEqual(navigated, ['https://storyboard.invalid/'])
+  assert.deepEqual(responded, ['https://storyboard.invalid/'])
+  assert.deepEqual(aborted, ['https://external.example/leak.js'])
+  assert.equal(reqHandler, undefined, 'request listener must be detached after render')
 })
