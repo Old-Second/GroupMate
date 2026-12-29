@@ -1,4 +1,4 @@
-import { currentGroupMember } from './CurrentGroupMember.js'
+import { currentGroupMember, currentGroupMemberResult } from './CurrentGroupMember.js'
 import { changedContextError } from './MemoryContextBoundary.js'
 import type { RunBoundaryGuard } from '../agent/run/RunBoundary.js'
 
@@ -9,10 +9,17 @@ import type { SceneDependency } from '../agent/context/ContextDependency.js'
 interface SceneTicket {
   readonly actorId: string
   valid: boolean
+  verifiedAtMs: number
+}
+
+export interface SceneBoundaryOptions {
+  readonly now?: () => number
+  readonly transientGraceMs?: number
 }
 
 const MAX_GROUPS = 64
 const MAX_TICKETS_PER_GROUP = 32
+const DEFAULT_TRANSIENT_GRACE_MS = 30_000
 const tickets = new Map<string, Set<SceneTicket>>()
 const keyFor = (botId: string, groupId: string): string => JSON.stringify([botId, groupId])
 
@@ -54,7 +61,13 @@ export async function captureSceneDependency (
   return Object.freeze({ botId, groupId, actorId, botJoinedAt: self.joinedAt, actorJoinedAt: actor.joinedAt })
 }
 
-export function sceneBoundary (bot: Record<string, any>, scene: SceneDependency): RunBoundaryGuard {
+export function sceneBoundary (
+  bot: Record<string, any>,
+  scene: SceneDependency,
+  options?: SceneBoundaryOptions
+): RunBoundaryGuard {
+  const now = options?.now ?? Date.now
+  const transientGraceMs = options?.transientGraceMs ?? DEFAULT_TRANSIENT_GRACE_MS
   const key = keyFor(scene.botId, scene.groupId)
   let groupTickets = tickets.get(key)
   if (groupTickets === undefined) {
@@ -77,12 +90,29 @@ export function sceneBoundary (bot: Record<string, any>, scene: SceneDependency)
     oldestTicket.valid = false
     groupTickets.delete(oldestTicket)
   }
-  const ticket: SceneTicket = { actorId: scene.actorId, valid: true }
+  const ticket: SceneTicket = { actorId: scene.actorId, valid: true, verifiedAtMs: now() }
   groupTickets.add(ticket)
-  return async (_boundary, signal) => {
+  return async (boundary, signal) => {
     if (!ticket.valid) throw changedContextError()
-    const current = await captureSceneDependency(bot, scene.botId, scene.groupId, scene.actorId, signal)
-    if (!ticket.valid || current.botJoinedAt !== scene.botJoinedAt || current.actorJoinedAt !== scene.actorJoinedAt) throw changedContextError()
+    const [actor, self] = await Promise.all([
+      currentGroupMemberResult(bot, scene.groupId, scene.actorId, signal),
+      currentGroupMemberResult(bot, scene.groupId, scene.botId, signal)
+    ])
+    if (!ticket.valid) throw changedContextError()
+    if (actor.kind === 'found' && self.kind === 'found') {
+      if (self.member.joinedAt !== scene.botJoinedAt || actor.member.joinedAt !== scene.actorJoinedAt) {
+        throw changedContextError()
+      }
+      ticket.verifiedAtMs = now()
+      return
+    }
+    const actorTransient = actor.kind === 'found' || (actor.kind === 'unavailable' && actor.transient === true)
+    const selfTransient = self.kind === 'found' || (self.kind === 'unavailable' && self.transient === true)
+    if (actorTransient && selfTransient && boundary !== 'tool' &&
+      now() - ticket.verifiedAtMs <= transientGraceMs) {
+      return
+    }
+    throw changedContextError()
   }
 }
 

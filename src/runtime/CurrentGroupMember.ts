@@ -1,7 +1,7 @@
 export type GroupMemberLookupResult =
   | Readonly<{ kind: 'found'; member: Readonly<{ userId: string; role: 'owner' | 'admin' | 'member'; joinedAt: number }> }>
   | Readonly<{ kind: 'not_found' }>
-  | Readonly<{ kind: 'unavailable' }>
+  | Readonly<{ kind: 'unavailable'; transient?: boolean }>
 
 export interface GroupMemberLookupOptions {
   readonly timeoutMs?: number
@@ -63,7 +63,12 @@ async function attemptCurrentGroupMemberResult (
       controller.signal.addEventListener('abort', () => resolve(null), { once: true })
     })]) as Record<string, any> | null
     if (signal.aborted) throw new DOMException('operation was aborted', 'AbortError')
-    if (controller.signal.aborted) return Object.freeze({ result: Object.freeze({ kind: 'unavailable' as const }), retryable: true })
+    if (controller.signal.aborted) {
+      return Object.freeze({
+        result: Object.freeze({ kind: 'unavailable' as const, transient: true }),
+        retryable: true
+      })
+    }
     if (raw === null || typeof raw !== 'object') return Object.freeze({ result: Object.freeze({ kind: 'unavailable' as const }), retryable: false })
     if ((raw.retcode !== undefined && raw.retcode !== 0) || (raw.status !== undefined && raw.status !== 'ok')) {
       return Object.freeze({
@@ -101,7 +106,10 @@ async function attemptCurrentGroupMemberResult (
     if (NOT_FOUND_MESSAGE_PATTERN.test(message)) {
       return Object.freeze({ result: Object.freeze({ kind: 'not_found' as const }), retryable: false })
     }
-    return Object.freeze({ result: Object.freeze({ kind: 'unavailable' as const }), retryable: true })
+    return Object.freeze({
+      result: Object.freeze({ kind: 'unavailable' as const, transient: true }),
+      retryable: true
+    })
   } finally {
     clearTimeout(timer)
     signal.removeEventListener('abort', abort)

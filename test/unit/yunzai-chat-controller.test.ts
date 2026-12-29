@@ -199,6 +199,7 @@ function fixture (input: Readonly<{
   const presentationInputs: PresentationInput[] = []
   const preferencePatches: Array<Readonly<Partial<ChatPreferences>>> = []
   const candidateInputs: unknown[] = []
+  const diagnostics: Array<Readonly<Record<string, unknown>>> = []
   let completionCalls = 0
   let ocrCalls = 0
   let preparationCalls = 0
@@ -356,6 +357,7 @@ function fixture (input: Readonly<{
     },
     diagnostics: {
       record: entry => {
+        diagnostics.push(entry)
         assert.equal(JSON.stringify(entry).includes('你好呀'), false)
       }
     },
@@ -382,6 +384,7 @@ function fixture (input: Readonly<{
     agentInputs,
     presentationInputs,
     candidateInputs,
+    diagnostics,
     preferencePatches,
     completionCalls: () => completionCalls,
     ocrCalls: () => ocrCalls,
@@ -828,4 +831,41 @@ test('controller.close cancels a pending debounced chat message without invoking
     clearTimeout(keepAlive)
     current.controller.close()
   }
+})
+
+test('ordinary_chat emits redacted chat.error with code and stage on failed_run_create', async () => {
+  const current = fixture({
+    envelope: Object.freeze({
+      kind: 'failed',
+      runId: 'run-ord-fail',
+      runRef: 'unavailable',
+      error: Object.freeze({
+        code: 'authorization_changed',
+        stage: 'run.context_authority',
+        retryable: false,
+        userMessage: '当前资料或权限已发生变化，请重新提问。'
+      }),
+      terminal: null,
+      sessionPersistence: 'not_attempted',
+      requestObservationDraft: {} as never
+    }) as never
+  })
+  await current.controller.chatgpt(event({
+    self_id: 'bot-1',
+    atme: false,
+    msg: '#chat 测试建单失败',
+    message: [{ type: 'text', text: '#chat 测试建单失败' }]
+  }))
+  const errLog = current.diagnostics.find(entry => entry.event === 'chat.error')
+  assert.deepEqual(errLog, {
+    event: 'chat.error',
+    mode: 'api',
+    category: 'authorization_changed',
+    error: 'unknown',
+    code: 'authorization_changed',
+    statusCode: null,
+    stage: 'run.context_authority',
+    runRef: 'unavailable',
+    terminalObservationId: 'not_attempted'
+  })
 })

@@ -388,6 +388,14 @@ async function runOrdinaryChat(options, event, policy, prompt, forcePicture) {
                 : envelope.terminal?.snapshot.observationId ?? 'unavailable'
         });
         latestCorrelation = responseCorrelation;
+        if (envelope.kind === 'failed') {
+            recordDiagnostic(options.diagnostics, createChatErrorLog({
+                mode: 'api',
+                error: envelope.error,
+                category: getChatErrorPresentation(envelope.error).code,
+                correlation: responseCorrelation
+            }));
+        }
         recordDiagnostic(options.diagnostics, createChatResponseLog({
             mode: 'api',
             correlation: responseCorrelation,

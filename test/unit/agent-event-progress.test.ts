@@ -456,3 +456,28 @@ test('progress replay accepts bounded primitive occurrence and ignores hostile p
   })
   assert.equal(getterCalls, 0)
 })
+
+test('progress presenter suppresses step notices for sendSticker and reactToMessage while dismissing indicator', async () => {
+  const sent: string[] = []
+  const dismissed: string[] = []
+  const indicator: PendingIndicatorHandle = {
+    runRef: '1'.repeat(32),
+    dismiss: async reason => { dismissed.push(reason) }
+  }
+  const presenter = new RunProgressPresenter()
+  presenter.attach(attachment({ sent, indicator }))
+
+  const stickerEvent = event(0, 'tool.started', { callId: 'c-1', toolName: 'sendSticker', occurrenceId: '0:0' })
+  const reactEvent = event(1, 'tool.started', { callId: 'c-2', toolName: 'reactToMessage', occurrenceId: '1:0' })
+  presenter.handle(stickerEvent)
+  presenter.handle(reactEvent)
+  await presenter.drain('run-private-value')
+
+  assert.deepEqual(sent, [])
+  assert.deepEqual(dismissed, ['progress', 'progress'])
+  assert.deepEqual(progressResumeStateFromEvents([stickerEvent, reactEvent]), {
+    attempts: 0,
+    seenStages: []
+  })
+  presenter.detach('run-private-value')
+})

@@ -1460,15 +1460,17 @@ export class AgentService {
             }
         }
         let contextCurrent = true;
-        try {
-            await pending.binding.checkBoundary?.('final', new AbortController().signal);
-        }
-        catch {
-            contextCurrent = false;
-        }
         let sessionPersistence = 'not_attempted';
         let sessionSaveDurationMs = 'not_attempted';
         try {
+            if (result.kind === 'completed') {
+                try {
+                    await pending.binding.checkBoundary?.('final', new AbortController().signal);
+                }
+                catch {
+                    contextCurrent = false;
+                }
+            }
             if (!pending.ephemeral && pending.session !== null && pending.request !== null &&
                 result.kind === 'completed' && contextCurrent) {
                 const sessionSaveStarted = readMonotonic(this.#monotonicNow);

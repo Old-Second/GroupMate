@@ -17,9 +17,11 @@ import type { PresentationSettingsPort } from './presentation/presentation-setti
 import type { PresentationCompletionCoordinator } from './request-observation-completion.js'
 import type { RuntimePresentationHooks } from './runtime-presentation-hooks.js'
 import {
+  createChatErrorLog,
   createChatRequestLog,
   createChatResponseLog
 } from './safe-chat-logging.js'
+import { getChatErrorPresentation } from './chat-error-presentation.js'
 
 export type ConfiguredThinkingMode = 'default' | 'enabled' | 'disabled'
 export type ConfiguredReasoningEffort = 'default' | 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
@@ -403,6 +405,20 @@ async function runBym (
         })
       }))
       if (envelope.kind === 'paused') { paused = true; return }
+      const responseCorrelation = Object.freeze({
+        runRef: envelope.runRef,
+        terminalObservationId: envelope.runRef === 'unavailable'
+          ? 'not_attempted' as const
+          : envelope.terminal?.snapshot.observationId ?? 'unavailable' as const
+      })
+      if (envelope.kind === 'failed') {
+        recordDiagnostic(options.diagnostics, createChatErrorLog({
+          mode: 'api',
+          error: envelope.error,
+          category: getChatErrorPresentation(envelope.error).code,
+          correlation: responseCorrelation
+        }))
+      }
       if (((activeRun?.admission === 'immediate' || lease?.reserve) && envelope.kind !== 'completed') ||
         (!direct && lease && !lease.current())) {
         await options.completionCoordinator.complete({ envelope, present: async () => Object.freeze({
@@ -412,12 +428,7 @@ async function runBym (
       }
       recordDiagnostic(options.diagnostics, createChatResponseLog({
         mode: 'api',
-        correlation: Object.freeze({
-          runRef: envelope.runRef,
-          terminalObservationId: envelope.runRef === 'unavailable'
-            ? 'not_attempted'
-            : envelope.terminal?.snapshot.observationId ?? 'unavailable'
-        }),
+        correlation: responseCorrelation,
         response: envelope.kind === 'completed' && envelope.completion.kind === 'reply_text'
           ? { text: envelope.completion.text }
           : envelope.kind === 'failed'

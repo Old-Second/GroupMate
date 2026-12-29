@@ -296,3 +296,77 @@ test('YunzaiBymController pre-skips locally without cooldown and logs gate token
     cacheMissTokens: 52
   })
 })
+
+test('YunzaiBymController emits redacted chat.error with code and stage on failed_run_create', async () => {
+  const diagnostics: Array<Readonly<Record<string, unknown>>> = []
+  const controller = createYunzaiBymController({
+    policy: { snapshot: () => ({ ...basePolicy, smartGateEnabled: false, ratePercent: 100 }) },
+    random: () => 0.1,
+    promptScreening: { isBlocked: async () => false },
+    requests: {
+      prepare: async () => ({
+        route: {
+          schemaVersion: 1,
+          requestKind: 'proactive_chat',
+          profile: 'proactive',
+          presentationIntent: { schemaVersion: 1, kind: 'proactive', recallAfterMs: null },
+          sessionAddress: { botId: 'bot-1', scope: { kind: 'group', groupId: 'g-fail' } },
+          actorId: 'u-1',
+          requestMessageId: 'm-fail'
+        },
+        evidence: {
+          prompt: '测试建单失败',
+          imageUrls: [],
+          hasReply: false,
+          quotedMessageId: null,
+          currentMessageId: 'm-fail',
+          ocrTexts: []
+        }
+      } as never)
+    },
+    agent: {
+      handleEphemeral: async () => ({
+        kind: 'failed',
+        runId: 'run-fail',
+        runRef: 'unavailable',
+        error: {
+          code: 'authorization_changed',
+          stage: 'run.context_authority',
+          retryable: false,
+          userMessage: '当前资料或权限已发生变化，请重新提问。'
+        },
+        terminal: null,
+        sessionPersistence: 'not_attempted',
+        requestObservationDraft: {} as never
+      } as never)
+    },
+    presentationSettings: { load: async () => dummySettings },
+    hooks: { forActiveEvent: () => ({} as never) },
+    presenter: { present: async () => ({ schemaVersion: 1, outcome: 'failed', deliveries: [] }) },
+    completionCoordinator: { complete: async () => ({ schemaVersion: 1, outcome: 'skipped', deliveries: [] }) } as never,
+    diagnostics: { record: entry => diagnostics.push(entry) }
+  })
+
+  await controller.bym({
+    isGroup: true,
+    group_id: 'g-fail',
+    self_id: 'bot-1',
+    user_id: 'u-1',
+    message_id: 'm-fail',
+    msg: '测试建单失败',
+    sender: { user_id: 'u-1', nickname: '阿明' }
+  } as never)
+
+  const errLog = diagnostics.find(d => d.event === 'chat.error')
+  assert.deepEqual(errLog, {
+    event: 'chat.error',
+    mode: 'api',
+    category: 'authorization_changed',
+    error: 'unknown',
+    code: 'authorization_changed',
+    statusCode: null,
+    stage: 'run.context_authority',
+    runRef: 'unavailable',
+    terminalObservationId: 'not_attempted'
+  })
+})

@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { performance } from 'node:perf_hooks';
 import { completionFromTerminalOutput } from '../contracts/completion.js';
+import { hasInternalReplyBlock } from './FinalReplyPolicy.js';
 import { estimateProtocolMessageTokens, planModelTurnTransition } from './model-turn-transition.js';
 import { AgentError, serializeAgentError } from '../contracts/error.js';
 import { parseProviderAttemptEventPayload } from '../contracts/event.js';
@@ -33,7 +34,26 @@ import { SEMANTIC_SUMMARY_LIMITS } from '../context/SemanticSummaryPort.js';
 import { estimateModelMessagesTokens } from '../context/context-token-estimator.js';
 import { calculateModelCost } from '../model/model-cost.js';
 import { buildPresentationTrace } from './presentation-trace-builder.js';
-import { applyToolPreflight, cancelToolExecutionLedger, countScheduledToolAttempts, completeToolExecutionLedger, failRecoveredToolExecutionLedger, failToolExecutionLedger, resetToolExecutionLedgerForRecovery, resolveToolApproval, toolLedgerHasIndeterminate, toolLedgerHasUnresolvedNonRead, toolLedgerHasVisibleOutput, toolLedgerModelMessages, toolLedgerRequiresToolDisabledFinalResponse } from './tool-ledger.js';
+import { applyToolPreflight, cancelToolExecutionLedger, countScheduledToolAttempts, completeToolExecutionLedger, failRecoveredToolExecutionLedger, failToolExecutionLedger, resetToolExecutionLedgerForRecovery, resolveToolApproval, sameCallIds, toolLedgerHasIndeterminate, toolLedgerHasUnresolvedNonRead, toolLedgerHasVisibleOutput, toolLedgerModelMessages, toolLedgerRequiresToolDisabledFinalResponse } from './tool-ledger.js';
+const ACCOMPANYING_TEXT_VISIBLE_TOOLS = new Set([
+    'sendSticker',
+    'reactToMessage'
+]);
+function accompanyingTextForVisibleLedger(checkpoint, ledger) {
+    const visibleCalls = ledger.calls.filter(call => (call.result?.status === 'success' && call.result.effect === 'visible'));
+    if (visibleCalls.length === 0 || visibleCalls.some(call => !ACCOMPANYING_TEXT_VISIBLE_TOOLS.has(call.toolName))) {
+        return null;
+    }
+    const candidates = [...checkpoint.pendingContextMessages, ...checkpoint.messages];
+    const assistant = candidates.find(message => sameCallIds(message, ledger));
+    if (assistant === undefined || typeof assistant.content !== 'string')
+        return null;
+    const normalized = assistant.content.normalize('NFC').trim();
+    if (normalized.length === 0 || normalized === '<EMPTY>' || hasInternalReplyBlock(normalized)) {
+        return null;
+    }
+    return normalized;
+}
 class ModelAttemptFailure extends Error {
     agentError;
     checkpoint;
@@ -2485,6 +2505,19 @@ export class RunEngine {
             !toolLedgerHasVisibleOutput(ledger) || checkpoint.output !== null ||
             checkpoint.modelTurn !== null) {
             throw new TypeError('visible-output completion state is invalid');
+        }
+        const accompanyingText = accompanyingTextForVisibleLedger(checkpoint, ledger);
+        if (accompanyingText !== null) {
+            const output = this.#assistantMessage(checkpoint, accompanyingText);
+            const completion = completionFromTerminalOutput({
+                requestKind: checkpoint.requestKind,
+                output,
+                visibleToolOutput: 'none'
+            });
+            return await this.#commit(checkpoint, 'completed', { output, completion }, [{
+                    type: 'run.completed',
+                    payload: { completionKind: completion.kind }
+                }]);
         }
         const completion = completionFromTerminalOutput({
             requestKind: checkpoint.requestKind,

@@ -1490,3 +1490,135 @@ test('sticker tagging renders multi-frame storyboards for both small and >4 MiB 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('YunzaiAgentServiceBridge preserves accompanying text with sendSticker and emits no generic progress text', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gm-sticker-text-'))
+  const store = new StickerStore(path.join(dir, 'stickers.sqlite'), path.join(dir, 'blobs'))
+  const redis = new FakeRedis()
+  const clock = Date.parse('2026-12-29T07:00:00.000Z')
+  const sha = 'e'.repeat(64)
+  const bytes = makeGifBytes('sticker-with-text')
+  writeFileSync(store.blobPathFor({ sha256: sha, ext: 'gif' }), bytes)
+  const rec = store.recordSighting({
+    sha256: sha, ext: 'gif', mimeType: 'image/gif',
+    byteSize: bytes.byteLength, groupId: '88002', sourceUrl: '', minSightings: 1, nowMs: clock
+  })
+  store.applyTagResult(rec.id, {
+    safe: true,
+    summary: '小熊维尼灵魂出窍',
+    textInImage: '',
+    emotions: ['无语', '崩溃'],
+    usageHint: '离谱时刻',
+    safetyReason: ''
+  }, clock)
+
+  const sentTexts: string[] = []
+  const sentImages: unknown[] = []
+  const stickerService = new StickerService({
+    store,
+    config: () => ({
+      stickerLearningEnabled: true,
+      stickerSendCooldownSeconds: 0,
+      stickerSendDailyLimitPerGroup: 10
+    }),
+    now: () => clock,
+    enableFlushTimer: false
+  })
+  const bridge = createYunzaiAgentServiceBridge({
+    config: {
+      openAiCompatibilityProfile: 'standard',
+      model: 'fixture-model',
+      toolPolicyProfile: 'compatible',
+      apiContextWindowTokens: 131_072,
+      apiMaxToken: 4_096
+    },
+    getBotId: () => '99900',
+    getMasterIds: async () => [],
+    segment: () => ({
+      image: (file: unknown, _name?: unknown, asface?: boolean) => ({ type: 'image', file, asface: asface === true }),
+      text: (text: string) => ({ type: 'text', text })
+    }),
+    redis,
+    stickerService,
+    now: () => new Date(clock)
+  }, {
+    progressPresenter: new RunProgressPresenter(),
+    modelAdapter: {
+      complete: async (): Promise<ModelTurn> => ({
+        text: '这也太离谱了吧',
+        finishReason: 'tool_calls',
+        toolCalls: [{
+          index: 0,
+          callId: 'tc-sticker-text-1',
+          name: 'sendSticker',
+          argumentsText: JSON.stringify({ stickerId: rec.id }),
+          arguments: { stickerId: rec.id }
+        }]
+      })
+    }
+  })
+
+  try {
+    const bot = {
+      uin: '99900',
+      getGroupMemberInfo: async (_group: unknown, user: unknown) => ({ user_id: user, role: 'member', join_time: 1 }),
+      sendApi: async (action: string, params: { group_id?: unknown; user_id?: unknown; message?: Array<{ type?: string; text?: string; file?: unknown }> }) => {
+        if (action === 'get_group_member_info') {
+          return { status: 'ok', retcode: 0, data: { user_id: params.user_id, group_id: params.group_id, role: 'member', join_time: 1 } }
+        }
+        for (const seg of params.message ?? []) {
+          if (seg.type === 'text' && typeof seg.text === 'string') sentTexts.push(seg.text)
+          if (seg.type === 'image') sentImages.push(seg.file)
+        }
+        return { status: 'ok', retcode: 0, data: { message_id: 'm-txt-1' } }
+      },
+      pickGroup: () => ({
+        sendMsg: async (msg: unknown) => {
+          const items = Array.isArray(msg) ? msg : [msg]
+          for (const seg of items) {
+            if (typeof seg === 'string') sentTexts.push(seg)
+            else if (seg && typeof seg === 'object' && (seg as { type?: string }).type === 'text') {
+              sentTexts.push(String((seg as { text?: unknown }).text ?? ''))
+            } else if (seg && typeof seg === 'object' && (seg as { type?: string }).type === 'image') {
+              sentImages.push((seg as { file?: unknown }).file)
+            }
+          }
+          return { message_id: 'm-txt-1' }
+        }
+      })
+    }
+    const event = {
+      message_id: 'msg-sticker-text-1',
+      isGroup: true,
+      group_id: '88002',
+      user_id: '77702',
+      self_id: '99900',
+      sender: { user_id: '77702', role: 'member' },
+      group: {
+        getChatHistory: async () => [],
+        getMemberMap: async () => new Map([['99900', { user_id: '99900', role: 'member' }], ['77702', { user_id: '77702', role: 'member' }]])
+      },
+      msg: '今天又加班了',
+      raw_message: '今天又加班了',
+      message: [{ type: 'text', text: '今天又加班了' }],
+      bot
+    }
+    const evidence = await prepareYunzaiMessageEvidence({ event, currentPrompt: '今天又加班了', ocrTexts: [] })
+    const { route } = prepareYunzaiPresentationRequest({
+      event, evidence, groupMerge: false, getBotId: () => '99900',
+      requestKind: 'ordinary_chat',
+      presentationIntent: { schemaVersion: 1, kind: 'ordinary', forcePicture: false }
+    })
+    const res = await bridge.handle(event, evidence, { presentationRoute: route })
+    assert.equal(res.kind, 'completed')
+    if (res.kind === 'completed') {
+      assert.deepEqual(res.completion, { kind: 'reply_text', text: '这也太离谱了吧' })
+    }
+    assert.equal(sentImages.length, 1)
+    assert.equal(sentTexts.some(t => t.includes('正在执行任务步骤')), false)
+  } finally {
+    await bridge.shutdown('offline')
+    stickerService.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

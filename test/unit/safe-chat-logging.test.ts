@@ -439,3 +439,51 @@ test('sink failure logs ignore hostile errors and are limited once per sink per 
   now += 1
   assert.deepEqual(limiter.create(hostile), log)
 })
+
+test('createChatErrorLog includes sanitized stage own data without triggering hostile getters', async () => {
+  const { createChatErrorLog } = await import(pathToFileURL(runtimePath).href)
+  const errWithStage = {
+    name: 'AgentError',
+    code: 'authorization_changed',
+    stage: 'run.context_authority'
+  }
+  assert.deepEqual(createChatErrorLog({
+    mode: 'api',
+    category: 'authorization_changed',
+    error: errWithStage
+  }), {
+    event: 'chat.error',
+    mode: 'api',
+    category: 'authorization_changed',
+    error: 'AgentError',
+    code: 'authorization_changed',
+    statusCode: null,
+    stage: 'run.context_authority'
+  })
+
+  let stageGetterCalls = 0
+  const hostile = Object.create(null)
+  Object.defineProperties(hostile, {
+    name: { value: 'AgentError' },
+    code: { value: 'internal_error' },
+    stage: {
+      get () {
+        stageGetterCalls += 1
+        throw new Error('hostile stage')
+      }
+    }
+  })
+  assert.deepEqual(createChatErrorLog({
+    mode: 'api',
+    category: 'internal_error',
+    error: hostile
+  }), {
+    event: 'chat.error',
+    mode: 'api',
+    category: 'internal_error',
+    error: 'AgentError',
+    code: 'internal_error',
+    statusCode: null
+  })
+  assert.equal(stageGetterCalls, 0)
+})

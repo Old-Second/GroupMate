@@ -67,7 +67,7 @@ export function createSearchStickersTool(stickerService) {
 export function createSendStickerTool(services, stickerService) {
     return visibleDefinition({
         name: 'sendSticker',
-        description: '向当前群发送一张本地表情包（动画表情形式）。可直接发送本轮上下文给出的可选表情编号，也可使用之前 searchStickers 返回的编号（但不可与 searchStickers 同一批调用）；受群冷却与单日上限约束，发送后可配简短文字或单独用表情回应。',
+        description: '向当前群发送一张本地表情包（动画表情形式）。可直接发送本轮上下文给出的可选表情编号，也可使用之前 searchStickers 返回的编号（但不可与 searchStickers 同一批调用）；受群冷却与单日上限约束。如需配简短文字，请在同一轮调用本工具的同时直接写出回复正文；单独用表情回应则无需额外文字。',
         inputSchema: sendInputSchema,
         network: 'none',
         resourceKeys: currentChannelResourceKeys,

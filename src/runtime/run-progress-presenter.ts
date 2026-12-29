@@ -89,17 +89,27 @@ const TOOL_PROGRESS: Readonly<Record<string, string>> = Object.freeze({
   processPicture: '正在处理图片'
 })
 
+const SILENT_PROGRESS_TOOLS: ReadonlySet<string> = new Set([
+  'sendSticker',
+  'reactToMessage'
+])
+
 function normalizedProgress (text: string): string {
   return [...text.normalize('NFC').trim()].slice(0, MAX_PROGRESS_CODE_POINTS).join('')
 }
 
-function progressFor (event: AgentEvent): Readonly<{ key: string; text: string }> | null {
+function progressToolName (event: AgentEvent): string | null {
   if (event.type !== 'tool.started' && event.type !== 'run.progress') return null
   if (event.type === 'run.progress' && event.payload.stage !== 'tool_started') return null
-  const toolName = typeof event.payload.toolName === 'string' &&
+  return typeof event.payload.toolName === 'string' &&
     TOOL_NAME.test(event.payload.toolName)
     ? event.payload.toolName
     : 'unknown'
+}
+
+function progressFor (event: AgentEvent): Readonly<{ key: string; text: string }> | null {
+  const toolName = progressToolName(event)
+  if (toolName === null || SILENT_PROGRESS_TOOLS.has(toolName)) return null
   const text = normalizedProgress(TOOL_PROGRESS[toolName] ?? '正在执行任务步骤')
   const occurrenceId = typeof event.payload.occurrenceId === 'string' &&
     OCCURRENCE_ID.test(event.payload.occurrenceId)
@@ -257,7 +267,16 @@ export class RunProgressPresenter {
     if (state.terminal || state.seenStages.size >= MAX_PROGRESS_MESSAGES ||
       state.attempts >= MAX_PROGRESS_DELIVERY_ATTEMPTS) return
     const progress = progressFor(event)
-    if (progress === null || state.seenStages.has(progress.key)) return
+    if (progress === null) {
+      const toolName = progressToolName(event)
+      if (toolName !== null && SILENT_PROGRESS_TOOLS.has(toolName) && !state.terminal) {
+        state.queue = state.queue.then(async () => {
+          await dismissIndicatorBestEffort(state.indicator, 'progress')
+        })
+      }
+      return
+    }
+    if (state.seenStages.has(progress.key)) return
     const step = state.seenStages.size + 1
     const text = normalizedProgress(`${progress.text}（步骤 ${step}）`)
     if (text.length === 0) return

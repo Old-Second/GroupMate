@@ -113,9 +113,38 @@ export function createChatResponseLog({ mode, response, correlation }) {
         ...(safe === null ? {} : safe)
     };
 }
+function readOwnDataToken(value, key) {
+    if (!isRecord(value))
+        return null;
+    let current = value;
+    for (let depth = 0; current !== null && depth < 4; depth += 1) {
+        let descriptor;
+        try {
+            descriptor = Object.getOwnPropertyDescriptor(current, key);
+        }
+        catch {
+            return null;
+        }
+        if (descriptor !== undefined) {
+            if (!Object.hasOwn(descriptor, 'value'))
+                return null;
+            return typeof descriptor.value === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(descriptor.value)
+                ? descriptor.value
+                : null;
+        }
+        try {
+            current = Object.getPrototypeOf(current);
+        }
+        catch {
+            return null;
+        }
+    }
+    return null;
+}
 export function createChatErrorLog({ mode, error, category, correlation }) {
     const metadata = readChatErrorMetadata(error);
     const safe = safeCorrelation(correlation);
+    const stage = readOwnDataToken(error, 'stage');
     return {
         event: 'chat.error',
         mode: getSafeMode(mode),
@@ -123,6 +152,7 @@ export function createChatErrorLog({ mode, error, category, correlation }) {
         error: getSafeToken(metadata.name),
         code: getSafeToken(metadata.code),
         statusCode: metadata.statusCode,
+        ...(stage === null ? {} : { stage }),
         ...(safe === null ? {} : safe)
     };
 }

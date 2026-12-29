@@ -712,7 +712,7 @@ class ScriptedToolRuntime implements ToolRuntime {
     }
     const executionClass = call.requestedName === 'sideEffect'
       ? 'side_effect'
-      : call.requestedName === 'visible' ? 'visible_output' : 'read_only'
+      : call.requestedName === 'visible' || call.requestedName === 'sendSticker' ? 'visible_output' : 'read_only'
     const capability: SerializablePreparedCapability = Object.freeze({
       schemaVersion: 1,
       callId: call.callId,
@@ -755,7 +755,7 @@ class ScriptedToolRuntime implements ToolRuntime {
 const allDefinitions = Object.freeze([
   definition('fastRead'), definition('slowRead'), definition('normalRead'),
   definition('deniedRead'), definition('failedRead'), definition('unknown'),
-  definition('visible', 'visible_output'), definition('sideEffect', 'side_effect')
+  definition('visible', 'visible_output'), definition('sendSticker', 'visible_output'), definition('sideEffect', 'side_effect')
 ])
 
 function snapshot (): ToolSnapshot {
@@ -5071,4 +5071,63 @@ test('RunEngine records unknown delivery once and does not replay a visible acti
   }
   assert.equal(fixture.adapter.requests.length, 1)
   assert.equal(await fixture.store.load(fixture.input.runId), null)
+})
+
+test('RunEngine preserves accompanying assistant text for conversational visible tools only', async () => {
+  // Direct mode with valid accompanying text on sendSticker
+  const direct = harness([
+    modelTools([toolCall(0, 'call-visible-text', 'sendSticker')], '  先给你丢个表情哈哈  ')
+  ])
+  direct.tools.outcomes.set('call-visible-text', success('已发送', 'visible'))
+  const directRes = await direct.engine.start(direct.input)
+  assert.equal(directRes.kind, 'completed')
+  if (directRes.kind === 'completed') {
+    assert.deepEqual(directRes.completion, { kind: 'reply_text', text: '先给你丢个表情哈哈' })
+    assert.equal(directRes.output?.parts[0]?.type, 'text')
+    if (directRes.output?.parts[0]?.type === 'text') {
+      assert.equal(directRes.output.parts[0].text, '先给你丢个表情哈哈')
+    }
+  }
+  assert.equal(direct.adapter.requests.length, 1)
+
+  // Generation planner mode (assistant message lives in pendingContextMessages)
+  const planned = harness([
+    modelTools([toolCall(0, 'call-visible-planned', 'sendSticker')], '顺便接一句')
+  ], {
+    planModelTurn: async checkpoint => generationPlan(
+      checkpoint,
+      Object.freeze([Object.freeze({ role: 'user' as const, content: 'hello' })])
+    )
+  })
+  planned.tools.outcomes.set('call-visible-planned', success('已发送', 'visible'))
+  const plannedRes = await planned.engine.start(planned.input)
+  assert.equal(plannedRes.kind, 'completed')
+  if (plannedRes.kind === 'completed') {
+    assert.deepEqual(plannedRes.completion, { kind: 'reply_text', text: '顺便接一句' })
+  }
+  assert.equal(planned.adapter.requests.length, 1)
+
+  // Blank, <EMPTY>, or internal reply block accompanying text still falls back to already_visible
+  for (const text of ['', '   ', '<EMPTY>', '<thinking>内部想法</thinking>']) {
+    const fx = harness([modelTools([toolCall(0, 'call-visible-empty', 'sendSticker')], text)])
+    fx.tools.outcomes.set('call-visible-empty', success('已发送', 'visible'))
+    const res = await fx.engine.start(fx.input)
+    assert.equal(res.kind, 'completed')
+    if (res.kind === 'completed') {
+      assert.deepEqual(res.completion, { kind: 'already_visible', source: 'tool_output' })
+      assert.equal(res.output, null)
+    }
+  }
+
+  // Non-allowlisted visible tools still discard internal process prose
+  const generic = harness([
+    modelTools([toolCall(0, 'call-generic-visible', 'visible')], '内部过程正文')
+  ])
+  generic.tools.outcomes.set('call-generic-visible', success('已发送', 'visible'))
+  const genericRes = await generic.engine.start(generic.input)
+  assert.equal(genericRes.kind, 'completed')
+  if (genericRes.kind === 'completed') {
+    assert.deepEqual(genericRes.completion, { kind: 'already_visible', source: 'tool_output' })
+    assert.equal(genericRes.output, null)
+  }
 })

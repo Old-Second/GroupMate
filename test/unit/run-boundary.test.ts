@@ -171,6 +171,7 @@ test('member lookup fails closed without retrying definite errors, null, wrong i
     }, '8', '7', signal, { timeoutMs: 25 })
     assert.equal(calls, 1)
     assert.equal(res.kind, raw !== null && raw.retcode === 1200 ? 'not_found' : 'unavailable')
+    assert.equal(res.kind === 'unavailable' ? res.transient : undefined, undefined)
   }
 
   let doubleTimeoutCalls = 0
@@ -179,6 +180,13 @@ test('member lookup fails closed without retrying definite errors, null, wrong i
   }, '8', '7', signal, { timeoutMs: 25 })
   assert.equal(doubleTimeoutCalls, 2)
   assert.equal(doubleTimeout.kind, 'unavailable')
+  assert.equal(doubleTimeout.kind === 'unavailable' ? doubleTimeout.transient : undefined, true)
+
+  const transportErr = await currentGroupMemberResult({
+    sendApi: async () => { throw new Error('socket reset') }
+  }, '8', '7', signal, { timeoutMs: 25 })
+  assert.equal(transportErr.kind, 'unavailable')
+  assert.equal(transportErr.kind === 'unavailable' ? transportErr.transient : undefined, true)
 
   const controller = new AbortController()
   let abortCalls = 0
@@ -191,4 +199,49 @@ test('member lookup fails closed without retrying definite errors, null, wrong i
   }, '8', '7', controller.signal, { timeoutMs: 25 })
   await assert.rejects(pending, { name: 'AbortError' })
   assert.equal(abortCalls, 1)
+})
+
+test('sceneBoundary tolerates transient RPC failures within grace window for non-tool boundaries only', async () => {
+  let mode: 'ok' | 'transient' | 'null' | 'not_found' = 'ok'
+  let clock = 10_000
+  const bot = {
+    sendApi: async (_action: string, params: { user_id: number; group_id: number }) => {
+      if (mode === 'transient') throw new Error('transient socket hang up')
+      if (mode === 'null') return null
+      if (mode === 'not_found') return { status: 'failed', retcode: 1200 }
+      return { status: 'ok', retcode: 0, data: { user_id: params.user_id, group_id: params.group_id, role: 'member', join_time: 100 } }
+    }
+  }
+  const scene = await captureSceneDependency(bot, '1', '2', '3', signal)
+  const guard = sceneBoundary(bot, scene, { now: () => clock, transientGraceMs: 5_000 })
+
+  // Transient error within grace period passes provider/response/final, but tool still fails closed
+  mode = 'transient'
+  clock = 14_000
+  await guard('provider', signal)
+  await guard('response', signal)
+  await guard('final', signal)
+  await assert.rejects(guard('tool', signal), { code: 'authorization_changed' })
+
+  // Beyond grace window, even response/final fail closed
+  clock = 15_001
+  await assert.rejects(guard('response', signal), { code: 'authorization_changed' })
+  await assert.rejects(guard('final', signal), { code: 'authorization_changed' })
+
+  // Recovery refreshes verifiedAtMs; definite null / not_found always fail closed
+  mode = 'ok'
+  clock = 20_000
+  await guard('provider', signal)
+  mode = 'transient'
+  clock = 24_000
+  await guard('response', signal)
+  mode = 'null'
+  await assert.rejects(guard('response', signal), { code: 'authorization_changed' })
+  mode = 'not_found'
+  await assert.rejects(guard('response', signal), { code: 'authorization_changed' })
+
+  // Live group decrease notice invalidates immediately even within transient grace window
+  mode = 'transient'
+  invalidateYunzaiGroupNotice({ notice_type: 'group_decrease', self_id: '1', group_id: '2', user_id: '3' })
+  await assert.rejects(guard('response', signal), { code: 'authorization_changed' })
 })

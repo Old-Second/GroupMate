@@ -4,6 +4,7 @@ import { Buffer } from 'node:buffer'
 import { performance } from 'node:perf_hooks'
 import type { AgentMessage } from '../contracts/content.js'
 import { completionFromTerminalOutput } from '../contracts/completion.js'
+import { hasInternalReplyBlock } from './FinalReplyPolicy.js'
 import {
   estimateProtocolMessageTokens,
   planModelTurnTransition,
@@ -143,6 +144,7 @@ import {
   failToolExecutionLedger,
   resetToolExecutionLedgerForRecovery,
   resolveToolApproval,
+  sameCallIds,
   toolLedgerHasIndeterminate,
   toolLedgerHasUnresolvedNonRead,
   toolLedgerHasVisibleOutput,
@@ -309,6 +311,31 @@ interface TerminalModelAttemptResult {
 }
 
 type ModelAttemptOutcome = ModelAttemptResult | TerminalModelAttemptResult
+
+const ACCOMPANYING_TEXT_VISIBLE_TOOLS: ReadonlySet<string> = new Set([
+  'sendSticker',
+  'reactToMessage'
+])
+
+function accompanyingTextForVisibleLedger (
+  checkpoint: RunCheckpoint,
+  ledger: ToolExecutionLedger
+): string | null {
+  const visibleCalls = ledger.calls.filter(call => (
+    call.result?.status === 'success' && call.result.effect === 'visible'
+  ))
+  if (visibleCalls.length === 0 || visibleCalls.some(call => !ACCOMPANYING_TEXT_VISIBLE_TOOLS.has(call.toolName))) {
+    return null
+  }
+  const candidates = [...checkpoint.pendingContextMessages, ...checkpoint.messages]
+  const assistant = candidates.find(message => sameCallIds(message, ledger))
+  if (assistant === undefined || typeof assistant.content !== 'string') return null
+  const normalized = assistant.content.normalize('NFC').trim()
+  if (normalized.length === 0 || normalized === '<EMPTY>' || hasInternalReplyBlock(normalized)) {
+    return null
+  }
+  return normalized
+}
 
 class ModelAttemptFailure extends Error {
   readonly agentError: AgentError
@@ -3207,6 +3234,19 @@ export class RunEngine {
       !toolLedgerHasVisibleOutput(ledger) || checkpoint.output !== null ||
       checkpoint.modelTurn !== null) {
       throw new TypeError('visible-output completion state is invalid')
+    }
+    const accompanyingText = accompanyingTextForVisibleLedger(checkpoint, ledger)
+    if (accompanyingText !== null) {
+      const output = this.#assistantMessage(checkpoint, accompanyingText)
+      const completion = completionFromTerminalOutput({
+        requestKind: checkpoint.requestKind,
+        output,
+        visibleToolOutput: 'none'
+      })
+      return await this.#commit(checkpoint, 'completed', { output, completion }, [{
+        type: 'run.completed',
+        payload: { completionKind: completion.kind }
+      }])
     }
     const completion = completionFromTerminalOutput({
       requestKind: checkpoint.requestKind,

@@ -2,7 +2,8 @@ import { legacyParticipationAllowed } from '../agent/participation/Participation
 import { decideBymTrigger } from './bym-trigger.js';
 import { proactiveProfile } from './presentation/presentation-profile.js';
 import { shouldPreSkipBymGate } from './participation/BymGatekeeper.js';
-import { createChatRequestLog, createChatResponseLog } from './safe-chat-logging.js';
+import { createChatErrorLog, createChatRequestLog, createChatResponseLog } from './safe-chat-logging.js';
+import { getChatErrorPresentation } from './chat-error-presentation.js';
 function recordDiagnostic(port, entry) {
     try {
         port?.record(entry);
@@ -270,6 +271,20 @@ async function runBym(options, event, recentLinesByGroup) {
                 paused = true;
                 return;
             }
+            const responseCorrelation = Object.freeze({
+                runRef: envelope.runRef,
+                terminalObservationId: envelope.runRef === 'unavailable'
+                    ? 'not_attempted'
+                    : envelope.terminal?.snapshot.observationId ?? 'unavailable'
+            });
+            if (envelope.kind === 'failed') {
+                recordDiagnostic(options.diagnostics, createChatErrorLog({
+                    mode: 'api',
+                    error: envelope.error,
+                    category: getChatErrorPresentation(envelope.error).code,
+                    correlation: responseCorrelation
+                }));
+            }
             if (((activeRun?.admission === 'immediate' || lease?.reserve) && envelope.kind !== 'completed') ||
                 (!direct && lease && !lease.current())) {
                 await options.completionCoordinator.complete({ envelope, present: async () => Object.freeze({
@@ -279,12 +294,7 @@ async function runBym(options, event, recentLinesByGroup) {
             }
             recordDiagnostic(options.diagnostics, createChatResponseLog({
                 mode: 'api',
-                correlation: Object.freeze({
-                    runRef: envelope.runRef,
-                    terminalObservationId: envelope.runRef === 'unavailable'
-                        ? 'not_attempted'
-                        : envelope.terminal?.snapshot.observationId ?? 'unavailable'
-                }),
+                correlation: responseCorrelation,
                 response: envelope.kind === 'completed' && envelope.completion.kind === 'reply_text'
                     ? { text: envelope.completion.text }
                     : envelope.kind === 'failed'

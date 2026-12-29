@@ -50,8 +50,12 @@ async function attemptCurrentGroupMemberResult(bot, groupId, userId, signal, tim
             })]);
         if (signal.aborted)
             throw new DOMException('operation was aborted', 'AbortError');
-        if (controller.signal.aborted)
-            return Object.freeze({ result: Object.freeze({ kind: 'unavailable' }), retryable: true });
+        if (controller.signal.aborted) {
+            return Object.freeze({
+                result: Object.freeze({ kind: 'unavailable', transient: true }),
+                retryable: true
+            });
+        }
         if (raw === null || typeof raw !== 'object')
             return Object.freeze({ result: Object.freeze({ kind: 'unavailable' }), retryable: false });
         if ((raw.retcode !== undefined && raw.retcode !== 0) || (raw.status !== undefined && raw.status !== 'ok')) {
@@ -92,7 +96,10 @@ async function attemptCurrentGroupMemberResult(bot, groupId, userId, signal, tim
         if (NOT_FOUND_MESSAGE_PATTERN.test(message)) {
             return Object.freeze({ result: Object.freeze({ kind: 'not_found' }), retryable: false });
         }
-        return Object.freeze({ result: Object.freeze({ kind: 'unavailable' }), retryable: true });
+        return Object.freeze({
+            result: Object.freeze({ kind: 'unavailable', transient: true }),
+            retryable: true
+        });
     }
     finally {
         clearTimeout(timer);
