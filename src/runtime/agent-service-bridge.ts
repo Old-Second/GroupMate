@@ -1,6 +1,12 @@
 import { configText, configBoolean, configInteger, configNumber, configStringList, type RuntimeConfig } from './yunzai-bridge-config.js'
 import { resolveTierReasoningOptions } from './reasoning-tier.js'
-import { MAX_GROUP_CONTEXT_ITEMS, projectGroupContext, runtimeIdentityItem } from './yunzai-context-projection.js'
+import {
+  GROUP_CONTEXT_FETCH_BUFFER,
+  MAX_GROUP_CONTEXT_FETCH_ITEMS,
+  MAX_GROUP_CONTEXT_ITEMS,
+  projectGroupContext,
+  runtimeIdentityItem
+} from './yunzai-context-projection.js'
 import {
   MAX_CONFIGURED_OUTPUT_TOKENS,
   compatibilityConfig,
@@ -354,17 +360,28 @@ export class AgentServiceBridge {
 
 export function resolveYunzaiGroupHistoryCursor (
   event: Readonly<{
+    readonly message_seq?: unknown
     readonly seq?: unknown
     readonly message_id?: unknown
   }>
 ): string | number {
-  const candidate = event.seq ?? event.message_id
-  if (typeof candidate === 'number') {
-    return Number.isSafeInteger(candidate) && candidate >= 0 ? candidate : 0
+  const seqCandidate = event.message_seq ?? event.seq
+  if (seqCandidate !== undefined && seqCandidate !== null) {
+    if (typeof seqCandidate === 'number') {
+      return Number.isSafeInteger(seqCandidate) && seqCandidate >= 0 ? seqCandidate : 0
+    }
+    if (typeof seqCandidate === 'string') {
+      const normalized = seqCandidate.trim()
+      if (normalized === '' || /^-\d+$/.test(normalized)) return 0
+      return normalized
+    }
+    return 0
   }
-  if (typeof candidate === 'string') {
-    const normalized = candidate.trim()
-    if (normalized === '' || /^-\d+$/.test(normalized)) return 0
+  const messageId = event.message_id
+  if (typeof messageId === 'string') {
+    const normalized = messageId.trim()
+    // OneBot v11 / NapCat numeric message_id values are signed 32-bit hashes, not message_seq cursors.
+    if (normalized === '' || /^-?\d+$/.test(normalized)) return 0
     return normalized
   }
   return 0
@@ -784,7 +801,10 @@ async function loadGroupContext (
     MAX_GROUP_CONTEXT_ITEMS
   )
   try {
-    const fetchLimit = Math.min(80, Math.max(MAX_GROUP_CONTEXT_ITEMS, limit + 16))
+    const fetchLimit = Math.min(
+      MAX_GROUP_CONTEXT_FETCH_ITEMS,
+      Math.max(MAX_GROUP_CONTEXT_ITEMS, limit + GROUP_CONTEXT_FETCH_BUFFER)
+    )
     const history = await readGroupHistory(event, fetchLimit)
     return projectGroupContext(history, limit, requestId, createdAt, references)
   } catch {

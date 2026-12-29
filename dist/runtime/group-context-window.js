@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 /** Average number of group messages between two window anchors. */
-const ANCHOR_STEP = 6;
+const ANCHOR_STEP = 16;
 function rowIdentity(raw) {
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw))
         return null;

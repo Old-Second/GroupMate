@@ -134,6 +134,19 @@ test('standard profile disables tools without mutating input', async () => {
   assert.equal('tools' in body, false)
   assert.equal('functions' in body, false)
   assert.equal(body.tool_choice, 'none')
+  const disabledWithTools = buildImmutableChatRequest(
+    frozenRequest({
+      tools: Object.freeze([{
+        name: 'lookup_weather',
+        description: 'Look up weather.',
+        parameters: Object.freeze({ type: 'object', properties: Object.freeze({}) })
+      }]),
+      toolMode: 'disabled'
+    }),
+    standardOpenAIProfile
+  )
+  assert.equal(disabledWithTools.tool_choice, 'none')
+  assert.equal(Array.isArray(disabledWithTools.tools) && disabledWithTools.tools.length === 1, true)
   assert.equal(body.max_completion_tokens, 256)
   assert.equal('max_tokens' in body, false)
   assert.equal('reasoning_content' in body, false)

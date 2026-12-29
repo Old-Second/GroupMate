@@ -1,3 +1,4 @@
+import { sanitizeGroupHistoryRawText } from './common-text-helpers.js'
 import { forwardSegmentText } from './message-content.js'
 
 const DEFAULT_TIMEOUT_MS = 3_000
@@ -8,7 +9,7 @@ const DEFAULT_MAX_CACHE_GROUPS = 8
 const DEFAULT_MAX_ENTRY_BYTES = 256 * 1024
 const DEFAULT_MAX_CACHE_BYTES = 1024 * 1024
 const GROUP_HISTORY_TIMEOUT = Symbol('group_history_timeout')
-const MAX_HISTORY_ITEMS = 64
+const MAX_HISTORY_ITEMS = 100
 const MAX_HISTORY_TEXT = 4_096
 // A forwarded log stays in the group window for many later turns, so history
 // keeps a shorter excerpt than a directly quoted forward.
@@ -116,6 +117,16 @@ function messageText (value: unknown): string {
       if (typeof target === 'string' || typeof target === 'number') fragments.push(`@${target}`)
     } else if (type === 'image') {
       fragments.push('[图片]')
+    } else if (type === 'mface') {
+      fragments.push('[表情]')
+    } else if (type === 'json' || type === 'xml') {
+      fragments.push('[分享卡片]')
+    } else if (type === 'video') {
+      fragments.push('[视频]')
+    } else if (type === 'record') {
+      fragments.push('[语音]')
+    } else if (type === 'file') {
+      fragments.push('[文件]')
     } else if (type === 'forward' || type === 'node') {
       fragments.push(`\n${forwardSegmentText(segment, MAX_HISTORY_FORWARD_TEXT)}\n`)
     }
@@ -157,7 +168,7 @@ function snapshotRow (raw: unknown, botId: string, groupId: string): GroupHistor
   // even inline "[object Object]"), so readable nodes win over the raw string.
   const text = boundedCharacters(
     typeof rawMessage === 'string' && !hasForwardSegment(structured)
-      ? rawMessage
+      ? sanitizeGroupHistoryRawText(rawMessage)
       : messageText(structured),
     MAX_HISTORY_TEXT
   ).trim()

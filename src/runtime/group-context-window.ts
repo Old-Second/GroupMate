@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 
 /** Average number of group messages between two window anchors. */
-const ANCHOR_STEP = 6
+const ANCHOR_STEP = 16
 
 type GroupHistoryRecord = Record<string, unknown>
 

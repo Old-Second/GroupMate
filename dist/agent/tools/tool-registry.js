@@ -120,8 +120,14 @@ function visibleInScene(definition, facts) {
         return false;
     if (definition.permission === 'cross_channel') {
         const access = definition.crossChannelAccess;
-        return access !== undefined && (actorMaySendCrossChannel(access, 'private', facts.actor.isBotMaster) ||
-            actorMaySendCrossChannel(access, 'group', facts.actor.isBotMaster));
+        if (access === undefined)
+            return false;
+        if (facts.channel.kind === 'group') {
+            // Keep group tool schema stable across speakers; execution strictly enforces actor policy.
+            return access.private !== 'disabled' || access.group !== 'disabled';
+        }
+        return actorMaySendCrossChannel(access, 'private', facts.actor.isBotMaster) ||
+            actorMaySendCrossChannel(access, 'group', facts.actor.isBotMaster);
     }
     return true;
 }

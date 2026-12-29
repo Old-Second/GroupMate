@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ModelRequest, ModelTurn } from '../../src/agent/model/model-adapter.js'
-import { createBymGatekeeper } from '../../src/runtime/participation/BymGatekeeper.js'
+import { createBymGatekeeper, shouldPreSkipBymGate } from '../../src/runtime/participation/BymGatekeeper.js'
 import {
   createYunzaiBymController,
   type BymPolicySnapshot
@@ -202,4 +202,97 @@ test('YunzaiBymController smart gate reacts without calling main agent and skips
     sender: { user_id: 'u-3', nickname: '路人' }
   } as never)
   assert.equal(gateCalls, 1)
+})
+
+test('shouldPreSkipBymGate filters low-information messages and echoes without blocking normal chat', () => {
+  assert.equal(shouldPreSkipBymGate('。。。'), 'prefilter_empty')
+  assert.equal(shouldPreSkipBymGate('[CQ:image,file=abc]'), 'prefilter_empty')
+  assert.equal(shouldPreSkipBymGate('😀😀'), 'prefilter_empty')
+  assert.equal(shouldPreSkipBymGate('https://example.com/some/path'), 'prefilter_url_only')
+  assert.equal(shouldPreSkipBymGate('甲'), 'prefilter_too_short')
+  assert.equal(shouldPreSkipBymGate('hi'), 'prefilter_too_short')
+  assert.equal(shouldPreSkipBymGate('+1'), 'prefilter_interjection')
+  assert.equal(shouldPreSkipBymGate('哈哈哈'), 'prefilter_interjection')
+  assert.equal(shouldPreSkipBymGate('6666'), 'prefilter_interjection')
+  assert.equal(shouldPreSkipBymGate('好吧'), 'prefilter_interjection')
+  assert.equal(shouldPreSkipBymGate('今天真冷', '小明: 今天真冷'), 'prefilter_repeat')
+  assert.equal(shouldPreSkipBymGate('今天午饭吃什么好'), null)
+  assert.equal(shouldPreSkipBymGate('哈哈哈太离谱了'), null)
+  assert.equal(shouldPreSkipBymGate('test'), null)
+  assert.equal(shouldPreSkipBymGate('这个开源项目真好用'), null)
+  assert.equal(shouldPreSkipBymGate('我也觉得'), null)
+  assert.equal(shouldPreSkipBymGate('测试消息'), null)
+})
+
+test('YunzaiBymController pre-skips locally without cooldown and logs gate token usage', async () => {
+  const diagnostics: Array<Readonly<Record<string, unknown>>> = []
+  let gateCalls = 0
+  const gate = createBymGatekeeper({
+    defaultModel: () => 'main',
+    adapter: {
+      async complete (): Promise<ModelTurn> {
+        gateCalls += 1
+        return {
+          text: '{"shouldReply":false,"action":"skip","reason":"安静旁观"}',
+          toolCalls: [],
+          finishReason: 'stop',
+          usage: {
+            inputTokens: 180,
+            outputTokens: 20,
+            totalTokens: 200,
+            inputCache: { hitTokens: 128, missTokens: 52 }
+          }
+        }
+      }
+    }
+  })
+
+  const controller = createYunzaiBymController({
+    policy: { snapshot: () => basePolicy },
+    random: () => 0.1,
+    promptScreening: { isBlocked: async () => false },
+    requests: { prepare: async () => { throw new Error('unexpected prepare') } },
+    agent: { handleEphemeral: async () => { throw new Error('unexpected agent call') } },
+    presentationSettings: { load: async () => dummySettings },
+    hooks: { forActiveEvent: () => ({} as never) },
+    presenter: { present: async () => ({ schemaVersion: 1, outcome: 'complete', deliveries: [] }) },
+    completionCoordinator: { complete: async () => ({ schemaVersion: 1, outcome: 'complete', deliveries: [] }) } as never,
+    diagnostics: { record: entry => diagnostics.push(entry) },
+    gatekeeper: gate
+  })
+
+  await controller.bym({
+    isGroup: true,
+    group_id: 'g-prefilter',
+    self_id: 'bot-1',
+    user_id: 'u-1',
+    message_id: 'm-1',
+    msg: '666',
+    sender: { user_id: 'u-1', nickname: '阿明' }
+  } as never)
+  assert.equal(gateCalls, 0)
+  assert.equal(diagnostics[0]?.skippedLocal, true)
+  assert.equal(diagnostics[0]?.action, 'skip')
+  assert.equal(diagnostics[0]?.reason, 'prefilter_interjection')
+
+  // Local pre-skip must not trigger group cooldown for the next substantive message.
+  await controller.bym({
+    isGroup: true,
+    group_id: 'g-prefilter',
+    self_id: 'bot-1',
+    user_id: 'u-2',
+    message_id: 'm-2',
+    msg: '大家周末去不去爬山',
+    sender: { user_id: 'u-2', nickname: '阿红' }
+  } as never)
+  assert.equal(gateCalls, 1)
+  assert.deepEqual(diagnostics[1], {
+    event: 'groupmate.bym.gate',
+    action: 'skip',
+    reason: '安静旁观',
+    inputTokens: 180,
+    outputTokens: 20,
+    cacheHitTokens: 128,
+    cacheMissTokens: 52
+  })
 })

@@ -155,14 +155,24 @@ export async function loadHostGroupHistory (event: unknown, limit: unknown): Pro
   }
   const getChatHistory = group.getChatHistory as (cursor: unknown, count: number) => Promise<unknown>
   const targetCount = Math.max(1, Math.min(200, Number(limit) || 20))
+  const fallbackCursor = resolveYunzaiGroupHistoryCursor(event as never)
   try {
-    const history = await fetchPaginatedGroupHistory({
+    let history = await fetchPaginatedGroupHistory({
       getChatHistory: async (cursor, count) => await getChatHistory.call(group, cursor, count),
-      initialCursor: resolveYunzaiGroupHistoryCursor(event as never),
+      initialCursor: 0,
       targetCount,
       pageSize: Math.min(100, targetCount),
       maxPages: Math.min(8, Math.max(1, Math.ceil(targetCount / 20) + 1))
     })
+    if (history.length === 0 && fallbackCursor !== 0) {
+      history = await fetchPaginatedGroupHistory({
+        getChatHistory: async (cursor, count) => await getChatHistory.call(group, cursor, count),
+        initialCursor: fallbackCursor,
+        targetCount,
+        pageSize: Math.min(100, targetCount),
+        maxPages: Math.min(8, Math.max(1, Math.ceil(targetCount / 20) + 1))
+      })
+    }
     return Object.freeze(Array.isArray(history) ? history.slice(-targetCount) : [])
   } catch {
     return Object.freeze([])

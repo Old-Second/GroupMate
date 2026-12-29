@@ -1,5 +1,8 @@
+import { sanitizeGroupHistoryRawText } from './common-text-helpers.js';
 import { stableGroupContextWindow } from './group-context-window.js';
 export const MAX_GROUP_CONTEXT_ITEMS = 64;
+export const GROUP_CONTEXT_FETCH_BUFFER = 40;
+export const MAX_GROUP_CONTEXT_FETCH_ITEMS = 100;
 const MAX_GROUP_CONTEXT_TEXT = 4_096;
 function messageText(value) {
     if (typeof value === 'string')
@@ -24,6 +27,16 @@ function messageText(value) {
             return `@${String(record.text ?? record.qq ?? '')}`;
         if (record.type === 'image')
             return '[图片]';
+        if (record.type === 'mface')
+            return '[表情]';
+        if (record.type === 'json' || record.type === 'xml')
+            return '[分享卡片]';
+        if (record.type === 'video')
+            return '[视频]';
+        if (record.type === 'record')
+            return '[语音]';
+        if (record.type === 'file')
+            return '[文件]';
         return '';
     }).join('');
 }
@@ -54,7 +67,7 @@ function groupContextItem(requestId, raw, position, fallbackTime, references) {
     if (sourceId === references.currentMessageId || sourceId === references.quotedMessageId)
         return null;
     const text = boundedText(typeof record.raw_message === 'string'
-        ? record.raw_message
+        ? sanitizeGroupHistoryRawText(record.raw_message)
         : messageText(record.message)).trim();
     if (text === '' || text.startsWith('建议的回复'))
         return null;
@@ -158,7 +171,7 @@ export function runtimeIdentityItem(request, event, messageEvidence) {
     });
 }
 export function projectGroupContext(history, limit, requestId, createdAt, references) {
-    const retainedCap = Math.min(80, Math.max(MAX_GROUP_CONTEXT_ITEMS, Math.max(1, Math.trunc(limit) || 1) + 16));
+    const retainedCap = Math.min(MAX_GROUP_CONTEXT_FETCH_ITEMS, Math.max(MAX_GROUP_CONTEXT_ITEMS, Math.max(1, Math.trunc(limit) || 1) + GROUP_CONTEXT_FETCH_BUFFER));
     const fetched = history.slice(-retainedCap);
     const window = stableGroupContextWindow(fetched, limit);
     return Object.freeze(window.flatMap((raw, position) => {

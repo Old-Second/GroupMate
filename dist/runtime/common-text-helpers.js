@@ -195,6 +195,117 @@ export function looksLikeRawJsonCardPayload(text) {
         return true;
     return false;
 }
+function unescapeOneBotEntities(text) {
+    return text.replace(/&#91;|&#93;|&#44;|&quot;|&amp;/g, match => {
+        switch (match) {
+            case '&#91;': return '[';
+            case '&#93;': return ']';
+            case '&#44;': return ',';
+            case '&quot;': return '"';
+            case '&amp;': return '&';
+            default: return match;
+        }
+    });
+}
+function summarizeCardCqBody(body) {
+    const unescaped = unescapeOneBotEntities(body);
+    const promptMatch = /"prompt"\s*:\s*"((?:\\.|[^"\\])*)"/.exec(unescaped);
+    if (promptMatch !== null) {
+        try {
+            const decoded = JSON.parse(`"${promptMatch[1]}"`);
+            if (typeof decoded === 'string') {
+                const cleaned = decoded.replace(/\s+/gu, ' ').trim();
+                const chars = [...cleaned];
+                if (chars.length >= 1 && chars.length <= 60 && !looksLikeRawJsonCardPayload(cleaned)) {
+                    return `[分享卡片:${cleaned}]`;
+                }
+            }
+        }
+        catch {
+            // Fall back to generic card placeholder when prompt escapes are malformed.
+        }
+    }
+    return '[分享卡片]';
+}
+/**
+ * Normalizes heavy or volatile OneBot CQ tags (such as signed image links with
+ * rotating `rkey` parameters and raw JSON/XML share cards) in group history
+ * projections so prompt prefixes stay compact and cache-stable while preserving
+ * plain text and lightweight tags like `[CQ:face,id=...]`.
+ */
+export function sanitizeGroupHistoryRawText(raw) {
+    if (!raw.includes('[CQ:'))
+        return raw;
+    let out = '';
+    let i = 0;
+    const len = raw.length;
+    while (i < len) {
+        if (raw.startsWith('[CQ:', i)) {
+            const start = i;
+            let depth = 1;
+            let inQuotes = false;
+            let escaped = false;
+            i += 4;
+            while (i < len && depth > 0) {
+                const ch = raw[i];
+                if (inQuotes) {
+                    if (escaped) {
+                        escaped = false;
+                    }
+                    else if (ch === '\\') {
+                        escaped = true;
+                    }
+                    else if (ch === '"') {
+                        inQuotes = false;
+                    }
+                }
+                else if (ch === '"') {
+                    inQuotes = true;
+                }
+                else if (ch === '[') {
+                    depth += 1;
+                }
+                else if (ch === ']') {
+                    depth -= 1;
+                }
+                i += 1;
+            }
+            const bodyEnd = depth === 0 ? i - 1 : i;
+            const body = raw.slice(start + 4, bodyEnd);
+            const typeMatch = /^([a-zA-Z0-9_-]+)(?:,([\s\S]*))?$/.exec(body);
+            const cqType = typeMatch?.[1]?.toLowerCase();
+            const cqData = typeMatch?.[2] ?? '';
+            switch (cqType) {
+                case 'image':
+                    out += '[图片]';
+                    break;
+                case 'mface':
+                    out += '[表情]';
+                    break;
+                case 'video':
+                    out += '[视频]';
+                    break;
+                case 'record':
+                    out += '[语音]';
+                    break;
+                case 'file':
+                    out += '[文件]';
+                    break;
+                case 'json':
+                case 'xml':
+                    out += summarizeCardCqBody(cqData);
+                    break;
+                default:
+                    out += raw.slice(start, i);
+                    break;
+            }
+            continue;
+        }
+        out += raw[i];
+        i += 1;
+    }
+    return out;
+}
 export function extractPlainChatText(event) {
     if (Array.isArray(event.message) && event.message.length > 0) {
         const parts = [];

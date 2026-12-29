@@ -2914,6 +2914,7 @@ test('RunEngine corrects one empty response but keeps refusal distinct', async (
   const corrected = await empty.engine.start(empty.input)
   assert.equal(outputText(corrected), '纠正后的回答')
   assert.equal(empty.adapter.requests[1]?.toolMode, 'disabled')
+  assert.deepEqual(empty.adapter.requests[1]?.tools, empty.adapter.requests[0]?.tools)
   const correctedSnapshot = terminalSnapshot(corrected)
   assert.deepEqual(correctedSnapshot === null ? null : {
     providerAttempts: correctedSnapshot.counters.providerAttempts,

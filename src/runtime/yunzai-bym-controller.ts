@@ -10,7 +10,7 @@ import type { YunzaiMessageEvent } from './agent-service-bridge.js'
 import { decideBymTrigger } from './bym-trigger.js'
 import type { PreparedYunzaiMessageEvidenceV1 } from './message-input.js'
 import { proactiveProfile } from './presentation/presentation-profile.js'
-import type { BymGatekeeper } from './participation/BymGatekeeper.js'
+import { shouldPreSkipBymGate, type BymGatekeeper } from './participation/BymGatekeeper.js'
 import type { ProactiveLease } from './participation/ProactiveCoordination.js'
 import type { ReplyPresenter } from './presentation/reply-presenter.js'
 import type { PresentationSettingsPort } from './presentation/presentation-settings.js'
@@ -295,8 +295,18 @@ async function runBym (
       if (policy.ratePercent <= 0) return
       const cooldownSeconds = policy.cooldownSeconds ?? 45
       if (groupId !== null && !options.gatekeeper!.canConsider(groupId, cooldownSeconds)) return
-      const sampleRate = policy.gateSampleRate ?? 35
+      const sampleRate = policy.gateSampleRate ?? 20
       if (sampleRate <= 0 || options.random() * 100 >= sampleRate) return
+      const preSkipReason = shouldPreSkipBymGate(trigger.prompt, recentContext)
+      if (preSkipReason !== null) {
+        recordDiagnostic(options.diagnostics, Object.freeze({
+          event: 'groupmate.bym.gate',
+          action: 'skip',
+          reason: preSkipReason,
+          skippedLocal: true
+        }))
+        return
+      }
       const sender = event.sender as { card?: unknown; nickname?: unknown } | undefined
       const senderName = (typeof sender?.card === 'string' && sender.card.trim() !== ''
         ? sender.card
@@ -315,7 +325,15 @@ async function runBym (
       recordDiagnostic(options.diagnostics, Object.freeze({
         event: 'groupmate.bym.gate',
         action: decision.action,
-        reason: decision.reason
+        reason: decision.reason,
+        ...(decision.usage === undefined ? {} : {
+          inputTokens: decision.usage.inputTokens, // secret-scan:allow
+          outputTokens: decision.usage.outputTokens, // secret-scan:allow
+          ...(decision.usage.inputCache === undefined ? {} : {
+            cacheHitTokens: decision.usage.inputCache.hitTokens, // secret-scan:allow
+            cacheMissTokens: decision.usage.inputCache.missTokens // secret-scan:allow
+          })
+        })
       }))
       if (decision.action === 'react' && decision.emojiId !== undefined) {
         const reacted = await options.reactToMessage?.(event, decision.emojiId).catch(() => false) ?? false

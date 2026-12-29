@@ -57,6 +57,15 @@ test('DeepSeek profile owns thinking tool protocol without changing standard', a
     mode: 'disabled',
     tools: []
   }), {})
+  const fixtureTool = { type: 'function', function: { name: 'weather', description: 'fixture', parameters: { type: 'object' } } }
+  assert.deepEqual(deepSeekCompatibilityProfile.encodeToolControls({
+    enabled: false,
+    mode: 'disabled',
+    tools: [fixtureTool]
+  }), {
+    tools: [fixtureTool],
+    tool_choice: 'none'
+  })
   assert.deepEqual(deepSeekCompatibilityProfile.restoreAssistantExtensions(state!), {
     reasoning_content: 'fixture bounded reasoning'
   })

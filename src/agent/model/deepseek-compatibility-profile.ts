@@ -328,7 +328,11 @@ export const deepSeekCompatibilityProfile: OpenAICompatibleProfile = Object.free
     }
   },
   encodeToolControls: (input: ToolControlInput) => {
-    if (!input.enabled) return EMPTY_OBJECT
+    if (!input.enabled) {
+      return input.tools.length > 0
+        ? Object.freeze({ tools: Object.freeze([...input.tools]), tool_choice: 'none' })
+        : EMPTY_OBJECT
+    }
     if (input.mode === 'required' && input.reasoning?.enabled === true) {
       throw modelRequestError('deepseek_required_tools_with_thinking')
     }

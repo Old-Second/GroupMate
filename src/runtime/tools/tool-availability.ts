@@ -34,9 +34,8 @@ export function toolAvailableInScene (
   }
   if (definition.permission === 'cross_channel') return true
   if (facts.channel.kind !== 'group' || !['owner', 'admin'].includes(facts.botGroupRole)) return false
-  const actorManages = facts.actor.isBotMaster || ['owner', 'admin'].includes(facts.actorGroupRole)
-  if (definition.name === 'setTitle') return facts.botGroupRole === 'owner' && actorManages
-  if (definition.name === 'kickOut') return facts.actor.isBotMaster || facts.actorGroupRole === 'owner'
-  // Members can still edit their own card and request <=60s self-mute.
-  return ['editCard', 'jinyan'].includes(definition.name) || actorManages
+  if (definition.name === 'setTitle') return facts.botGroupRole === 'owner'
+  // Keep group management discovery stable across speakers so tool schema prefixes do not churn;
+  // execution still refreshes roles and strictly enforces actor authorization in ToolPolicyEngine.
+  return true
 }

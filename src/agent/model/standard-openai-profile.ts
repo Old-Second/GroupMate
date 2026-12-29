@@ -26,7 +26,12 @@ export const standardOpenAIProfile: OpenAICompatibleProfile = Object.freeze({
         tools: Object.freeze([...input.tools]),
         tool_choice: input.mode === 'required' ? 'required' : 'auto'
       })
-    : Object.freeze({ tool_choice: 'none' }),
+    : input.tools.length > 0
+      ? Object.freeze({
+          tools: Object.freeze([...input.tools]),
+          tool_choice: 'none'
+        })
+      : Object.freeze({ tool_choice: 'none' }),
   encodeRequestExtensions: (input: ModelReasoningOptions) =>
     !input.enabled || input.effort === undefined
       ? EMPTY_OBJECT

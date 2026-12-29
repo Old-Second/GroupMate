@@ -1,6 +1,7 @@
 import { legacyParticipationAllowed } from '../agent/participation/ParticipationPolicy.js';
 import { decideBymTrigger } from './bym-trigger.js';
 import { proactiveProfile } from './presentation/presentation-profile.js';
+import { shouldPreSkipBymGate } from './participation/BymGatekeeper.js';
 import { createChatRequestLog, createChatResponseLog } from './safe-chat-logging.js';
 function recordDiagnostic(port, entry) {
     try {
@@ -155,9 +156,19 @@ async function runBym(options, event, recentLinesByGroup) {
             const cooldownSeconds = policy.cooldownSeconds ?? 45;
             if (groupId !== null && !options.gatekeeper.canConsider(groupId, cooldownSeconds))
                 return;
-            const sampleRate = policy.gateSampleRate ?? 35;
+            const sampleRate = policy.gateSampleRate ?? 20;
             if (sampleRate <= 0 || options.random() * 100 >= sampleRate)
                 return;
+            const preSkipReason = shouldPreSkipBymGate(trigger.prompt, recentContext);
+            if (preSkipReason !== null) {
+                recordDiagnostic(options.diagnostics, Object.freeze({
+                    event: 'groupmate.bym.gate',
+                    action: 'skip',
+                    reason: preSkipReason,
+                    skippedLocal: true
+                }));
+                return;
+            }
             const sender = event.sender;
             const senderName = (typeof sender?.card === 'string' && sender.card.trim() !== ''
                 ? sender.card
@@ -177,7 +188,15 @@ async function runBym(options, event, recentLinesByGroup) {
             recordDiagnostic(options.diagnostics, Object.freeze({
                 event: 'groupmate.bym.gate',
                 action: decision.action,
-                reason: decision.reason
+                reason: decision.reason,
+                ...(decision.usage === undefined ? {} : {
+                    inputTokens: decision.usage.inputTokens, // secret-scan:allow
+                    outputTokens: decision.usage.outputTokens, // secret-scan:allow
+                    ...(decision.usage.inputCache === undefined ? {} : {
+                        cacheHitTokens: decision.usage.inputCache.hitTokens, // secret-scan:allow
+                        cacheMissTokens: decision.usage.inputCache.missTokens // secret-scan:allow
+                    })
+                })
             }));
             if (decision.action === 'react' && decision.emojiId !== undefined) {
                 const reacted = await options.reactToMessage?.(event, decision.emojiId).catch(() => false) ?? false;

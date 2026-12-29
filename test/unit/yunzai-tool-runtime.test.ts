@@ -389,9 +389,9 @@ const denials: readonly DenialCase[] = Object.freeze([
     reasonCode: 'self_mute_duration_exceeded', stage: 'completed'
   },
   {
-    label: 'a group administrator is never offered the kick tool',
+    label: 'a group administrator is denied when calling the kick tool',
     roles: ADMIN_BOT, prompt: `踢出 QQ:${TARGET_ID}`, tool: 'kickOut',
-    arguments: { userId: TARGET_ID }, reasonCode: 'tool_unavailable', stage: 'completed'
+    arguments: { userId: TARGET_ID }, reasonCode: 'permission_denied', stage: 'completed'
   },
   {
     label: 'a title needs the bot to own the group',

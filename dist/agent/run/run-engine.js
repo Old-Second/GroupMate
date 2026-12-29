@@ -14,7 +14,7 @@ import { completedPreparedCall } from '../tools/prepared-capability.js';
 import { parseToolResult } from '../tools/tool-result.js';
 import { decideApprovalInterruption, displayApprovalInterruption, isApprovalActorEligible, parseApprovalInterruption } from './interruption.js';
 import { boundedMonotonicDurationMs } from './run-budget.js';
-import { availableModelOutputTokens, createToolWireSnapshotV1 } from './model-turn-capacity.js';
+import { availableModelOutputTokens, createToolWireSnapshotV1, MODEL_TURN_CAPACITY_LIMITS } from './model-turn-capacity.js';
 import { createInitialRunCheckpoint, nextRunCheckpoint, recoverExecutingRunCheckpoint } from './run-checkpoint.js';
 import { snapshotModelRequestForJournal, snapshotModelTurnForJournal, snapshotRunCheckpointForJournal, snapshotTerminalReceiptForJournal } from './run-content-journal.js';
 import { upgradeRunCheckpointV1, upgradeRunCheckpointV2, upgradeRunCheckpointV3, upgradeRunCheckpointV4, upgradeRunCheckpointV5 } from './run-checkpoint-migration.js';
@@ -1650,10 +1650,17 @@ export class RunEngine {
     }
     #buildModelRequest(checkpoint, reserved, correction, messages = checkpoint.messages) {
         const runtime = this.#runtime(checkpoint.runId);
+        const snapshotTools = modelTools(runtime.snapshot);
+        const keepToolsOnCorrection = correction &&
+            snapshotTools.length > 0 &&
+            checkpoint.estimatedInputTokens +
+                (checkpoint.toolWireSnapshot?.estimatedTokens ?? MODEL_TURN_CAPACITY_LIMITS.toolSchemaTokens) +
+                reserved.maxOutputTokens +
+                MODEL_TURN_CAPACITY_LIMITS.safetyMarginTokens <= checkpoint.modelCapability.contextWindowTokens;
         return Object.freeze({
             model: checkpoint.model.model,
             messages,
-            tools: correction ? Object.freeze([]) : modelTools(runtime.snapshot),
+            tools: correction ? (keepToolsOnCorrection ? snapshotTools : Object.freeze([])) : snapshotTools,
             toolMode: correction ? 'disabled' : 'auto',
             streaming: checkpoint.model.streaming,
             maxOutputTokens: reserved.maxOutputTokens,

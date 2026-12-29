@@ -131,6 +131,19 @@ test('buildImmutableDeepSeekResponsesRequest encodes stateless input, effort, im
     parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] }
   }])
   assert.equal(payload.tool_choice, 'auto')
+  const disabledWithTools = buildImmutableDeepSeekResponsesRequest(baseRequest({
+    tools: Object.freeze([{
+      name: 'lookup_weather',
+      description: 'Look up weather.',
+      parameters: Object.freeze({ type: 'object', properties: Object.freeze({ city: Object.freeze({ type: 'string' }) }), required: Object.freeze(['city']) })
+    }]),
+    toolMode: 'disabled'
+  }))
+  assert.equal(disabledWithTools.tool_choice, 'none')
+  assert.equal(Array.isArray(disabledWithTools.tools) && disabledWithTools.tools.length === 1, true)
+  const disabledEmpty = buildImmutableDeepSeekResponsesRequest(baseRequest({ toolMode: 'disabled', tools: Object.freeze([]) }))
+  assert.equal(Object.hasOwn(disabledEmpty, 'tools'), false)
+  assert.equal(Object.hasOwn(disabledEmpty, 'tool_choice'), false)
   assert.deepEqual(payload.input, [
     { type: 'message', role: 'system', content: 'System rule.' },
     {

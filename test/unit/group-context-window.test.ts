@@ -44,8 +44,28 @@ test('a later turn is the earlier window plus what arrived since, until the anch
       rolledTurns += 1
     }
   }
-  // One anchor every six messages on average, so most turns must append only.
+  // One anchor every sixteen messages on average, so most turns must append only.
   assert.equal(appendOnlyTurns > rolledTurns * 2, true)
+  assert.equal(rolledTurns > 0, true)
+})
+
+test('production window defaults stay append-only across most arrivals before rolling', () => {
+  const minimum = 50
+  const fetched = 90
+  let appendOnlyTurns = 0
+  let rolledTurns = 0
+  for (let arrivals = 0; arrivals < 1_000; arrivals += 1) {
+    const earlier = stableGroupContextWindow(rows(fetched, 1 + arrivals), minimum)
+    const later = stableGroupContextWindow(rows(fetched, 2 + arrivals), minimum)
+    const earlierIds = identities(earlier)
+    const laterIds = identities(later)
+    if (laterIds.slice(0, earlierIds.length).every((id, index) => id === earlierIds[index])) {
+      appendOnlyTurns += 1
+    } else {
+      rolledTurns += 1
+    }
+  }
+  assert.equal(appendOnlyTurns > rolledTurns * 5, true)
   assert.equal(rolledTurns > 0, true)
 })
 

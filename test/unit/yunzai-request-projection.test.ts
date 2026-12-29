@@ -52,3 +52,35 @@ test('group projection excludes current and quoted rows and preserves the origin
   assert.equal(row.provenance.trust, 'untrusted')
   assert.equal(row.createdAt, createdAt)
 })
+
+test('group projection strips rotating rkey image CQ tags and raw JSON card payloads', () => {
+  const first = projectGroupContext([
+    {
+      message_id: 'm-1',
+      sender: { nickname: '甲', user_id: 'u1' },
+      raw_message: '发图 [CQ:image,file=a.png,url=https://example.invalid/x?rkey=FIRST]'
+    },
+    {
+      message_id: 'm-2',
+      sender: { nickname: '乙', user_id: 'u2' },
+      raw_message: '[CQ:json,data={"app":"demo","prompt":"[QQ小程序]热帖","config":{"autosize":1,"ctime":123}}]'
+    }
+  ], 8, 'req-1', createdAt, { currentMessageId: 'current', quotedMessageId: null })
+  const second = projectGroupContext([
+    {
+      message_id: 'm-1',
+      sender: { nickname: '甲', user_id: 'u1' },
+      raw_message: '发图 [CQ:image,file=a.png,url=https://example.invalid/x?rkey=SECOND]'
+    },
+    {
+      message_id: 'm-2',
+      sender: { nickname: '乙', user_id: 'u2' },
+      raw_message: '[CQ:json,data={"app":"demo","prompt":"[QQ小程序]热帖","config":{"autosize":1,"ctime":456}}]'
+    }
+  ], 8, 'req-2', createdAt, { currentMessageId: 'current', quotedMessageId: null })
+
+  assert.deepEqual(first[0]?.message.parts, [{ type: 'text', text: '【甲】(u1)：发图 [图片]' }])
+  assert.deepEqual(first[0]?.message.parts, second[0]?.message.parts)
+  assert.deepEqual(first[1]?.message.parts, [{ type: 'text', text: '【乙】(u2)：[分享卡片:[QQ小程序]热帖]' }])
+  assert.deepEqual(first[1]?.message.parts, second[1]?.message.parts)
+})

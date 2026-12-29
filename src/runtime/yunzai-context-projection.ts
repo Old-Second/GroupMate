@@ -1,11 +1,14 @@
 import type { ContextItem } from '../agent/context/context-item.js'
 import type { PreparedYunzaiMessageEvidenceV1 } from './message-input.js'
 import type { YunzaiAgentRequestDraft, YunzaiRequestEvent } from './yunzai-request-adapter.js'
+import { sanitizeGroupHistoryRawText } from './common-text-helpers.js'
 import { stableGroupContextWindow } from './group-context-window.js'
 
 type YunzaiRecord = Record<string, unknown>
 
 export const MAX_GROUP_CONTEXT_ITEMS = 64
+export const GROUP_CONTEXT_FETCH_BUFFER = 40
+export const MAX_GROUP_CONTEXT_FETCH_ITEMS = 100
 const MAX_GROUP_CONTEXT_TEXT = 4_096
 
 function messageText (value: unknown): string {
@@ -25,6 +28,11 @@ function messageText (value: unknown): string {
     }
     if (record.type === 'at') return `@${String(record.text ?? record.qq ?? '')}`
     if (record.type === 'image') return '[图片]'
+    if (record.type === 'mface') return '[表情]'
+    if (record.type === 'json' || record.type === 'xml') return '[分享卡片]'
+    if (record.type === 'video') return '[视频]'
+    if (record.type === 'record') return '[语音]'
+    if (record.type === 'file') return '[文件]'
     return ''
   }).join('')
 }
@@ -64,7 +72,7 @@ function groupContextItem (
   if (sourceId === references.currentMessageId || sourceId === references.quotedMessageId) return null
   const text = boundedText(
     typeof record.raw_message === 'string'
-      ? record.raw_message
+      ? sanitizeGroupHistoryRawText(record.raw_message)
       : messageText(record.message)
   ).trim()
   if (text === '' || text.startsWith('建议的回复')) return null
@@ -182,7 +190,10 @@ export function projectGroupContext (
   createdAt: string,
   references: Pick<PreparedYunzaiMessageEvidenceV1, 'currentMessageId' | 'quotedMessageId'>
 ): readonly ContextItem[] {
-  const retainedCap = Math.min(80, Math.max(MAX_GROUP_CONTEXT_ITEMS, Math.max(1, Math.trunc(limit) || 1) + 16))
+  const retainedCap = Math.min(
+    MAX_GROUP_CONTEXT_FETCH_ITEMS,
+    Math.max(MAX_GROUP_CONTEXT_ITEMS, Math.max(1, Math.trunc(limit) || 1) + GROUP_CONTEXT_FETCH_BUFFER)
+  )
   const fetched = history.slice(-retainedCap)
   const window = stableGroupContextWindow(fetched, limit)
   return Object.freeze(window.flatMap((raw, position) => {

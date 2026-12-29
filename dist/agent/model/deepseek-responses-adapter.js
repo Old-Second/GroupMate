@@ -306,7 +306,11 @@ export function buildImmutableDeepSeekResponsesRequest(request) {
         reasoning: Object.freeze({ effort: mapReasoningEffort(request.reasoning) }),
         ...sampling,
         ...(metadata === undefined ? {} : { user_id: metadata.cacheIsolationId }),
-        ...(toolsEnabled ? { tools, tool_choice: request.toolMode } : {})
+        ...(toolsEnabled
+            ? { tools, tool_choice: request.toolMode }
+            : tools.length > 0
+                ? { tools, tool_choice: 'none' }
+                : {})
     };
     try {
         const parsed = parseJsonValue(candidate, { maxBytes: RUN_RESOURCE_LIMITS.requestBytes, maxNodes: 1_048_576 });

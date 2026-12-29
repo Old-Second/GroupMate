@@ -211,6 +211,31 @@ test('snapshot filters tools by trusted scene facts', () => {
     enabledTools: ['relay']
   })
   assert.deepEqual(disabledRelay.toolNames, [])
+
+  const groupRelayRegistry = new ToolRegistry([
+    definition('search'),
+    definition('relay', {
+      permission: 'cross_channel',
+      crossChannelAccess: { private: 'master', group: 'disabled' }
+    }),
+    definition('disabledRelay', {
+      permission: 'cross_channel',
+      crossChannelAccess: { private: 'disabled', group: 'disabled' }
+    })
+  ])
+  const groupMember = groupRelayRegistry.createSnapshot({
+    id: 'group-member',
+    facts: memberFacts,
+    enabledTools: ['search', 'relay', 'disabledRelay']
+  })
+  const groupMaster = groupRelayRegistry.createSnapshot({
+    id: 'group-master',
+    facts: { ...memberFacts, actor: { ...memberFacts.actor, isBotMaster: true } },
+    enabledTools: ['search', 'relay', 'disabledRelay']
+  })
+  assert.deepEqual(groupMember.toolNames, ['relay', 'search'])
+  assert.deepEqual(groupMaster.toolNames, groupMember.toolNames)
+  assert.equal(groupMaster.fingerprint, groupMember.fingerprint)
 })
 
 test('registry freezes cross-channel access metadata', () => {

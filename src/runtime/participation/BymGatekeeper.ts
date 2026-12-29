@@ -1,4 +1,5 @@
-import type { ModelAdapter, ModelReasoningOptions, ModelRequest } from '../../agent/model/model-adapter.js'
+import type { ModelAdapter, ModelReasoningOptions, ModelRequest, ModelUsage } from '../../agent/model/model-adapter.js'
+import { stripCqCodesBalanced } from '../common-text-helpers.js'
 import { MODEL_TASK_POLICIES, resolveTaskOutputLimit } from '../reasoning-tier.js'
 import { resolveEmojiLikeId } from '../../tools/ReactMessageTool.js'
 
@@ -9,6 +10,7 @@ export interface BymGateDecision {
   readonly action: BymGateAction
   readonly emojiId?: string
   readonly reason: string
+  readonly usage?: ModelUsage
 }
 
 export interface BymGatekeeperInput {
@@ -88,8 +90,66 @@ function parseJsonObject (raw: string): Record<string, unknown> | null {
   return null
 }
 
-function failClosed (reason: string): BymGateDecision {
-  return Object.freeze({ shouldReply: false, action: 'skip', reason })
+const BYM_FILLER_WORDS = new Set([
+  '+1', 'ok', 'kk', 'lol', 'xd', 'nb', 'gg', '6', '66', '666', '233',
+  '嗯', '嗯嗯', '哦', '哦哦', '啊', '啊啊', '额', '呃', '哈', '哈哈', '呵', '呵呵', '嘶',
+  '草', '卧槽', '我草', '牛逼', '确实', '是的', '好吧', '好的', '行吧', '可以', '收到', '懂了',
+  '笑死', '无语', '绷不住', '好家伙', '行', '好', '寄', '典', '乐', '赢', '麻', '绷'
+])
+
+/**
+ * Local zero-cost filter executed before invoking the smart-gate model so
+ * low-information interjections, bare links, single characters, and exact
+ * echoes never spend tokens or trigger group cooldown.
+ */
+export function shouldPreSkipBymGate (
+  message: string,
+  recentContext?: string
+): string | null {
+  const cleaned = stripCqCodesBalanced(message).replace(/\s+/gu, ' ').trim()
+  if (cleaned === '' || !/[\p{L}\p{N}]/u.test(cleaned)) {
+    return 'prefilter_empty'
+  }
+  const withoutUrls = cleaned.replace(/https?:\/\/\S+/giu, '').trim()
+  if (withoutUrls === '' || !/[\p{L}\p{N}]/u.test(withoutUrls)) {
+    return 'prefilter_url_only'
+  }
+  const core = cleaned.replace(/^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu, '')
+  if (core === '') {
+    return 'prefilter_empty'
+  }
+  if (BYM_FILLER_WORDS.has(cleaned.toLowerCase()) || BYM_FILLER_WORDS.has(core.toLowerCase())) {
+    return 'prefilter_interjection'
+  }
+  if (/^(.)\1+$/u.test(core) || /^(?:哈哈|呵呵|呜呜|嘿嘿|嘻嘻|23|66|ww)+[哈呵呜嘿嘻36w]?$/iu.test(core)) {
+    return 'prefilter_interjection'
+  }
+  const meaningfulChars = [...core].filter(ch => /[\p{L}\p{N}]/u.test(ch))
+  if (meaningfulChars.length <= 1 || (/^[\x20-\x7e]+$/.test(core) && core.length <= 2)) {
+    return 'prefilter_too_short'
+  }
+  if (typeof recentContext === 'string' && recentContext.trim() !== '') {
+    const lines = recentContext.split(/\r?\n/u).map(line => line.trim()).filter(line => line !== '')
+    const lastLine = lines.at(-1)
+    if (lastLine !== undefined) {
+      const lastBody = stripCqCodesBalanced(lastLine.replace(/^[^:：]{1,24}[:：]\s*/u, ''))
+        .replace(/\s+/gu, ' ')
+        .trim()
+      if (lastBody !== '' && lastBody.toLowerCase() === cleaned.toLowerCase()) {
+        return 'prefilter_repeat'
+      }
+    }
+  }
+  return null
+}
+
+function failClosed (reason: string, usage?: ModelUsage): BymGateDecision {
+  return Object.freeze({
+    shouldReply: false,
+    action: 'skip',
+    reason,
+    ...(usage === undefined ? {} : { usage })
+  })
 }
 
 export function createBymGatekeeper (options: BymGatekeeperOptions): BymGatekeeper {
@@ -161,11 +221,12 @@ export function createBymGatekeeper (options: BymGatekeeperOptions): BymGatekeep
       if (input.groupId !== '') inFlightGroups.add(input.groupId)
       try {
         const turn = await options.adapter.complete(request, controller.signal)
+        const usagePatch = turn.usage === undefined ? {} : { usage: turn.usage }
         if (turn.refusal !== undefined || typeof turn.text !== 'string' || turn.text.trim() === '') {
-          return failClosed('empty_or_refused')
+          return failClosed('empty_or_refused', turn.usage)
         }
         const parsed = parseJsonObject(turn.text)
-        if (parsed === null) return failClosed('invalid_json')
+        if (parsed === null) return failClosed('invalid_json', turn.usage)
 
         const reason = typeof parsed.reason === 'string'
           ? clampChars(parsed.reason, 80) || 'gate_decision'
@@ -176,13 +237,13 @@ export function createBymGatekeeper (options: BymGatekeeperOptions): BymGatekeep
 
         if (action === 'react') {
           const emojiId = typeof parsed.emoji === 'string' ? resolveEmojiLikeId(parsed.emoji) : null
-          if (emojiId === null) return failClosed('invalid_emoji')
-          return Object.freeze({ shouldReply: false, action: 'react', emojiId, reason })
+          if (emojiId === null) return failClosed('invalid_emoji', turn.usage)
+          return Object.freeze({ shouldReply: false, action: 'react', emojiId, reason, ...usagePatch })
         }
         if (action === 'reply' && parsed.shouldReply !== false) {
-          return Object.freeze({ shouldReply: true, action: 'reply', reason })
+          return Object.freeze({ shouldReply: true, action: 'reply', reason, ...usagePatch })
         }
-        return Object.freeze({ shouldReply: false, action: 'skip', reason })
+        return Object.freeze({ shouldReply: false, action: 'skip', reason, ...usagePatch })
       } catch {
         return failClosed(controller.signal.aborted ? 'timeout' : 'error')
       } finally {

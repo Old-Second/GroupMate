@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { MemoryActivity } from '../../src/runtime/observability/memory-activity.js'
-import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import type { ModelRequest, ModelTurn } from '../../src/agent/model/model-adapter.js'
 import type { RunContentJournalEvent } from '../../src/agent/run/run-content-journal.js'
@@ -21,6 +20,7 @@ import {
   resolveConfiguredModelCapabilityOverride,
   resolveYunzaiGroupHistoryCursor
 } from '../../src/runtime/agent-service-bridge.js'
+import { loadHostGroupHistory } from '../../src/runtime/host/host-composition.js'
 import {
   createProductionYunzaiAgent,
   getProductionYunzaiAgent,
@@ -371,6 +371,9 @@ test('group history cursor falls back to zero for signed NapCat message identifi
     message_id: -2_147_483_648
   }), 0)
   assert.equal(resolveYunzaiGroupHistoryCursor({ message_id: '-2147483648' }), 0)
+  assert.equal(resolveYunzaiGroupHistoryCursor({ message_id: 1_234_567_890 }), 0)
+  assert.equal(resolveYunzaiGroupHistoryCursor({ message_id: '1234567890' }), 0)
+  assert.equal(resolveYunzaiGroupHistoryCursor({ message_seq: 99, message_id: 1_234_567_890 }), 99)
   assert.equal(resolveYunzaiGroupHistoryCursor({ seq: 42, message_id: -1 }), 42)
   assert.equal(resolveYunzaiGroupHistoryCursor({ seq: '42' }), '42')
   assert.equal(
@@ -394,12 +397,39 @@ test('model context override is parsed once with zero preserving the selected pr
   }
 })
 
-test('host composition applies the normalized cursor to paginated group history reads', () => {
-  const compositionSource = readFileSync('src/runtime/host/host-composition.ts', 'utf8')
-  assert.match(
-    compositionSource,
-    /fetchPaginatedGroupHistory\(\{[\s\S]*initialCursor:\s*resolveYunzaiGroupHistoryCursor\(event/
-  )
+test('loadHostGroupHistory starts at cursor zero and falls back once for opaque cursors', async () => {
+  const oneBotCursors: unknown[] = []
+  const oneBotRows = await loadHostGroupHistory({
+    isGroup: true,
+    message_id: 1_842_901_234,
+    group: {
+      async getChatHistory (cursor: unknown) {
+        oneBotCursors.push(cursor)
+        return cursor === 0
+          ? [{ message_id: 'h-1', message_seq: 10, raw_message: '最新群聊' }]
+          : []
+      }
+    }
+  }, 20)
+  assert.equal(oneBotCursors[0], 0)
+  assert.equal(oneBotRows.length, 1)
+
+  const opaqueCursors: unknown[] = []
+  const opaqueRows = await loadHostGroupHistory({
+    isGroup: true,
+    message_id: 'adapter-opaque-cursor',
+    group: {
+      async getChatHistory (cursor: unknown) {
+        opaqueCursors.push(cursor)
+        return cursor === 'adapter-opaque-cursor'
+          ? [{ message_id: 'o-1', raw_message: '旧适配器历史' }]
+          : []
+      }
+    }
+  }, 20)
+  assert.equal(opaqueCursors[0], 0)
+  assert.equal(opaqueCursors[1], 'adapter-opaque-cursor')
+  assert.equal(opaqueRows.length, 1)
 })
 
 test('ordinary chat proceeds when the host group history reader never settles', async () => {

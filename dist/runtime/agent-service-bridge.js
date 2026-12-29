@@ -1,6 +1,6 @@
 import { configText, configBoolean, configInteger, configNumber, configStringList } from './yunzai-bridge-config.js';
 import { resolveTierReasoningOptions } from './reasoning-tier.js';
-import { MAX_GROUP_CONTEXT_ITEMS, projectGroupContext, runtimeIdentityItem } from './yunzai-context-projection.js';
+import { GROUP_CONTEXT_FETCH_BUFFER, MAX_GROUP_CONTEXT_FETCH_ITEMS, MAX_GROUP_CONTEXT_ITEMS, projectGroupContext, runtimeIdentityItem } from './yunzai-context-projection.js';
 import { MAX_CONFIGURED_OUTPUT_TOKENS, compatibilityConfig, effectiveModelCapabilityOverride, projectYunzaiRequest, providerConfigurationError } from './yunzai-request-projection.js';
 import { observeMemoryTurn } from './observability/memory-turn.js';
 import { noteMemoryActivity } from './observability/memory-activity.js';
@@ -84,13 +84,24 @@ export class AgentServiceBridge {
     }
 }
 export function resolveYunzaiGroupHistoryCursor(event) {
-    const candidate = event.seq ?? event.message_id;
-    if (typeof candidate === 'number') {
-        return Number.isSafeInteger(candidate) && candidate >= 0 ? candidate : 0;
+    const seqCandidate = event.message_seq ?? event.seq;
+    if (seqCandidate !== undefined && seqCandidate !== null) {
+        if (typeof seqCandidate === 'number') {
+            return Number.isSafeInteger(seqCandidate) && seqCandidate >= 0 ? seqCandidate : 0;
+        }
+        if (typeof seqCandidate === 'string') {
+            const normalized = seqCandidate.trim();
+            if (normalized === '' || /^-\d+$/.test(normalized))
+                return 0;
+            return normalized;
+        }
+        return 0;
     }
-    if (typeof candidate === 'string') {
-        const normalized = candidate.trim();
-        if (normalized === '' || /^-\d+$/.test(normalized))
+    const messageId = event.message_id;
+    if (typeof messageId === 'string') {
+        const normalized = messageId.trim();
+        // OneBot v11 / NapCat numeric message_id values are signed 32-bit hashes, not message_seq cursors.
+        if (normalized === '' || /^-?\d+$/.test(normalized))
             return 0;
         return normalized;
     }
@@ -414,7 +425,7 @@ async function loadGroupContext(options, event, requestId, createdAt, enabled, r
     }
     const limit = configInteger(options.config, 'groupContextLength', 50, 1, MAX_GROUP_CONTEXT_ITEMS);
     try {
-        const fetchLimit = Math.min(80, Math.max(MAX_GROUP_CONTEXT_ITEMS, limit + 16));
+        const fetchLimit = Math.min(MAX_GROUP_CONTEXT_FETCH_ITEMS, Math.max(MAX_GROUP_CONTEXT_ITEMS, limit + GROUP_CONTEXT_FETCH_BUFFER));
         const history = await readGroupHistory(event, fetchLimit);
         return projectGroupContext(history, limit, requestId, createdAt, references);
     }

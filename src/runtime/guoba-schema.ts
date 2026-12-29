@@ -211,7 +211,7 @@ export function buildGuobaSchemas ({
     field('bymRate', '随机参与触发概率', '关闭智能门控时为每条群消息直接触发概率（%）；开启智能门控后作为启用开关（需大于 0），实际进入门控的比例由“智能门控预筛采样率”和冷却时间共同控制。', 'InputNumber', { min: 0, max: 100 }),
     field('bymSmartGateEnabled', '随机参与智能门控', '开启后未点名的随机参与候选消息先经轻量判断，再决定回复、贴表情或安静跳过（失败默认跳过，减少尬聊刷屏）。', 'Switch'),
     field('bymCooldownSeconds', '随机参与礼貌冷却（秒）', '同一群主动插话或贴表情后的冷却时间（默认 45，范围 0–600）；被直接点名不受冷却限制。', 'InputNumber', { min: 0, max: 600 }),
-    field('bymGateSampleRate', '智能门控预筛采样率（%）', '未点名消息进入轻量判断前的抽样比例（默认 35，0–100）。', 'InputNumber', { min: 0, max: 100 }),
+    field('bymGateSampleRate', '智能门控预筛采样率（%）', '未点名消息进入轻量判断前的抽样比例（默认 20，0–100）。', 'InputNumber', { min: 0, max: 100 }),
     field('bymDisableGroup', '随机参与禁用群', '这些群不会触发随机参与；输入群号标签。', 'GTags', { allowAdd: true, closable: true }),
     field('bymReasoningEffort', '随机参与思考强度', `随机参与回复单独使用的思考强度，默认 low；${reasoningEffortHelp}`, 'Select', { options: reasoningTierOptions }),
     field('bymPreset', '随机参与额外设定', '附加到随机参与系统提示后的角色或群聊风格设定。', 'InputTextArea'),

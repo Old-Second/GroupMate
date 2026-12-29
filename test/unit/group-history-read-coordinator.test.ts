@@ -453,3 +453,23 @@ test('drops rows explicitly belonging to a different group, account or private c
   assert.deepEqual(rows, expected)
   assert.deepEqual(await coordinator.read({ key, limit: 50, load: async () => { throw new Error() } }), expected)
 })
+
+test('sanitizes volatile CQ image links and raw JSON share cards while keeping plain tags compact', async () => {
+  const coordinator = new GroupHistoryReadCoordinator({ timeoutMs: 5 })
+  const rows = await coordinator.read({
+    key: 'bot\0group',
+    limit: 50,
+    load: async () => [
+      rawRow('img-a', '看图 [CQ:image,file=abc.jpg,url=https://example.invalid/a?rkey=AAA]'),
+      rawRow('img-b', '看图 [CQ:image,file=abc.jpg,url=https://example.invalid/a?rkey=BBB]'),
+      rawRow('card', '[CQ:json,data={"app":"com.tencent.miniapp_01","prompt":"[QQ小程序]哔哩哔哩","config":{"autosize":1}}]'),
+      rawRow('media', '[CQ:mface,emoji_id=1][CQ:video,file=v.mp4][CQ:record,file=r.amr][CQ:file,file=f.pdf]')
+    ]
+  })
+  assert.equal(rows[0]?.raw_message, '看图 [图片]')
+  assert.equal(rows[1]?.raw_message, rows[0]?.raw_message)
+  assert.equal(rows[2]?.raw_message, '[分享卡片:[QQ小程序]哔哩哔哩]')
+  assert.equal(rows[2]?.raw_message?.includes('autosize'), false)
+  assert.equal(rows[2]?.raw_message?.includes('config'), false)
+  assert.equal(rows[3]?.raw_message, '[表情][视频][语音][文件]')
+})
