@@ -61,6 +61,7 @@ export type RuntimeAlertFetch = (
 const ALL_SIGNALS: readonly RuntimeHealthSignal[] = Object.freeze([
   'probe',
   'process',
+  'plugin',
   'login',
   'identity',
   'channel',
@@ -73,6 +74,7 @@ const ALL_SIGNALS: readonly RuntimeHealthSignal[] = Object.freeze([
 const SIGNAL_LABELS: Readonly<Record<RuntimeHealthSignal, string>> = Object.freeze({
   probe: '外部探针连通',
   process: '机器人进程',
+  plugin: 'GroupMate 插件',
   login: 'QQ 登录态',
   identity: '账号身份核验',
   channel: 'OneBot 通道',

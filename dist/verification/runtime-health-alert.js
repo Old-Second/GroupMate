@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 const ALL_SIGNALS = Object.freeze([
     'probe',
     'process',
+    'plugin',
     'login',
     'identity',
     'channel',
@@ -13,6 +14,7 @@ const ALL_SIGNALS = Object.freeze([
 const SIGNAL_LABELS = Object.freeze({
     probe: '外部探针连通',
     process: '机器人进程',
+    plugin: 'GroupMate 插件',
     login: 'QQ 登录态',
     identity: '账号身份核验',
     channel: 'OneBot 通道',

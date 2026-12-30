@@ -44,6 +44,8 @@ import { createHostPresentationHooks } from './host-presentation-hooks.js';
 import { createHostTtsAdministration } from './host-tts-administration.js';
 import { createHostTtsPort } from './host-tts-backend.js';
 import { groupMateRelease } from './loaded-release.js';
+import { sanitizeReadinessErrorCode, writePluginReadinessStatus } from './plugin-readiness.js';
+import { adaptHostRedisClient } from './redis-client-compat.js';
 let activeHostDeepSeekTools = null;
 let activeHostPolicyFetch = null;
 export function getHostDeepSeekTools() {
@@ -123,592 +125,610 @@ export async function loadHostApps(input) {
 }
 export async function bootstrapGroupMateHost(dependencies) {
     const runtimeLogger = normalizeLogger(dependencies.logger);
-    const redisClient = dependencies.redis;
-    if (redisClient === undefined || redisClient === null) {
-        throw new Error('GroupMate requires the Yunzai Redis runtime');
-    }
-    const config = dependencies.config;
-    runtimeLogger.info('**************************************');
-    runtimeLogger.info(`${pluginDisplayName}加载中`);
-    const finishReleaseLoad = groupMateRelease.begin(resolvePluginPath());
-    await dependencies.ensureSegment();
-    const ttsMode = () => resolveTtsMode(config);
-    const { botPicker, configuredBotId, eventActorId, eventTarget, masterIds } = createHostBotRegistry({
-        config,
-        hostBot: dependencies.hostBot,
-        loadHostConfig: dependencies.loadHostConfig
-    });
-    const buttonPolicy = Object.freeze({
-        snapshot: () => projectButtonPolicySnapshot(config)
-    });
-    const { outboundHost } = createHostOutbound({
-        segment: dependencies.segment,
-        botPicker,
-        buttonPolicy
-    });
-    const presentationSettings = createPresentationSettingsPort({
-        loadUserJson: async (actorId) => await redisClient.get(`CHATGPT:USER:${actorId}`),
-        // Live2D has no auditable independent renderer; force live2d off at runtime while keeping saved config untouched.
-        currentSafeConfig: () => Object.freeze({
-            ...projectPresentationSafeConfig(config),
-            live2d: false
-        })
-    });
-    const pendingConfig = createPendingIndicatorConfigPort(redisClient);
-    const chatPreferences = createHostChatPreferences({ redis: redisClient, config });
-    let networkDiagnosticSink;
-    const policyFetch = new PolicyFetch({
-        onDiagnostic: event => networkDiagnosticSink?.(event)
-    });
-    const deepseekClient = createDeepSeekToolClient({
-        policyFetch,
-        config: () => config
-    });
-    activeHostPolicyFetch = policyFetch;
-    activeHostDeepSeekTools = deepseekClient;
-    const chatPolicy = createHostChatPolicy({
-        config,
-        redis: redisClient,
-        readTextFile: dependencies.readTextFile,
-        eventActorId,
-        azureVoices: dependencies.azureVoices,
-        deepseekClient,
-        policyFetch
-    });
-    const ttsAdministration = createHostTtsAdministration({
-        config,
-        setTtsMode: dependencies.setTtsMode,
-        vitsSpeakers: dependencies.vitsSpeakers,
-        convertSpeaker: dependencies.convertSpeaker,
-        azureVoices: dependencies.azureVoices,
-        voiceVoxVoices: dependencies.voiceVoxVoices
-    });
-    const billing = createHostBilling({ config, fetch: dependencies.fetch });
-    const bymPolicy = Object.freeze({
-        snapshot: () => projectBymPolicySnapshot(config)
-    });
-    const hooks = createHostPresentationHooks({
-        config,
-        redis: redisClient,
-        eventActorId,
-        chatPreferences,
-        azureVoices: dependencies.azureVoices,
-        loadPostprocessors: dependencies.loadPostprocessors,
-        convertFaces: dependencies.convertFaces
-    });
-    const browserPorts = createHostBrowserRenderPorts({
-        config,
-        manager: dependencies.loadBrowserManager,
-        logger: runtimeLogger
-    });
-    const animatedImageTransformer = createAnimatedRequestImageTransformer({
-        policyFetch,
-        renderAnimatedStoryboard: (bytes, mimeType, options, signal) => browserPorts.renderAnimatedStoryboard(bytes, mimeType, options, signal),
-        resizeImage: (bytes, mimeType, maxDim, maxBytes, signal) => browserPorts.resizeImage(bytes, mimeType, maxDim, maxBytes, signal),
-        maxVisionImageDimension: () => {
-            const raw = Number(config.maxVisionImageDimension);
-            return Number.isFinite(raw) ? Math.min(4_096, Math.max(512, Math.floor(raw))) : 1_280;
+    const runtimeStatusPath = typeof dependencies.runtimeStatusPath === 'string' &&
+        dependencies.runtimeStatusPath.trim() !== ''
+        ? dependencies.runtimeStatusPath.trim()
+        : null;
+    const recordStatus = (state, extra = {}) => {
+        if (runtimeStatusPath === null)
+            return;
+        writePluginReadinessStatus(runtimeStatusPath, { state, ...extra });
+    };
+    recordStatus('loading');
+    try {
+        const rawRedisClient = dependencies.redis;
+        if (rawRedisClient === undefined || rawRedisClient === null) {
+            throw new Error('GroupMate requires the Yunzai Redis runtime');
         }
-    });
-    const modelPort = createHostModelPort({
-        config,
-        fetch: dependencies.fetch,
-        transformRequest: animatedImageTransformer
-    });
-    const pictureRenderer = createHostPictureRenderer({
-        config,
-        manager: dependencies.loadBrowserManager,
-        fetch: dependencies.fetch,
-        template: dependencies.readTextFileSync(resolvePluginPath('resources/reply/groupmate.html')),
-        live2dDirectory: '',
-        logger: runtimeLogger,
-        browserPorts
-    });
-    const tts = createHostTtsPort({
-        botPicker,
-        ttsConfigured: ttsAdministration.isConfigured,
-        azureVoices: dependencies.azureVoices,
-        generateVitsAudio: dependencies.generateVitsAudio,
-        azureTts: dependencies.azureTts,
-        voiceVoxTts: dependencies.voiceVoxTts,
-        deepseekTts: async (text, voice, signal) => {
-            const result = await deepseekClient.synthesizeSpeech({
-                text,
-                voiceId: voice === 'tide' ? 'tide' : 'stella',
-                format: 'wav',
-                filterMarkdown: true
-            }, signal);
-            if (!result.ok)
-                throw new Error(result.message);
-            return result.data;
-        },
-        translate,
-        loadUploadRecord: dependencies.loadUploadRecord,
-        segment: dependencies.segment,
-        fetch: dependencies.fetch,
-        statFile: dependencies.statFile,
-        readFile: dependencies.readFile,
-        unlinkFile: dependencies.unlinkFile
-    });
-    configureAuxiliaryCompletionService({
-        model: () => normalizedText(config.model, 256),
-        adapter: modelPort,
-        timeoutMs: () => finiteInteger(config.defaultTimeoutMs, 120_000, 1, 120_000),
-        reasoning: () => resolveTierReasoningOptions(config, 'lightweight')
-    });
-    configureTranslationService({
-        model: {
+        const redisClient = adaptHostRedisClient(rawRedisClient);
+        const config = dependencies.config;
+        runtimeLogger.info('**************************************');
+        runtimeLogger.info(`${pluginDisplayName}加载中`);
+        const finishReleaseLoad = groupMateRelease.begin(resolvePluginPath());
+        await dependencies.ensureSegment();
+        const ttsMode = () => resolveTtsMode(config);
+        const { botPicker, configuredBotId, eventActorId, eventTarget, masterIds } = createHostBotRegistry({
+            config,
+            hostBot: dependencies.hostBot,
+            loadHostConfig: dependencies.loadHostConfig
+        });
+        const buttonPolicy = Object.freeze({
+            snapshot: () => projectButtonPolicySnapshot(config)
+        });
+        const { outboundHost } = createHostOutbound({
+            segment: dependencies.segment,
+            botPicker,
+            buttonPolicy
+        });
+        const presentationSettings = createPresentationSettingsPort({
+            loadUserJson: async (actorId) => await redisClient.get(`CHATGPT:USER:${actorId}`),
+            // Live2D has no auditable independent renderer; force live2d off at runtime while keeping saved config untouched.
+            currentSafeConfig: () => Object.freeze({
+                ...projectPresentationSafeConfig(config),
+                live2d: false
+            })
+        });
+        const pendingConfig = createPendingIndicatorConfigPort(redisClient);
+        const chatPreferences = createHostChatPreferences({ redis: redisClient, config });
+        let networkDiagnosticSink;
+        const policyFetch = new PolicyFetch({
+            onDiagnostic: event => networkDiagnosticSink?.(event)
+        });
+        const deepseekClient = createDeepSeekToolClient({
+            policyFetch,
+            config: () => config
+        });
+        activeHostPolicyFetch = policyFetch;
+        activeHostDeepSeekTools = deepseekClient;
+        const chatPolicy = createHostChatPolicy({
+            config,
+            redis: redisClient,
+            readTextFile: dependencies.readTextFile,
+            eventActorId,
+            azureVoices: dependencies.azureVoices,
+            deepseekClient,
+            policyFetch
+        });
+        const ttsAdministration = createHostTtsAdministration({
+            config,
+            setTtsMode: dependencies.setTtsMode,
+            vitsSpeakers: dependencies.vitsSpeakers,
+            convertSpeaker: dependencies.convertSpeaker,
+            azureVoices: dependencies.azureVoices,
+            voiceVoxVoices: dependencies.voiceVoxVoices
+        });
+        const billing = createHostBilling({ config, fetch: dependencies.fetch });
+        const bymPolicy = Object.freeze({
+            snapshot: () => projectBymPolicySnapshot(config)
+        });
+        const hooks = createHostPresentationHooks({
+            config,
+            redis: redisClient,
+            eventActorId,
+            chatPreferences,
+            azureVoices: dependencies.azureVoices,
+            loadPostprocessors: dependencies.loadPostprocessors,
+            convertFaces: dependencies.convertFaces
+        });
+        const browserPorts = createHostBrowserRenderPorts({
+            config,
+            manager: dependencies.loadBrowserManager,
+            logger: runtimeLogger
+        });
+        const animatedImageTransformer = createAnimatedRequestImageTransformer({
+            policyFetch,
+            renderAnimatedStoryboard: (bytes, mimeType, options, signal) => browserPorts.renderAnimatedStoryboard(bytes, mimeType, options, signal),
+            resizeImage: (bytes, mimeType, maxDim, maxBytes, signal) => browserPorts.resizeImage(bytes, mimeType, maxDim, maxBytes, signal),
+            maxVisionImageDimension: () => {
+                const raw = Number(config.maxVisionImageDimension);
+                return Number.isFinite(raw) ? Math.min(4_096, Math.max(512, Math.floor(raw))) : 1_280;
+            }
+        });
+        const modelPort = createHostModelPort({
+            config,
+            fetch: dependencies.fetch,
+            transformRequest: animatedImageTransformer
+        });
+        const pictureRenderer = createHostPictureRenderer({
+            config,
+            manager: dependencies.loadBrowserManager,
+            fetch: dependencies.fetch,
+            template: dependencies.readTextFileSync(resolvePluginPath('resources/reply/groupmate.html')),
+            live2dDirectory: '',
+            logger: runtimeLogger,
+            browserPorts
+        });
+        const tts = createHostTtsPort({
+            botPicker,
+            ttsConfigured: ttsAdministration.isConfigured,
+            azureVoices: dependencies.azureVoices,
+            generateVitsAudio: dependencies.generateVitsAudio,
+            azureTts: dependencies.azureTts,
+            voiceVoxTts: dependencies.voiceVoxTts,
+            deepseekTts: async (text, voice, signal) => {
+                const result = await deepseekClient.synthesizeSpeech({
+                    text,
+                    voiceId: voice === 'tide' ? 'tide' : 'stella',
+                    format: 'wav',
+                    filterMarkdown: true
+                }, signal);
+                if (!result.ok)
+                    throw new Error(result.message);
+                return result.data;
+            },
+            translate,
+            loadUploadRecord: dependencies.loadUploadRecord,
+            segment: dependencies.segment,
+            fetch: dependencies.fetch,
+            statFile: dependencies.statFile,
+            readFile: dependencies.readFile,
+            unlinkFile: dependencies.unlinkFile
+        });
+        configureAuxiliaryCompletionService({
             model: () => normalizedText(config.model, 256),
             adapter: modelPort,
             timeoutMs: () => finiteInteger(config.defaultTimeoutMs, 120_000, 1, 120_000),
-            temperature: MODEL_TASK_POLICIES.translation.temperature,
             reasoning: () => resolveTierReasoningOptions(config, 'lightweight')
-        },
-        fetch: dependencies.fetch,
-        logger: runtimeLogger
-    });
-    let cognitionMemoryRuntime = null;
-    let stickerService = null;
-    let stickerStore = null;
-    let atMePort = null;
-    let webPreviewService = null;
-    const groupObserverHub = createGroupMessageObserverHub({
-        hostBot: dependencies.hostBot,
-        segment: dependencies.segment,
-        onSticker: event => stickerService?.observeGroupEvent(event),
-        onCognition: event => cognitionMemoryRuntime?.groupObservation.observe(event),
-        onAtMe: event => atMePort?.observe(event),
-        onWebPreview: async (input) => {
-            await webPreviewService?.observeGroupMessage(input);
-        },
-        onGroupNotice: event => invalidateYunzaiGroupNotice(event),
-        logger: runtimeLogger
-    });
-    try {
-        cognitionMemoryRuntime = createCognitionMemoryRuntime({
-            storageDirectory: resolvePluginPath('data', 'memory'),
-            recallMaxItems: () => finiteInteger(config.personalMemoryRecallMaxItems, 6, 1, 12),
-            recallMaxTokens: () => finiteInteger(config.personalMemoryRecallMaxTokens, 1_200, 1, 2_400),
-            cognitionConfig: () => config,
-            cognitionDiagnostic: diagnostic => runtimeLogger.info(Object.freeze({
-                event: 'groupmate.cognition', ...diagnostic
-            })),
-            getMasterIds: async () => (await masterIds()).map(id => String(id)),
-            digestModel: {
+        });
+        configureTranslationService({
+            model: {
+                model: () => normalizedText(config.model, 256),
                 adapter: modelPort,
-                model: () => normalizedText(config.model, 128),
-                reasoning: () => resolveTierReasoningOptions(config, 'digest'),
-                onUsage: (usage, messageCount, finishReason) => {
-                    const price = resolveOpenAICompatibleModelRuntimeConfig({
-                        openAiCompatibilityProfile: config.openAiCompatibilityProfile
-                    }).profile.resolveModelPrice(normalizedText(config.model, 128), new Date());
-                    runtimeLogger.info(Object.freeze({
-                        event: 'groupmate.cognition.digest_usage',
-                        messageCount,
-                        finishReason: finishReason ?? null,
-                        inputTokens: usage?.inputTokens ?? null,
-                        outputTokens: usage?.outputTokens ?? null,
-                        cacheHitTokens: usage?.inputCache?.hitTokens ?? null,
-                        cacheMissTokens: usage?.inputCache?.missTokens ?? null,
-                        priceAvailable: price !== undefined
-                    }));
-                }
-            }
-        });
-        configureProductionPersonalMemoryCommandPortV1(cognitionMemoryRuntime.commands);
-        configureProductionCognitionObservationPort({
-            observe: event => groupObserverHub.observeChannel('cognition', event)
-        });
-    }
-    catch {
-        const failedRuntime = cognitionMemoryRuntime;
-        cognitionMemoryRuntime = null;
-        await failedRuntime?.close().catch(() => undefined);
-        runtimeLogger.error(Object.freeze({
-            event: 'groupmate.cognition.initialization_failure',
-            code: 'construction_failed'
-        }));
-    }
-    try {
-        stickerStore = new StickerStore(resolvePluginPath('data', 'stickers', 'stickers.sqlite'), resolvePluginPath('data', 'stickers', 'blobs'));
-        stickerService = new StickerService({
-            store: stickerStore,
-            config: () => config,
-            fetchFn: async (url, init) => {
-                const rawCap = Number(config.stickerMaxFileSizeMiB);
-                const maxMiB = Number.isFinite(rawCap) ? Math.min(Math.max(Math.trunc(rawCap), 1), 16) : 16;
-                const headers = {};
-                if (init?.headers !== undefined) {
-                    for (const [k, v] of new Headers(init.headers).entries())
-                        headers[k] = v;
-                }
-                const resp = await policyFetch.request({
-                    url,
-                    method: init?.method ?? 'GET',
-                    headers,
-                    signal: init?.signal ?? undefined,
-                    timeoutMs: 15_000,
-                    policy: {
-                        kind: 'open_http',
-                        maxBytes: maxMiB * 1024 * 1024,
-                        allowedContentTypes: ['image/*', 'application/octet-stream']
-                    }
-                });
-                return new Response(Buffer.from(resp.body), {
-                    status: resp.status,
-                    statusText: resp.statusText,
-                    headers: resp.contentType ? { 'content-type': resp.contentType } : {}
-                });
+                timeoutMs: () => finiteInteger(config.defaultTimeoutMs, 120_000, 1, 120_000),
+                temperature: MODEL_TASK_POLICIES.translation.temperature,
+                reasoning: () => resolveTierReasoningOptions(config, 'lightweight')
             },
-            fingerprintImage: (bytes, mimeType, signal) => browserPorts.computeImageFingerprint(bytes, mimeType, signal),
-            getMasterIds: async () => (await masterIds()).map(id => String(id)),
-            tagModel: {
-                adapter: modelPort,
-                model: () => normalizedText(config.model, 128),
-                reasoning: () => resolveStickerTagReasoningOptions(config),
-                resizeImage: (bytes, mimeType, maxDim, maxBytes) => browserPorts.resizeImage(bytes, mimeType, maxDim, maxBytes),
-                renderAnimatedStoryboard: (bytes, mimeType, options, signal) => browserPorts.renderAnimatedStoryboard(bytes, mimeType, options, signal),
-                onUsage: (usage, batchCount) => runtimeLogger.info(Object.freeze({
-                    event: 'groupmate.stickers.tag_usage',
-                    batchCount,
-                    inputTokens: usage?.inputTokens ?? null,
-                    outputTokens: usage?.outputTokens ?? null
-                }))
+            fetch: dependencies.fetch,
+            logger: runtimeLogger
+        });
+        let cognitionMemoryRuntime = null;
+        let stickerService = null;
+        let stickerStore = null;
+        let atMePort = null;
+        let webPreviewService = null;
+        const groupObserverHub = createGroupMessageObserverHub({
+            hostBot: dependencies.hostBot,
+            segment: dependencies.segment,
+            onSticker: event => stickerService?.observeGroupEvent(event),
+            onCognition: event => cognitionMemoryRuntime?.groupObservation.observe(event),
+            onAtMe: event => atMePort?.observe(event),
+            onWebPreview: async (input) => {
+                await webPreviewService?.observeGroupMessage(input);
             },
-            onDiagnostic: diagnostic => runtimeLogger.info(Object.freeze({
-                event: 'groupmate.stickers', ...diagnostic
-            }))
+            onGroupNotice: event => invalidateYunzaiGroupNotice(event),
+            logger: runtimeLogger
         });
-        configureProductionStickerObservationPortV1({
-            observe: event => groupObserverHub.observeChannel('sticker', event)
-        });
-        configureProductionStickerCommandPortV1({
-            handle: async (input) => stickerService !== null ? await stickerService.handleCommand(input) : false
-        });
-    }
-    catch {
-        const failedStickers = stickerService;
-        const failedStore = stickerStore;
-        stickerService = null;
-        stickerStore = null;
         try {
-            if (failedStickers !== null)
-                failedStickers.close();
-            else
-                failedStore?.close();
+            cognitionMemoryRuntime = createCognitionMemoryRuntime({
+                storageDirectory: resolvePluginPath('data', 'memory'),
+                recallMaxItems: () => finiteInteger(config.personalMemoryRecallMaxItems, 6, 1, 12),
+                recallMaxTokens: () => finiteInteger(config.personalMemoryRecallMaxTokens, 1_200, 1, 2_400),
+                cognitionConfig: () => config,
+                cognitionDiagnostic: diagnostic => runtimeLogger.info(Object.freeze({
+                    event: 'groupmate.cognition', ...diagnostic
+                })),
+                getMasterIds: async () => (await masterIds()).map(id => String(id)),
+                digestModel: {
+                    adapter: modelPort,
+                    model: () => normalizedText(config.model, 128),
+                    reasoning: () => resolveTierReasoningOptions(config, 'digest'),
+                    onUsage: (usage, messageCount, finishReason) => {
+                        const price = resolveOpenAICompatibleModelRuntimeConfig({
+                            openAiCompatibilityProfile: config.openAiCompatibilityProfile
+                        }).profile.resolveModelPrice(normalizedText(config.model, 128), new Date());
+                        runtimeLogger.info(Object.freeze({
+                            event: 'groupmate.cognition.digest_usage',
+                            messageCount,
+                            finishReason: finishReason ?? null,
+                            inputTokens: usage?.inputTokens ?? null,
+                            outputTokens: usage?.outputTokens ?? null,
+                            cacheHitTokens: usage?.inputCache?.hitTokens ?? null,
+                            cacheMissTokens: usage?.inputCache?.missTokens ?? null,
+                            priceAvailable: price !== undefined
+                        }));
+                    }
+                }
+            });
+            configureProductionPersonalMemoryCommandPortV1(cognitionMemoryRuntime.commands);
+            configureProductionCognitionObservationPort({
+                observe: event => groupObserverHub.observeChannel('cognition', event)
+            });
         }
-        catch { /* ignore cleanup error after sticker init failure */ }
-        runtimeLogger.error(Object.freeze({
-            event: 'groupmate.stickers.initialization_failure',
-            code: 'construction_failed'
-        }));
-    }
-    let groupReportService;
-    let productionAgent;
-    try {
-        productionAgent = initializeProductionYunzaiAgent({
-            bridge: {
-                config,
-                defaultSessionTtlSeconds: 30 * 86_400,
-                redis: redisClient,
-                policyFetch,
-                deepseekClient,
-                ...(stickerService === null ? {} : { stickerService }),
-                ...(cognitionMemoryRuntime === null ? {} : { cognitionService: cognitionMemoryRuntime.cognition }),
-                getMasterIds: masterIds,
-                getBotId: configuredBotId,
-                getImages: async (event) => collectEventImageUrls(event),
-                synthesizeAudio: async (event, text, voice, signal) => {
-                    const mode = ttsMode();
-                    const selectedVoice = await resolveToolVoice({
-                        requested: voice,
-                        mode,
-                        actorId: eventActorId(event),
-                        settings: presentationSettings,
-                        vits: dependencies.vitsSpeakers,
-                        azure: dependencies.azureVoices,
-                        voicevox: dependencies.voiceVoxVoices
+        catch {
+            const failedRuntime = cognitionMemoryRuntime;
+            cognitionMemoryRuntime = null;
+            await failedRuntime?.close().catch(() => undefined);
+            runtimeLogger.error(Object.freeze({
+                event: 'groupmate.cognition.initialization_failure',
+                code: 'construction_failed'
+            }));
+        }
+        try {
+            stickerStore = new StickerStore(resolvePluginPath('data', 'stickers', 'stickers.sqlite'), resolvePluginPath('data', 'stickers', 'blobs'));
+            stickerService = new StickerService({
+                store: stickerStore,
+                config: () => config,
+                fetchFn: async (url, init) => {
+                    const rawCap = Number(config.stickerMaxFileSizeMiB);
+                    const maxMiB = Number.isFinite(rawCap) ? Math.min(Math.max(Math.trunc(rawCap), 1), 16) : 16;
+                    const headers = {};
+                    if (init?.headers !== undefined) {
+                        for (const [k, v] of new Headers(init.headers).entries())
+                            headers[k] = v;
+                    }
+                    const resp = await policyFetch.request({
+                        url,
+                        method: init?.method ?? 'GET',
+                        headers,
+                        signal: init?.signal ?? undefined,
+                        timeoutMs: 15_000,
+                        policy: {
+                            kind: 'open_http',
+                            maxBytes: maxMiB * 1024 * 1024,
+                            allowedContentTypes: ['image/*', 'application/octet-stream']
+                        }
                     });
-                    if (selectedVoice === null)
-                        throw new Error('unsupported tool voice');
-                    const result = await tts.synthesize({
-                        target: eventTarget(event),
-                        text,
-                        mode,
-                        voice: selectedVoice
-                    }, signal);
-                    if (result.kind !== 'ready')
-                        throw new Error(`tool audio unavailable: ${result.code}`);
-                    return result.audio;
+                    return new Response(Buffer.from(resp.body), {
+                        status: resp.status,
+                        statusText: resp.statusText,
+                        headers: resp.contentType ? { 'content-type': resp.contentType } : {}
+                    });
                 },
-                loadGroupHistory: loadHostGroupHistory,
-                resizeVisionImage: (bytes, mimeType, maxDim, maxBytes) => browserPorts.resizeImage(bytes, mimeType, maxDim, maxBytes),
-                renderAnimatedStoryboard: (bytes, mimeType, options, signal) => browserPorts.renderAnimatedStoryboard(bytes, mimeType, options, signal),
-                segment: dependencies.segment,
-                logger: runtimeLogger
-            },
-            botPicker,
-            outboundHost,
-            presentationSettings,
-            pendingConfig,
-            hooks,
-            chatPolicy,
-            chatPreferences,
-            ttsAdministration,
-            billing,
-            bymPolicy,
-            buttonPolicy,
-            pictureRenderer,
-            tts,
-            modelFactory: () => modelPort,
-            onShutdown: () => {
-                try {
-                    groupObserverHub.detach();
-                }
-                catch { /* best-effort shutdown cleanup */ }
-                try {
-                    groupReportService?.close();
-                }
-                catch { /* best-effort shutdown cleanup */ }
-            },
-            ...(cognitionMemoryRuntime === null ? {} : {
-                personalMemoryRuntime: cognitionMemoryRuntime,
-                memoryActivity: cognitionMemoryRuntime.memoryActivity
-            })
-        });
-    }
-    catch (error) {
-        try {
-            groupObserverHub.detach();
-        }
-        catch { /* best-effort startup rollback cleanup */ }
-        try {
-            await cognitionMemoryRuntime?.close();
-        }
-        catch { /* best-effort startup rollback cleanup */ }
-        try {
-            stickerService?.close();
-        }
-        catch { /* best-effort startup rollback cleanup */ }
-        throw error;
-    }
-    networkDiagnosticSink = event => {
-        try {
-            productionAgent.recordNetworkDiagnostic?.(event);
-        }
-        catch { /* best-effort network diagnostic forwarding */ }
-    };
-    const startupInventory = await productionAgent.inspectStartupInventory();
-    runtimeLogger.info(Object.freeze({ event: 'groupmate.run.startup_inventory', ...startupInventory }));
-    try {
-        const atMeTracker = createAtMeTracker({
-            redis: redisClient,
-            enabled: () => config.atMeTrackerEnabled !== false
-        });
-        const createdAtMePort = createYunzaiAtMePort(atMeTracker);
-        atMePort = createdAtMePort;
-        configureProductionAtMePortV1(Object.freeze({
-            observe: event => groupObserverHub.observeChannel('at_me', event),
-            handleQuery: input => createdAtMePort.handleQuery(input),
-            handleClearSelf: input => createdAtMePort.handleClearSelf(input),
-            handleClearAll: input => createdAtMePort.handleClearAll(input)
-        }));
-    }
-    catch {
-        runtimeLogger.error(Object.freeze({
-            event: 'groupmate.at_me.initialization_failure',
-            code: 'construction_failed'
-        }));
-    }
-    try {
-        groupReportService = new GroupReportService({
-            redis: redisClient,
-            config: () => config,
-            cognitionStore: cognitionMemoryRuntime?.store,
-            loadHistory: async (event, targetDay) => {
-                const record = event !== null && typeof event === 'object'
-                    ? event
-                    : {};
-                const group = record.group !== null && typeof record.group === 'object'
-                    ? record.group
-                    : undefined;
-                if (record.isGroup !== true || typeof group?.getChatHistory !== 'function') {
-                    return Object.freeze([]);
-                }
-                const getChatHistory = group.getChatHistory;
-                return await fetchFullDayGroupHistory({
-                    getChatHistory: async (cursor, count) => await getChatHistory.call(group, cursor, count),
-                    targetDay
-                }).catch(() => Object.freeze([]));
-            },
-            loadScheduledTarget: async (groupId, targetDay, opts) => {
-                const gidArg = Number(groupId) || groupId;
-                const candidateAccounts = [];
-                try {
-                    candidateAccounts.push(configuredBotId({}));
-                }
-                catch { /* fall back to hostBot uin list */ }
-                const hostBotRaw = dependencies.hostBot();
-                const uinList = Array.isArray(hostBotRaw?.uin) ? hostBotRaw.uin : (hostBotRaw?.uin !== undefined ? [hostBotRaw.uin] : []);
-                for (const uin of uinList) {
-                    const text = String(uin ?? '').trim();
-                    if (text !== '' && text !== 'stdin' && !candidateAccounts.includes(text)) {
-                        candidateAccounts.push(text);
-                    }
-                }
-                let group;
-                let pickedBot;
-                for (const accountId of candidateAccounts) {
-                    const bot = await botPicker.pick(accountId);
-                    if (typeof bot?.pickGroup !== 'function')
-                        continue;
-                    const picked = await bot.pickGroup(gidArg);
-                    if (picked !== null && picked !== undefined && typeof picked.sendMsg === 'function') {
-                        group = picked;
-                        pickedBot = bot;
-                        break;
-                    }
-                }
-                if (group === null || group === undefined || typeof group.sendMsg !== 'function')
-                    return null;
-                const history = opts?.skipHistory !== true && typeof group.getChatHistory === 'function'
-                    ? await fetchFullDayGroupHistory({
-                        getChatHistory: async (cursor, count) => await group.getChatHistory(cursor, count),
-                        targetDay
-                    }).catch(() => Object.freeze([]))
-                    : Object.freeze([]);
-                const seg = dependencies.segment();
-                const glEntry = pickedBot?.gl instanceof Map
-                    ? (pickedBot.gl.get(gidArg) ?? pickedBot.gl.get(groupId))
-                    : undefined;
-                const fallbackGroupName = `群${groupId}`;
-                const resolvedGroupName = [
-                    group.group_name,
-                    group.name,
-                    group.info?.group_name,
-                    group.info?.name,
-                    glEntry?.group_name,
-                    glEntry?.name
-                ].find((v) => typeof v === 'string' && v.trim() !== '' && v.trim() !== fallbackGroupName)?.trim() ?? fallbackGroupName;
-                return {
-                    groupName: resolvedGroupName,
-                    history,
-                    sendImage: async (buf) => {
-                        if (typeof seg?.image !== 'function')
-                            throw new Error('segment.image unavailable');
-                        await group.sendMsg(seg.image(buf));
-                    },
-                    sendText: async (text) => {
-                        await group.sendMsg(text);
-                    }
-                };
-            },
-            cacheDir: resolvePluginPath('data', 'reports'),
-            onDiagnostic: entry => runtimeLogger.info(Object.freeze({
-                event: 'groupmate.report', ...entry
-            })),
-            analyzer: {
-                adapter: modelPort,
-                model: () => normalizedText(config.model, 128),
-                reasoning: () => resolveTierReasoningOptions(config, 'digest'),
-                onUsage: (usage, messageCount) => runtimeLogger.info(Object.freeze({
-                    event: 'groupmate.report.usage',
-                    messageCount,
-                    inputTokens: usage?.inputTokens ?? null,
-                    outputTokens: usage?.outputTokens ?? null
+                fingerprintImage: (bytes, mimeType, signal) => browserPorts.computeImageFingerprint(bytes, mimeType, signal),
+                getMasterIds: async () => (await masterIds()).map(id => String(id)),
+                tagModel: {
+                    adapter: modelPort,
+                    model: () => normalizedText(config.model, 128),
+                    reasoning: () => resolveStickerTagReasoningOptions(config),
+                    resizeImage: (bytes, mimeType, maxDim, maxBytes) => browserPorts.resizeImage(bytes, mimeType, maxDim, maxBytes),
+                    renderAnimatedStoryboard: (bytes, mimeType, options, signal) => browserPorts.renderAnimatedStoryboard(bytes, mimeType, options, signal),
+                    onUsage: (usage, batchCount) => runtimeLogger.info(Object.freeze({
+                        event: 'groupmate.stickers.tag_usage',
+                        batchCount,
+                        inputTokens: usage?.inputTokens ?? null,
+                        outputTokens: usage?.outputTokens ?? null
+                    }))
+                },
+                onDiagnostic: diagnostic => runtimeLogger.info(Object.freeze({
+                    event: 'groupmate.stickers', ...diagnostic
                 }))
-            },
-            renderImage: async (html) => await renderGroupReportImage(html, {
-                manager: dependencies.loadBrowserManager,
-                sharedLocalPort: browserPorts.local,
-                timeoutMs: () => config.chromeTimeoutMS,
-                closeBrowserAfterRender: () => config.closeBrowserAfterRender !== false,
-                onRelease: event => runtimeLogger.info(event)
-            })
-        });
-        const reportController = createYunzaiReportController(groupReportService);
-        configureProductionGroupReportPortV1(reportController);
-    }
-    catch {
-        runtimeLogger.error(Object.freeze({
-            event: 'groupmate.report.initialization_failure',
-            code: 'construction_failed'
-        }));
-    }
-    try {
-        const webPreviewNetworkPolicy = new NetworkPolicy();
-        const createdWebPreviewService = new WebPreviewService({
-            config: () => config,
-            redis: redisClient,
-            policyFetch,
-            deepseekClient,
-            getMasterIds: async () => (await masterIds()).map(id => String(id)),
-            authorizeUrl: async (url, signal) => {
-                try {
-                    await webPreviewNetworkPolicy.authorize(url, openWebPolicy, signal);
-                    return true;
-                }
-                catch {
-                    return false;
-                }
-            },
-            renderCard: async (html, signal) => await renderWebPreviewCardImage(html, {
-                manager: dependencies.loadBrowserManager,
-                sharedLocalPort: browserPorts.local,
-                timeoutMs: () => config.chromeTimeoutMS,
-                closeBrowserAfterRender: () => config.closeBrowserAfterRender !== false,
-                onRelease: event => runtimeLogger.info(event)
-            }).then(buf => signal?.aborted ? null : buf),
-            captureWebPage: async (input, signal) => await browserPorts.captureWebPage(input, signal),
-            onDiagnostic: entry => runtimeLogger.info(Object.freeze({
-                event: 'groupmate.web_preview', ...entry
-            }))
-        });
-        webPreviewService = createdWebPreviewService;
-        configureProductionWebPreviewPortV1({
-            handleCommand: async (input) => await createdWebPreviewService.handleCommand(input),
-            observeGroupMessage: async (input) => await groupObserverHub.observeWebPreview(input)
-        });
-    }
-    catch {
-        runtimeLogger.error(Object.freeze({
-            event: 'groupmate.web_preview.initialization_failure',
-            code: 'construction_failed'
-        }));
-    }
-    const groupObserverAttached = groupObserverHub.attach();
-    if (!groupObserverAttached) {
-        runtimeLogger.info(Object.freeze({ event: 'groupmate.host.group_observer', attached: false }));
-    }
-    const { files, apps } = await loadHostApps({
-        files: dependencies.listAppFiles(resolvePluginPath('apps')),
-        importAppModule: dependencies.importAppModule,
-        logger: runtimeLogger
-    });
-    dependencies.setGlobalNamespace({});
-    if (config.enableToolbox) {
-        runtimeLogger.info('提示：旧版 Fastify Web 管理面板（工具箱）已退役，不再自动启动；请改用原生锅巴管理配置');
-    }
-    const releaseStatus = finishReleaseLoad(files.length, apps);
-    runtimeLogger.info(`${pluginDisplayName}加载成功`);
-    runtimeLogger.info(Object.freeze({ event: 'groupmate.release', status: releaseStatus }));
-    runtimeLogger.info(`仓库地址 ${repositoryUrl}`);
-    runtimeLogger.info('命令清单 docs/commands.md；发送 #chatgpt帮助 查看常用命令');
-    runtimeLogger.info('**************************************');
-    const rawShutdown = productionAgent.shutdown.bind(productionAgent);
-    const wrappedAgent = Object.freeze({
-        ...productionAgent,
-        shutdown: async () => {
+            });
+            configureProductionStickerObservationPortV1({
+                observe: event => groupObserverHub.observeChannel('sticker', event)
+            });
+            configureProductionStickerCommandPortV1({
+                handle: async (input) => stickerService !== null ? await stickerService.handleCommand(input) : false
+            });
+        }
+        catch {
+            const failedStickers = stickerService;
+            const failedStore = stickerStore;
+            stickerService = null;
+            stickerStore = null;
+            try {
+                if (failedStickers !== null)
+                    failedStickers.close();
+                else
+                    failedStore?.close();
+            }
+            catch { /* ignore cleanup error after sticker init failure */ }
+            runtimeLogger.error(Object.freeze({
+                event: 'groupmate.stickers.initialization_failure',
+                code: 'construction_failed'
+            }));
+        }
+        let groupReportService;
+        let productionAgent;
+        try {
+            productionAgent = initializeProductionYunzaiAgent({
+                bridge: {
+                    config,
+                    defaultSessionTtlSeconds: 30 * 86_400,
+                    redis: redisClient,
+                    policyFetch,
+                    deepseekClient,
+                    ...(stickerService === null ? {} : { stickerService }),
+                    ...(cognitionMemoryRuntime === null ? {} : { cognitionService: cognitionMemoryRuntime.cognition }),
+                    getMasterIds: masterIds,
+                    getBotId: configuredBotId,
+                    getImages: async (event) => collectEventImageUrls(event),
+                    synthesizeAudio: async (event, text, voice, signal) => {
+                        const mode = ttsMode();
+                        const selectedVoice = await resolveToolVoice({
+                            requested: voice,
+                            mode,
+                            actorId: eventActorId(event),
+                            settings: presentationSettings,
+                            vits: dependencies.vitsSpeakers,
+                            azure: dependencies.azureVoices,
+                            voicevox: dependencies.voiceVoxVoices
+                        });
+                        if (selectedVoice === null)
+                            throw new Error('unsupported tool voice');
+                        const result = await tts.synthesize({
+                            target: eventTarget(event),
+                            text,
+                            mode,
+                            voice: selectedVoice
+                        }, signal);
+                        if (result.kind !== 'ready')
+                            throw new Error(`tool audio unavailable: ${result.code}`);
+                        return result.audio;
+                    },
+                    loadGroupHistory: loadHostGroupHistory,
+                    resizeVisionImage: (bytes, mimeType, maxDim, maxBytes) => browserPorts.resizeImage(bytes, mimeType, maxDim, maxBytes),
+                    renderAnimatedStoryboard: (bytes, mimeType, options, signal) => browserPorts.renderAnimatedStoryboard(bytes, mimeType, options, signal),
+                    segment: dependencies.segment,
+                    logger: runtimeLogger
+                },
+                botPicker,
+                outboundHost,
+                presentationSettings,
+                pendingConfig,
+                hooks,
+                chatPolicy,
+                chatPreferences,
+                ttsAdministration,
+                billing,
+                bymPolicy,
+                buttonPolicy,
+                pictureRenderer,
+                tts,
+                modelFactory: () => modelPort,
+                onShutdown: () => {
+                    try {
+                        groupObserverHub.detach();
+                    }
+                    catch { /* best-effort shutdown cleanup */ }
+                    try {
+                        groupReportService?.close();
+                    }
+                    catch { /* best-effort shutdown cleanup */ }
+                },
+                ...(cognitionMemoryRuntime === null ? {} : {
+                    personalMemoryRuntime: cognitionMemoryRuntime,
+                    memoryActivity: cognitionMemoryRuntime.memoryActivity
+                })
+            });
+        }
+        catch (error) {
             try {
                 groupObserverHub.detach();
             }
-            catch { /* best effort cleanup */ }
+            catch { /* best-effort startup rollback cleanup */ }
             try {
-                groupReportService?.close();
+                await cognitionMemoryRuntime?.close();
             }
-            catch { /* best effort cleanup */ }
-            return await rawShutdown();
+            catch { /* best-effort startup rollback cleanup */ }
+            try {
+                stickerService?.close();
+            }
+            catch { /* best-effort startup rollback cleanup */ }
+            throw error;
         }
-    });
-    return Object.freeze({ apps, productionAgent: wrappedAgent, releaseStatus });
+        networkDiagnosticSink = event => {
+            try {
+                productionAgent.recordNetworkDiagnostic?.(event);
+            }
+            catch { /* best-effort network diagnostic forwarding */ }
+        };
+        const startupInventory = await productionAgent.inspectStartupInventory();
+        runtimeLogger.info(Object.freeze({ event: 'groupmate.run.startup_inventory', ...startupInventory }));
+        try {
+            const atMeTracker = createAtMeTracker({
+                redis: redisClient,
+                enabled: () => config.atMeTrackerEnabled !== false
+            });
+            const createdAtMePort = createYunzaiAtMePort(atMeTracker);
+            atMePort = createdAtMePort;
+            configureProductionAtMePortV1(Object.freeze({
+                observe: event => groupObserverHub.observeChannel('at_me', event),
+                handleQuery: input => createdAtMePort.handleQuery(input),
+                handleClearSelf: input => createdAtMePort.handleClearSelf(input),
+                handleClearAll: input => createdAtMePort.handleClearAll(input)
+            }));
+        }
+        catch {
+            runtimeLogger.error(Object.freeze({
+                event: 'groupmate.at_me.initialization_failure',
+                code: 'construction_failed'
+            }));
+        }
+        try {
+            groupReportService = new GroupReportService({
+                redis: redisClient,
+                config: () => config,
+                cognitionStore: cognitionMemoryRuntime?.store,
+                loadHistory: async (event, targetDay) => {
+                    const record = event !== null && typeof event === 'object'
+                        ? event
+                        : {};
+                    const group = record.group !== null && typeof record.group === 'object'
+                        ? record.group
+                        : undefined;
+                    if (record.isGroup !== true || typeof group?.getChatHistory !== 'function') {
+                        return Object.freeze([]);
+                    }
+                    const getChatHistory = group.getChatHistory;
+                    return await fetchFullDayGroupHistory({
+                        getChatHistory: async (cursor, count) => await getChatHistory.call(group, cursor, count),
+                        targetDay
+                    }).catch(() => Object.freeze([]));
+                },
+                loadScheduledTarget: async (groupId, targetDay, opts) => {
+                    const gidArg = Number(groupId) || groupId;
+                    const candidateAccounts = [];
+                    try {
+                        candidateAccounts.push(configuredBotId({}));
+                    }
+                    catch { /* fall back to hostBot uin list */ }
+                    const hostBotRaw = dependencies.hostBot();
+                    const uinList = Array.isArray(hostBotRaw?.uin) ? hostBotRaw.uin : (hostBotRaw?.uin !== undefined ? [hostBotRaw.uin] : []);
+                    for (const uin of uinList) {
+                        const text = String(uin ?? '').trim();
+                        if (text !== '' && text !== 'stdin' && !candidateAccounts.includes(text)) {
+                            candidateAccounts.push(text);
+                        }
+                    }
+                    let group;
+                    let pickedBot;
+                    for (const accountId of candidateAccounts) {
+                        const bot = await botPicker.pick(accountId);
+                        if (typeof bot?.pickGroup !== 'function')
+                            continue;
+                        const picked = await bot.pickGroup(gidArg);
+                        if (picked !== null && picked !== undefined && typeof picked.sendMsg === 'function') {
+                            group = picked;
+                            pickedBot = bot;
+                            break;
+                        }
+                    }
+                    if (group === null || group === undefined || typeof group.sendMsg !== 'function')
+                        return null;
+                    const history = opts?.skipHistory !== true && typeof group.getChatHistory === 'function'
+                        ? await fetchFullDayGroupHistory({
+                            getChatHistory: async (cursor, count) => await group.getChatHistory(cursor, count),
+                            targetDay
+                        }).catch(() => Object.freeze([]))
+                        : Object.freeze([]);
+                    const seg = dependencies.segment();
+                    const glEntry = pickedBot?.gl instanceof Map
+                        ? (pickedBot.gl.get(gidArg) ?? pickedBot.gl.get(groupId))
+                        : undefined;
+                    const fallbackGroupName = `群${groupId}`;
+                    const resolvedGroupName = [
+                        group.group_name,
+                        group.name,
+                        group.info?.group_name,
+                        group.info?.name,
+                        glEntry?.group_name,
+                        glEntry?.name
+                    ].find((v) => typeof v === 'string' && v.trim() !== '' && v.trim() !== fallbackGroupName)?.trim() ?? fallbackGroupName;
+                    return {
+                        groupName: resolvedGroupName,
+                        history,
+                        sendImage: async (buf) => {
+                            if (typeof seg?.image !== 'function')
+                                throw new Error('segment.image unavailable');
+                            await group.sendMsg(seg.image(buf));
+                        },
+                        sendText: async (text) => {
+                            await group.sendMsg(text);
+                        }
+                    };
+                },
+                cacheDir: resolvePluginPath('data', 'reports'),
+                onDiagnostic: entry => runtimeLogger.info(Object.freeze({
+                    event: 'groupmate.report', ...entry
+                })),
+                analyzer: {
+                    adapter: modelPort,
+                    model: () => normalizedText(config.model, 128),
+                    reasoning: () => resolveTierReasoningOptions(config, 'digest'),
+                    onUsage: (usage, messageCount) => runtimeLogger.info(Object.freeze({
+                        event: 'groupmate.report.usage',
+                        messageCount,
+                        inputTokens: usage?.inputTokens ?? null,
+                        outputTokens: usage?.outputTokens ?? null
+                    }))
+                },
+                renderImage: async (html) => await renderGroupReportImage(html, {
+                    manager: dependencies.loadBrowserManager,
+                    sharedLocalPort: browserPorts.local,
+                    timeoutMs: () => config.chromeTimeoutMS,
+                    closeBrowserAfterRender: () => config.closeBrowserAfterRender !== false,
+                    onRelease: event => runtimeLogger.info(event)
+                })
+            });
+            const reportController = createYunzaiReportController(groupReportService);
+            configureProductionGroupReportPortV1(reportController);
+        }
+        catch {
+            runtimeLogger.error(Object.freeze({
+                event: 'groupmate.report.initialization_failure',
+                code: 'construction_failed'
+            }));
+        }
+        try {
+            const webPreviewNetworkPolicy = new NetworkPolicy();
+            const createdWebPreviewService = new WebPreviewService({
+                config: () => config,
+                redis: redisClient,
+                policyFetch,
+                deepseekClient,
+                getMasterIds: async () => (await masterIds()).map(id => String(id)),
+                authorizeUrl: async (url, signal) => {
+                    try {
+                        await webPreviewNetworkPolicy.authorize(url, openWebPolicy, signal);
+                        return true;
+                    }
+                    catch {
+                        return false;
+                    }
+                },
+                renderCard: async (html, signal) => await renderWebPreviewCardImage(html, {
+                    manager: dependencies.loadBrowserManager,
+                    sharedLocalPort: browserPorts.local,
+                    timeoutMs: () => config.chromeTimeoutMS,
+                    closeBrowserAfterRender: () => config.closeBrowserAfterRender !== false,
+                    onRelease: event => runtimeLogger.info(event)
+                }).then(buf => signal?.aborted ? null : buf),
+                captureWebPage: async (input, signal) => await browserPorts.captureWebPage(input, signal),
+                onDiagnostic: entry => runtimeLogger.info(Object.freeze({
+                    event: 'groupmate.web_preview', ...entry
+                }))
+            });
+            webPreviewService = createdWebPreviewService;
+            configureProductionWebPreviewPortV1({
+                handleCommand: async (input) => await createdWebPreviewService.handleCommand(input),
+                observeGroupMessage: async (input) => await groupObserverHub.observeWebPreview(input)
+            });
+        }
+        catch {
+            runtimeLogger.error(Object.freeze({
+                event: 'groupmate.web_preview.initialization_failure',
+                code: 'construction_failed'
+            }));
+        }
+        const groupObserverAttached = groupObserverHub.attach();
+        if (!groupObserverAttached) {
+            runtimeLogger.info(Object.freeze({ event: 'groupmate.host.group_observer', attached: false }));
+        }
+        const { files, apps } = await loadHostApps({
+            files: dependencies.listAppFiles(resolvePluginPath('apps')),
+            importAppModule: dependencies.importAppModule,
+            logger: runtimeLogger
+        });
+        dependencies.setGlobalNamespace({});
+        if (config.enableToolbox) {
+            runtimeLogger.info('提示：旧版 Fastify Web 管理面板（工具箱）已退役，不再自动启动；请改用原生锅巴管理配置');
+        }
+        const releaseStatus = finishReleaseLoad(files.length, apps);
+        recordStatus('ready', { appCount: Object.keys(apps).length });
+        runtimeLogger.info(`${pluginDisplayName}加载成功`);
+        runtimeLogger.info(Object.freeze({ event: 'groupmate.release', status: releaseStatus }));
+        runtimeLogger.info(`仓库地址 ${repositoryUrl}`);
+        runtimeLogger.info('命令清单 docs/commands.md；发送 #chatgpt帮助 查看常用命令');
+        runtimeLogger.info('**************************************');
+        const rawShutdown = productionAgent.shutdown.bind(productionAgent);
+        const wrappedAgent = Object.freeze({
+            ...productionAgent,
+            shutdown: async () => {
+                try {
+                    groupObserverHub.detach();
+                }
+                catch { /* best effort cleanup */ }
+                try {
+                    groupReportService?.close();
+                }
+                catch { /* best effort cleanup */ }
+                return await rawShutdown();
+            }
+        });
+        return Object.freeze({ apps, productionAgent: wrappedAgent, releaseStatus });
+    }
+    catch (error) {
+        recordStatus('failed', { errorCode: sanitizeReadinessErrorCode(error) });
+        throw error;
+    }
 }

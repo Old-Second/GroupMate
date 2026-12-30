@@ -67,6 +67,8 @@ import { createHostTtsAdministration } from './host-tts-administration.js'
 import { createHostTtsPort, type HostTtsBackendDependencies } from './host-tts-backend.js'
 import type { HostAzureVoice, HostVoiceVoxVoice } from './host-voice-tables.js'
 import { groupMateRelease } from './loaded-release.js'
+import { sanitizeReadinessErrorCode, writePluginReadinessStatus } from './plugin-readiness.js'
+import { adaptHostRedisClient } from './redis-client-compat.js'
 
 export interface HostCompositionLogger {
   info(message: unknown): void
@@ -87,6 +89,7 @@ export interface HostCompositionDependencies {
   readonly config: HostConfigSource
   readonly setTtsMode: (mode: string) => void
   readonly redis: HostCompositionRedis | null | undefined
+  readonly runtimeStatusPath?: string | null
   readonly logger?: Partial<HostCompositionLogger>
   readonly hostBot: () => unknown
   readonly loadHostConfig: () => Promise<unknown>
@@ -217,10 +220,25 @@ export async function bootstrapGroupMateHost (
   dependencies: HostCompositionDependencies
 ): Promise<HostBootstrapResult> {
   const runtimeLogger = normalizeLogger(dependencies.logger)
-  const redisClient = dependencies.redis
-  if (redisClient === undefined || redisClient === null) {
-    throw new Error('GroupMate requires the Yunzai Redis runtime')
+  const runtimeStatusPath = typeof dependencies.runtimeStatusPath === 'string' &&
+    dependencies.runtimeStatusPath.trim() !== ''
+    ? dependencies.runtimeStatusPath.trim()
+    : null
+  const recordStatus = (
+    state: 'loading' | 'ready' | 'failed',
+    extra: Readonly<{ readonly appCount?: number | null; readonly errorCode?: string | null }> = {}
+  ): void => {
+    if (runtimeStatusPath === null) return
+    writePluginReadinessStatus(runtimeStatusPath, { state, ...extra })
   }
+
+  recordStatus('loading')
+  try {
+    const rawRedisClient = dependencies.redis
+    if (rawRedisClient === undefined || rawRedisClient === null) {
+      throw new Error('GroupMate requires the Yunzai Redis runtime')
+    }
+    const redisClient = adaptHostRedisClient(rawRedisClient)
 
   const config = dependencies.config
   runtimeLogger.info('**************************************')
@@ -810,6 +828,7 @@ export async function bootstrapGroupMateHost (
   }
 
   const releaseStatus = finishReleaseLoad(files.length, apps)
+  recordStatus('ready', { appCount: Object.keys(apps).length })
   runtimeLogger.info(`${pluginDisplayName}加载成功`)
   runtimeLogger.info(Object.freeze({ event: 'groupmate.release', status: releaseStatus }))
   runtimeLogger.info(`仓库地址 ${repositoryUrl}`)
@@ -826,4 +845,8 @@ export async function bootstrapGroupMateHost (
     }
   })
   return Object.freeze({ apps, productionAgent: wrappedAgent, releaseStatus })
+  } catch (error) {
+    recordStatus('failed', { errorCode: sanitizeReadinessErrorCode(error) })
+    throw error
+  }
 }

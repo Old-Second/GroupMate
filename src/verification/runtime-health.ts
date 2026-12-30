@@ -2,7 +2,7 @@ import type { DeliveryErrorCode } from '../runtime/presentation/presentation-res
 
 export type Reading = boolean | null
 export type RuntimeHealthStatus = 'healthy' | 'unhealthy' | 'unknown' | 'quiet'
-export type RuntimeHealthSignal = 'probe' | 'process' | 'login' | 'identity' | 'channel' | 'release' | 'delivery' | 'disk' | 'memory'
+export type RuntimeHealthSignal = 'probe' | 'process' | 'plugin' | 'login' | 'identity' | 'channel' | 'release' | 'delivery' | 'disk' | 'memory'
 export type RuntimeHealthEvent = Readonly<{ at: number, signal: RuntimeHealthSignal, kind: 'alert' | 'recovered' }>
 export interface RuntimeHealthReport {
   readonly at: number
@@ -17,6 +17,7 @@ type Event = RuntimeHealthEvent
 export type Delivery = Readonly<{ at: number, sent: Reading }>
 export interface RuntimeSample {
   process: Reading
+  plugin?: Reading
   login: Reading
   identity: Reading
   channel: Reading
@@ -129,7 +130,8 @@ export function createRuntimeMonitor () {
     }
     const readings: Record<Signal, Status> = {
       probe: sample ? 'healthy' : 'unhealthy',
-      process: status(sample?.process ?? null), login: status(sample?.login ?? null),
+      process: status(sample?.process ?? null), plugin: status(sample?.plugin ?? null),
+      login: status(sample?.login ?? null),
       identity: status(sample?.identity ?? null), channel: status(sample?.channel ?? null),
       release: status(sample?.release ?? null), delivery,
       disk: disk.state === 'unknown' ? 'unknown' : status(disk.state === 'ok'),

@@ -30,6 +30,7 @@ const { apps } = await bootstrapGroupMateHost({
   config: Config,
   setTtsMode: mode => { Config.ttsMode = mode },
   redis: globalThis.redis,
+  runtimeStatusPath: new URL('./data/runtime-status.json', import.meta.url).pathname,
   logger: globalThis.logger,
   hostBot: () => globalThis.Bot,
   loadHostConfig: async () => (await import('../../lib/config/config.js')).default,

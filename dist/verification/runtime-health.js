@@ -88,7 +88,8 @@ export function createRuntimeMonitor() {
         }
         const readings = {
             probe: sample ? 'healthy' : 'unhealthy',
-            process: status(sample?.process ?? null), login: status(sample?.login ?? null),
+            process: status(sample?.process ?? null), plugin: status(sample?.plugin ?? null),
+            login: status(sample?.login ?? null),
             identity: status(sample?.identity ?? null), channel: status(sample?.channel ?? null),
             release: status(sample?.release ?? null), delivery,
             disk: disk.state === 'unknown' ? 'unknown' : status(disk.state === 'ok'),
