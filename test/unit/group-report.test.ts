@@ -761,3 +761,74 @@ test('GroupReportService resolves empty card fallback, upgrades 群友 placehold
     service.close()
   }
 })
+
+test('analyzeGroupReport forbids u1/u2 aliases in prompt, restores aliases in narrative fields without duplicating names, and rejects schemaVersion 3 caches', async t => {
+  const baseMs = Date.parse('2026-12-30T08:00:00.000Z')
+  const names = ['Alice', 'Bob', 'User3', 'User4', 'User5', 'User6', 'User7', 'User8', 'User9', 'Zoe']
+  const msgs = names.map((speakerName, idx) => ({
+    userId: String(200 + idx),
+    speakerName,
+    text: `讨论主题第 ${idx + 1} 条消息`,
+    timestampMs: baseMs + idx * 1_000
+  }))
+
+  let capturedSystemPrompt = ''
+  const analysis = await analyzeGroupReport(msgs, {
+    model: () => 'fixture-model',
+    adapter: {
+      complete: async (request: { messages: readonly { content?: unknown }[] }) => {
+        capturedSystemPrompt = String(request.messages[0]?.content ?? '')
+        return {
+          text: JSON.stringify({
+            summary: 'Alice(u1) 和 Alice（u1）聊起工具，u1、u2 以及 u10 参与了讨论；保留 u99、cpu1 与 U2 不误伤。',
+            topics: [
+              { title: 'u1与u10的工具推荐', summary: 'Bob（u2）回应了 u1，还提到 u99 和 cpu1。' }
+            ],
+            quotes: [
+              { alias: 'u1', quote: '原话里保留 u1 和 U2 不改写' }
+            ],
+            titles: [
+              { alias: 'u10', title: 'u10先锋', reason: 'Alice(u1) 称赞 u10 和 u2 的 cpu1 对比' }
+            ]
+          }),
+          finishReason: 'stop',
+          toolCalls: []
+        }
+      }
+    } as never
+  })
+
+  assert.match(capturedSystemPrompt, /仅用于 JSON 的 quotes\.alias 和 titles\.alias/)
+  assert.match(capturedSystemPrompt, /严禁输出 u1、u2 等内部代号/)
+  assert.ok(analysis)
+  assert.equal(
+    analysis.summary,
+    'Alice 和 Alice聊起工具，Alice、Bob 以及 Zoe 参与了讨论；保留 u99、cpu1 与 U2 不误伤。'
+  )
+  assert.equal(analysis.topics[0]?.title, 'Alice与Zoe的工具推荐')
+  assert.equal(analysis.topics[0]?.summary, 'Bob回应了 Alice，还提到 u99 和 cpu1。')
+  assert.equal(analysis.quotes[0]?.speaker, 'Alice')
+  assert.equal(analysis.quotes[0]?.quote, '原话里保留 u1 和 U2 不改写')
+  assert.equal(analysis.titles[0]?.name, 'Zoe')
+  assert.equal(analysis.titles[0]?.title, 'Zoe先锋')
+  assert.equal(analysis.titles[0]?.reason, 'Alice 称赞 Zoe 和 Bob 的 cpu1 对比')
+
+  const cacheDir = mkdtempSync(path.join(tmpdir(), 'groupmate-report-v3-'))
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
+  const { mkdirSync, writeFileSync } = await import('node:fs')
+  const legacyDir = path.join(cacheDir, '90010')
+  mkdirSync(legacyDir, { recursive: true })
+  const stats = computeGroupReportStats('2026-12-30', dedupeReportMessages(msgs))
+  writeFileSync(path.join(legacyDir, '2026-12-30.json'), JSON.stringify({
+    schemaVersion: 3,
+    groupId: '90010',
+    groupName: 'test',
+    day: '2026-12-30',
+    createdAtMs: baseMs,
+    stats,
+    analysis,
+    text: 'old-v3',
+    hasImage: false
+  }))
+  assert.equal(createGroupReportCache(cacheDir).read('90010', '2026-12-30'), null)
+})
