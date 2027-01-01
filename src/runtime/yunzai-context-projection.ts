@@ -1,7 +1,11 @@
 import type { ContextItem } from '../agent/context/context-item.js'
 import type { PreparedYunzaiMessageEvidenceV1 } from './message-input.js'
 import type { YunzaiAgentRequestDraft, YunzaiRequestEvent } from './yunzai-request-adapter.js'
-import { sanitizeGroupHistoryRawText } from './common-text-helpers.js'
+import {
+  safeClipCodePoints,
+  sanitizeGroupHistoryRawText,
+  stripLoneSurrogates
+} from './common-text-helpers.js'
 import { stableGroupContextWindow } from './group-context-window.js'
 
 type YunzaiRecord = Record<string, unknown>
@@ -38,13 +42,13 @@ function messageText (value: unknown): string {
 }
 
 function boundedText (value: string): string {
-  return [...value.normalize('NFC')].slice(0, MAX_GROUP_CONTEXT_TEXT).join('')
+  return safeClipCodePoints(value.normalize('NFC'), MAX_GROUP_CONTEXT_TEXT)
 }
 
 function optionalNonBlankIdentity (...values: readonly unknown[]): string | undefined {
   for (const value of values) {
     if (typeof value !== 'string' && typeof value !== 'number') continue
-    const normalized = String(value).normalize('NFC').trim()
+    const normalized = stripLoneSurrogates(String(value)).normalize('NFC').trim()
     if (normalized !== '') return normalized
   }
   return undefined
@@ -63,11 +67,11 @@ function groupContextItem (
 ): ContextItem | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
   const record = raw as YunzaiRecord
-  const sourceIdCandidate = String(
+  const sourceIdCandidate = safeClipCodePoints(String(
     record.message_id ?? record.seq ?? `${requestId}-${position}`
-  ).slice(0, 128)
+  ), 128)
   const sourceId = sourceIdCandidate === ''
-    ? `${requestId}-${position}`.slice(0, 128)
+    ? safeClipCodePoints(`${requestId}-${position}`, 128)
     : sourceIdCandidate
   if (sourceId === references.currentMessageId || sourceId === references.quotedMessageId) return null
   const text = boundedText(
@@ -79,8 +83,8 @@ function groupContextItem (
   const sender = record.sender !== null && typeof record.sender === 'object'
     ? record.sender as YunzaiRecord
     : {}
-  const senderId = firstNonBlankIdentity(sender.user_id).slice(0, 128)
-  const displayName = firstNonBlankIdentity(sender.card, sender.nickname, senderId).slice(0, 256)
+  const senderId = safeClipCodePoints(firstNonBlankIdentity(sender.user_id), 128)
+  const displayName = safeClipCodePoints(firstNonBlankIdentity(sender.card, sender.nickname, senderId), 256)
   const rawTime = typeof record.time === 'number' && Number.isFinite(record.time)
     ? new Date(Math.trunc(record.time) * 1_000)
     : new Date(fallbackTime)
@@ -130,15 +134,18 @@ export function runtimeIdentityItem (
     ? eventValue.sender as YunzaiRecord
     : {}
   const groupName = request.channel.kind === 'group'
-    ? String((eventValue.group as { name?: unknown } | undefined)?.name ?? eventValue.group_name ?? '').slice(0, 256)
+    ? safeClipCodePoints(String((eventValue.group as { name?: unknown } | undefined)?.name ?? eventValue.group_name ?? ''), 256)
     : undefined
-  const actorNickname = optionalNonBlankIdentity(sender.nickname)?.slice(0, 256)
-  const actorGroupCard = request.channel.kind === 'group'
-    ? optionalNonBlankIdentity(sender.card)?.slice(0, 256)
+  const actorNicknameRaw = optionalNonBlankIdentity(sender.nickname)
+  const actorNickname = actorNicknameRaw === undefined ? undefined : safeClipCodePoints(actorNicknameRaw, 256)
+  const actorGroupCardRaw = request.channel.kind === 'group'
+    ? optionalNonBlankIdentity(sender.card)
     : undefined
-  const actorGroupTitle = request.channel.kind === 'group'
-    ? optionalNonBlankIdentity(sender.title, sender.special_title, sender.group_title)?.slice(0, 256)
+  const actorGroupCard = actorGroupCardRaw === undefined ? undefined : safeClipCodePoints(actorGroupCardRaw, 256)
+  const actorGroupTitleRaw = request.channel.kind === 'group'
+    ? optionalNonBlankIdentity(sender.title, sender.special_title, sender.group_title)
     : undefined
+  const actorGroupTitle = actorGroupTitleRaw === undefined ? undefined : safeClipCodePoints(actorGroupTitleRaw, 256)
   const currentDate = localDateOnly(request.createdAt)
   const metadata = Object.freeze({
     channel: request.channel.kind === 'group' ? 'qq_group' : 'qq_private',

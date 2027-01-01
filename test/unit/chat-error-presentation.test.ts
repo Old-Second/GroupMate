@@ -58,14 +58,32 @@ test('keeps the legacy conversation reset behavior without exposing its error', 
   )
 })
 
-test('uses the fixed unknown fallback for unlisted provider failures', () => {
+test('uses specific gateway error messages for unlisted HTTP provider failures', () => {
   assert.deepEqual(getChatErrorPresentation({
     status: 502,
     message: 'secret prompt https://private.example sk-fixture'
   }), {
     code: 'provider_unknown_error',
-    message: '处理请求时出现异常，请稍后重试',
+    message: 'AI 服务网关异常（HTTP 502），请稍后重试',
     statusCode: 502,
+    resetConversation: false
+  })
+  assert.deepEqual(getChatErrorPresentation({
+    status: 504,
+    message: 'secret prompt'
+  }), {
+    code: 'provider_unknown_error',
+    message: 'AI 服务网关超时（HTTP 504），请稍后重试',
+    statusCode: 504,
+    resetConversation: false
+  })
+  assert.deepEqual(getChatErrorPresentation({
+    status: 418,
+    message: 'secret prompt'
+  }), {
+    code: 'provider_unknown_error',
+    message: 'AI 服务返回异常（HTTP 418），请稍后重试',
+    statusCode: 418,
     resetConversation: false
   })
 })
@@ -98,7 +116,7 @@ const stableRunErrorCases = [
   ['authorization_changed', 'authorization_changed', '当前权限或目标状态已变化，操作未执行'],
   ['tool_outcome_unknown', 'tool_outcome_unknown', '操作结果暂时无法确认，请勿重复提交'],
   ['cancelled', 'cancelled', '任务已取消'],
-  ['internal_error', 'internal_error', '处理请求时出现异常，请稍后重试']
+  ['internal_error', 'internal_error', '内部处理异常，请稍后重试（run.advance）']
 ] as const satisfies readonly (readonly [AgentErrorCode, string, string])[]
 
 for (const [errorCode, presentationCode, message] of stableRunErrorCases) {
@@ -208,6 +226,125 @@ test('refines provider_unavailable 500 and content_filter / refusal errors', () 
       resetConversation: false
     })
   }
+})
+
+test('refines invalid_request, invalid_session, storage errors, authorization_changed, context_length_exceeded, and internal_error stages', () => {
+  assert.deepEqual(getChatErrorPresentation(new AgentError({
+    code: 'provider_invalid_request',
+    stage: 'model.response',
+    retryable: false,
+    userMessage: 'secret',
+    details: { status: 400, providerCode: 'context_length_exceeded' }
+  })), {
+    code: 'context_budget_exceeded',
+    message: '当前请求超出可用上下文范围，请缩短内容后重试',
+    statusCode: 400,
+    resetConversation: false
+  })
+
+  assert.equal(getChatErrorPresentation(new AgentError({
+    code: 'invalid_request',
+    stage: 'context.project_spans',
+    retryable: false,
+    userMessage: 'secret',
+    details: { reason: 'context_canonical_invalid' }
+  })).message, '上下文内容编码异常，请稍后重试（上下文校验）')
+  assert.equal(getChatErrorPresentation(new AgentError({
+    code: 'invalid_request',
+    stage: 'context.protocol',
+    retryable: false,
+    userMessage: 'secret'
+  })).message, '上下文工具状态异常，请重试或使用 #清空对话')
+  assert.equal(getChatErrorPresentation(new AgentError({
+    code: 'invalid_request',
+    stage: 'agent.bridge.input',
+    retryable: false,
+    userMessage: 'secret'
+  })).message, '请求内容为空，请补充内容后重试')
+  assert.equal(getChatErrorPresentation(new AgentError({
+    code: 'invalid_request',
+    stage: 'other',
+    retryable: false,
+    userMessage: 'secret'
+  })).message, '请求内容或格式无效，请调整后重试')
+
+  assert.equal(getChatErrorPresentation(new AgentError({
+    code: 'invalid_session',
+    stage: 'context.session',
+    retryable: false,
+    userMessage: 'secret'
+  })).message, '会话历史格式异常，请使用 #清空对话 后重试')
+  assert.equal(getChatErrorPresentation(new AgentError({
+    code: 'storage_unavailable',
+    stage: 'run.store',
+    retryable: true,
+    userMessage: 'secret'
+  })).message, '本地任务存储暂时不可用，请稍后重试')
+  assert.equal(getChatErrorPresentation(new AgentError({
+    code: 'storage_invalid_data',
+    stage: 'run.store',
+    retryable: false,
+    userMessage: 'secret'
+  })).message, '本地任务状态数据异常，请联系机器人主人')
+
+  assert.equal(getChatErrorPresentation(new AgentError({
+    code: 'authorization_changed',
+    stage: 'run.context_authority',
+    retryable: false,
+    userMessage: 'secret'
+  })).message, '群成员状态或上下文校验未通过，请稍后重试')
+  assert.equal(getChatErrorPresentation(new AgentError({
+    code: 'authorization_changed',
+    stage: 'run.advance',
+    retryable: false,
+    userMessage: 'secret'
+  })).message, '当前权限或目标状态已变化，操作未执行')
+
+  assert.equal(getChatErrorPresentation(new AgentError({
+    code: 'internal_error',
+    stage: 'agent.service.binding',
+    retryable: false,
+    userMessage: 'secret',
+    details: { causeName: 'TypeError' }
+  })).message, '上下文组装校验异常，请稍后重试（上下文处理）')
+  assert.equal(getChatErrorPresentation(new AgentError({
+    code: 'internal_error',
+    stage: 'agent.service.create_runtime',
+    retryable: false,
+    userMessage: 'secret'
+  })).message, '运行环境初始化异常，请稍后重试（运行初始化）')
+  assert.equal(getChatErrorPresentation(new AgentError({
+    code: 'internal_error',
+    stage: 'agent.service.lifecycle',
+    retryable: false,
+    userMessage: 'secret'
+  })).message, '回复通道初始化异常，请稍后重试（回复通道）')
+  assert.equal(getChatErrorPresentation(new AgentError({
+    code: 'internal_error',
+    stage: 'agent.service.engine_start',
+    retryable: false,
+    userMessage: 'secret'
+  })).message, '任务执行引擎异常，请稍后重试（执行引擎）')
+  assert.equal(getChatErrorPresentation(new AgentError({
+    code: 'internal_error',
+    stage: 'agent.bridge',
+    retryable: false,
+    userMessage: 'secret'
+  })).message, '请求预处理异常，请稍后重试（请求预处理）')
+  assert.equal(getChatErrorPresentation(new AgentError({
+    code: 'internal_error',
+    stage: 'custom.stage',
+    retryable: false,
+    userMessage: 'secret',
+    details: { causeName: 'TypeError' }
+  })).message, '内部处理异常，请稍后重试（custom.stage · TypeError）')
+  assert.equal(getChatErrorPresentation({
+    code: 'internal_error',
+    details: { causeName: 'RangeError' }
+  }).message, '内部处理异常，请稍后重试（RangeError）')
+  assert.equal(getChatErrorPresentation({
+    code: 'internal_error'
+  }).message, '处理请求时出现异常，请稍后重试')
 })
 
 test('does not invoke hostile error accessors or serialization hooks', () => {

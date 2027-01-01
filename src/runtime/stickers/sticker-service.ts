@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, unlinkSync } from 'node:fs'
+import { safeClipCodePoints } from '../common-text-helpers.js'
 import {
   formatGroupWhitelistStatus,
   isGroupAllowedForAiFeature
@@ -68,7 +69,7 @@ const MAX_URL_SHA_CACHE_ENTRIES = 512
 const MAX_FINGERPRINT_BYTES = 16 * 1_024 * 1_024
 
 function sanitizeStickerHintText (value: string, maxChars: number): string {
-  return value.replace(/[\r\n\t\p{Cc}]+/gu, ' ').replace(/\s{2,}/gu, ' ').trim().slice(0, maxChars)
+  return safeClipCodePoints(value.replace(/[\r\n\t\p{Cc}]+/gu, ' ').replace(/\s{2,}/gu, ' ').trim(), maxChars)
 }
 
 export function formatTurnStickerCandidates (hits: readonly StickerSearchHit[]): string {
@@ -581,7 +582,7 @@ export class StickerService {
     )
     if (!quota.allowed) return Object.freeze([])
     const limit = Math.max(1, Math.min(maxItems, cfg.searchLimit))
-    const query = prompt.trim().slice(0, 120)
+    const query = safeClipCodePoints(prompt.trim(), 120)
     const combined: StickerSearchHit[] = []
     const seen = new Set<number>()
     if (query !== '') {

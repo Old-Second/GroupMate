@@ -2574,3 +2574,50 @@ test('appendTerminalTurn omits assistant reasoning providerState and strips lega
     }
   }
 })
+
+test('AgentService.#start tags unexpected errors with granular stage and safe causeName', async () => {
+  const sessions: SessionStore<AgentSessionState> = Object.freeze({
+    get: async () => null,
+    save: async () => undefined,
+    delete: async () => false,
+    list: async function * () {},
+    deleteAll: async () => 0,
+    fork: async () => { throw new Error('not used') }
+  })
+  const runtimeFailureService = new AgentService({
+    sessions,
+    runStore: new InMemoryRunStore(),
+    admission: { acquire: async () => noOpLease(), recover: async () => noOpLease() },
+    contextEngine: contractContextEngine(),
+    progressPresenter: new RunProgressPresenter(),
+    createEngine: () => contractEngine({
+      start: async () => { throw new Error('must not be called') }
+    }),
+    createRuntime: async () => { throw new TypeError('runtime exploded') }
+  })
+  const runtimeResult = await runtimeFailureService.handle(request('stage-runtime', '你好'))
+  assert.equal(runtimeResult.kind, 'failed')
+  assert.equal(runtimeResult.error.code, 'internal_error')
+  assert.equal(runtimeResult.error.stage, 'agent.service.create_runtime')
+  assert.equal(runtimeResult.error.details.causeName, 'TypeError')
+
+  const bindingFailureService = new AgentService({
+    sessions,
+    runStore: new InMemoryRunStore(),
+    admission: { acquire: async () => noOpLease(), recover: async () => noOpLease() },
+    contextEngine: {
+      projectSourceSpans: () => { throw new RangeError('binding boom') },
+      prepare: contractContextEngine().prepare
+    } as unknown as ContextEngine,
+    progressPresenter: new RunProgressPresenter(),
+    createEngine: () => contractEngine({
+      start: async () => { throw new Error('must not be called') }
+    }),
+    createRuntime: async () => contractRuntime()
+  })
+  const bindingResult = await bindingFailureService.handle(request('stage-binding', '你好'))
+  assert.equal(bindingResult.kind, 'failed')
+  assert.equal(bindingResult.error.code, 'internal_error')
+  assert.equal(bindingResult.error.stage, 'agent.service.binding')
+  assert.equal(bindingResult.error.details.causeName, 'RangeError')
+})

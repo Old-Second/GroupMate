@@ -1,6 +1,7 @@
 import { parseAgentMessage } from '../agent/contracts/content.js';
 import { parsePresentationRoute } from '../agent/contracts/interaction.js';
 import { publicImageReference } from './message-content.js';
+import { safeClipCodePoints } from './common-text-helpers.js';
 import { RUN_REF_PATTERN } from '../agent/run/run-reference.js';
 import { assertPreparedEvidence } from './message-input.js';
 function identifier(value, label) {
@@ -25,8 +26,11 @@ function actorRole(value) {
 }
 function firstNonBlankDisplayName(...values) {
     for (const value of values) {
-        if (typeof value === 'string' && value.trim().length > 0)
-            return value.slice(0, 256);
+        if (typeof value !== 'string')
+            continue;
+        const cleaned = safeClipCodePoints(value, 256);
+        if (cleaned.trim().length > 0)
+            return cleaned;
     }
     return undefined;
 }

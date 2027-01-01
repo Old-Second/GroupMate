@@ -18,6 +18,7 @@ import type { ContextBudget } from '../agent/context/context-budget.js'
 import type { SessionHistoryCompactionPolicy } from '../agent/session/session-history-compaction.js'
 import type { RunModelConfig } from '../agent/run/run-checkpoint.js'
 import { publicImageReference } from './message-content.js'
+import { safeClipCodePoints } from './common-text-helpers.js'
 import { RUN_REF_PATTERN } from '../agent/run/run-reference.js'
 import {
   assertPreparedEvidence,
@@ -111,7 +112,9 @@ function actorRole (value: unknown): ActorIdentity['role'] {
 
 function firstNonBlankDisplayName (...values: readonly unknown[]): string | undefined {
   for (const value of values) {
-    if (typeof value === 'string' && value.trim().length > 0) return value.slice(0, 256)
+    if (typeof value !== 'string') continue
+    const cleaned = safeClipCodePoints(value, 256)
+    if (cleaned.trim().length > 0) return cleaned
   }
   return undefined
 }

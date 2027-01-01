@@ -1,4 +1,5 @@
 import { normalizeMessageContent, publicImageReference } from './message-content.js';
+import { safeClipCodePoints } from './common-text-helpers.js';
 import { MAX_MODEL_IMAGE_URLS } from '../agent/model/model-adapter.js';
 const MAX_FIELD_CHARACTERS = 500;
 const MAX_MESSAGE_ID_BYTES = 128;
@@ -75,7 +76,7 @@ function currentMentionIds(event) {
 function getBoundedScalar(value) {
     if (!['string', 'number', 'boolean'].includes(typeof value))
         return undefined;
-    const result = String(value).trim().slice(0, MAX_FIELD_CHARACTERS);
+    const result = safeClipCodePoints(String(value).trim(), MAX_FIELD_CHARACTERS);
     return result || undefined;
 }
 function getBoundedMessageId(value) {

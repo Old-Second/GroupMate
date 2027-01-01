@@ -469,30 +469,62 @@ function callbackPresentationLifecycle (
   })
 }
 
-function internalError (cause: unknown): AgentError {
+const SAFE_ERROR_NAME = /^[A-Za-z0-9_.-]{1,64}$/
+
+function safeErrorName (value: unknown): string | undefined {
+  if ((typeof value !== 'object' || value === null) && typeof value !== 'function') {
+    return undefined
+  }
+  let current: object | null = value as object
+  for (let depth = 0; current !== null && depth < 4; depth += 1) {
+    let descriptor: PropertyDescriptor | undefined
+    try {
+      descriptor = Object.getOwnPropertyDescriptor(current, 'name')
+    } catch {
+      return undefined
+    }
+    if (descriptor !== undefined) {
+      if (!Object.hasOwn(descriptor, 'value') || typeof descriptor.value !== 'string') {
+        return undefined
+      }
+      return SAFE_ERROR_NAME.test(descriptor.value) ? descriptor.value : undefined
+    }
+    try {
+      current = Object.getPrototypeOf(current)
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
+}
+
+function internalError (cause: unknown, stage = 'agent.service'): AgentError {
+  const causeName = safeErrorName(cause)
   return new AgentError({
     code: 'internal_error',
-    stage: 'agent.service',
+    stage,
     retryable: false,
     userMessage: '处理请求时出现异常，请稍后重试。',
+    ...(causeName === undefined ? {} : { details: { causeName } }),
     cause
   })
 }
 
-function asAgentError (error: unknown): AgentError {
-  return error instanceof AgentError ? error : internalError(error)
+function asAgentError (error: unknown, stage = 'agent.service'): AgentError {
+  return error instanceof AgentError ? error : internalError(error, stage)
 }
 
 function failedRunResult (
   runId: string,
   error: unknown,
-  runRef: string | 'unavailable' = 'unavailable'
+  runRef: string | 'unavailable' = 'unavailable',
+  stage = 'agent.service'
 ): Extract<RunAdvanceResult, { readonly kind: 'failed' }> {
   return Object.freeze({
     kind: 'failed',
     runId,
     runRef,
-    error: serializeAgentError(asAgentError(error)),
+    error: serializeAgentError(asAgentError(error, stage)),
     terminal: null
   })
 }
@@ -1365,6 +1397,7 @@ export class AgentService {
         'not_attempted'
       )
     }
+    let activeStage = 'agent.service'
     try {
       try {
         if (options.reserveProactive !== undefined || options.participation?.admission === 'immediate') {
@@ -1450,11 +1483,13 @@ export class AgentService {
         }
       }
       if (linked.signal.aborted) throw new Error('run start was cancelled')
+      activeStage = 'agent.service.create_runtime'
       const runtime = await this.#createRuntime(request, linked.signal, session?.state.contextDependencies,
         session?.state.schemaVersion === 1 && session.state.messages.some(item => item.kind === 'provider_protocol_span' || item.message.role === 'assistant'))
       if (runtime.discardSessionHistory && session !== null) session = Object.freeze({ ...session, state: Object.freeze({ schemaVersion: 1 as const, messages: Object.freeze([]) }) })
       if (linked.signal.aborted) throw new Error('run start was cancelled')
       const sessionId = session?.sessionId ?? this.#generateId()
+      activeStage = 'agent.service.host_image_links'
       const hostImageLinks = await this.#resolveHostImageLinks(
         request,
         session,
@@ -1479,11 +1514,14 @@ export class AgentService {
         if (ownCommit !== undefined) ownSummarySourceCommits.set(qualified, ownCommit)
         return qualified
       }
+      activeStage = 'agent.service.binding'
       let binding = createBinding()
+      activeStage = 'agent.service.lifecycle'
       const presentationLifecycle = options.presentationLifecycle ??
         await this.#lifecycleFor(request.presentationRoute, runtime.progress)
       let presentationStarted = false
       let result: RunAdvanceResult | undefined
+      activeStage = 'agent.service.engine_start'
       try {
         for (let attempt = 0; attempt < 2; attempt += 1) {
           const observationPolicy = createFrozenObservationPolicy({
@@ -1579,7 +1617,7 @@ export class AgentService {
       options.participation?.finish(false)
       const result = linked.signal.aborted
         ? cancelledRunResult(runId, linked.signal.reason ?? this.#shutdownReason)
-        : failedRunResult(runId, error)
+        : failedRunResult(runId, error, 'unavailable', activeStage)
       return preCreateEnvelope(
         result,
         requestObservationContext,

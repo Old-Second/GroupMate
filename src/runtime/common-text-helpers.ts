@@ -125,6 +125,11 @@ export function clipCodePoints (text: string, maxChars: number): string {
   return points.length <= maxChars ? text : points.slice(0, maxChars).join('')
 }
 
+export function safeClipCodePoints (text: string, maxChars: number): string {
+  if (maxChars <= 0) return ''
+  return clipCodePoints(stripLoneSurrogates(text), maxChars)
+}
+
 export function firstNonEmptyText (...values: readonly unknown[]): string {
   for (const value of values) {
     if (typeof value !== 'string') continue

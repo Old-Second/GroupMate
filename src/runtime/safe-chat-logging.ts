@@ -177,35 +177,47 @@ export function createChatResponseLog ({ mode, response, correlation }: ChatResp
   } as const
 }
 
-function readOwnDataToken (value: unknown, key: string): string | null {
-  if (!isRecord(value)) return null
+function readOwnDataValue (value: unknown, key: string): unknown {
+  if (!isRecord(value)) return undefined
   let current: object | null = value
   for (let depth = 0; current !== null && depth < 4; depth += 1) {
     let descriptor: PropertyDescriptor | undefined
     try {
       descriptor = Object.getOwnPropertyDescriptor(current, key)
     } catch {
-      return null
+      return undefined
     }
     if (descriptor !== undefined) {
-      if (!Object.hasOwn(descriptor, 'value')) return null
-      return typeof descriptor.value === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(descriptor.value)
-        ? descriptor.value
-        : null
+      return Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined
     }
     try {
       current = Object.getPrototypeOf(current)
     } catch {
-      return null
+      return undefined
     }
   }
-  return null
+  return undefined
+}
+
+function readOwnDataToken (value: unknown, key: string): string | null {
+  const candidate = readOwnDataValue(value, key)
+  return typeof candidate === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(candidate)
+    ? candidate
+    : null
+}
+
+function readOwnDetailToken (value: unknown, key: string): string | null {
+  const details = readOwnDataValue(value, 'details')
+  return readOwnDataToken(details, key)
 }
 
 export function createChatErrorLog ({ mode, error, category, correlation }: ChatErrorLogInput) {
   const metadata = readChatErrorMetadata(error)
   const safe = safeCorrelation(correlation)
   const stage = readOwnDataToken(error, 'stage')
+  const reason = readOwnDetailToken(error, 'reason')
+  const causeName = readOwnDetailToken(error, 'causeName')
+  const operation = readOwnDetailToken(error, 'operation')
 
   return {
     event: 'chat.error',
@@ -215,6 +227,9 @@ export function createChatErrorLog ({ mode, error, category, correlation }: Chat
     code: getSafeToken(metadata.code),
     statusCode: metadata.statusCode,
     ...(stage === null ? {} : { stage }),
+    ...(reason === null ? {} : { reason }),
+    ...(causeName === null ? {} : { causeName }),
+    ...(operation === null ? {} : { operation }),
     ...(safe === null ? {} : safe)
   } as const
 }

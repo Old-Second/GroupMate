@@ -888,6 +888,20 @@ test('source projection creates deterministic immutable spans before planner sel
   assert.equal(first.every(span => span.originGeneration === 0), true)
 })
 
+test('projectSourceSpans converts lone surrogate canonicalization errors into invalid_request at context.project_spans', () => {
+  const engine = new ContextEngine({ estimator })
+  const badItem = item('bad-surrogate', 'runtime_fact', 'prefix\ud83d')
+  assert.throws(
+    () => engine.projectSourceSpans(input({ runtimeFacts: [badItem] }), 'run:bad-surrogate'),
+    (error: unknown) => (
+      error instanceof AgentError &&
+      error.code === 'invalid_request' &&
+      error.stage === 'context.project_spans' &&
+      error.details.reason === 'context_canonical_invalid'
+    )
+  )
+})
+
 test('lazyHistoryImages omits imageUrls from session_history while keeping current_request images and stable labels', async () => {
   const histUrl = 'https://cdn.example.test/history-photo.png'
   const curUrl = 'https://cdn.example.test/current-photo.png'

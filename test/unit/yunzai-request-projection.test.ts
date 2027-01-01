@@ -84,3 +84,54 @@ test('group projection strips rotating rkey image CQ tags and raw JSON card payl
   assert.deepEqual(first[1]?.message.parts, [{ type: 'text', text: '【乙】(u2)：[分享卡片:[QQ小程序]热帖]' }])
   assert.deepEqual(first[1]?.message.parts, second[1]?.message.parts)
 })
+
+test('context projection and request adaptation strip lone surrogates and clip by code point', async () => {
+  const hasLoneSurrogate = (text: string): boolean => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(text)
+  const emojiName = `${'a'.repeat(255)}😅尾巴`
+  const longGroupName = `${'群'.repeat(255)}😂后缀`
+  const longText = `${'字'.repeat(4095)}🔥结束`
+  const event = {
+    self_id: 'bot',
+    user_id: 'actor',
+    message_id: 'current',
+    isGroup: true,
+    group_id: 'room',
+    group_name: longGroupName,
+    sender: { user_id: 'actor', role: 'member', nickname: emojiName, card: `${emojiName}\ud83d` },
+    message: [{ type: 'text', text: '原文' }]
+  }
+  const messageEvidence = await prepareYunzaiMessageEvidence({ event, currentPrompt: '原文', ocrTexts: [] })
+  const { route } = prepareYunzaiPresentationRequest({
+    event,
+    evidence: messageEvidence,
+    getBotId: () => 'bot',
+    requestKind: 'ordinary_chat',
+    presentationIntent: { schemaVersion: 1, kind: 'ordinary', forcePicture: false }
+  })
+  const input = projectYunzaiRequest({
+    event, messageEvidence, requestRef: 'b'.repeat(32), requestId: 'emoji-test', createdAt
+  }, {
+    model: 'fixture-model', apiContextWindowTokens: 65_536, apiMaxToken: 512,
+    apiStream: false, apiThinkingMode: 'disabled'
+  }, { presentationRoute: route }, { systemAddition: 'tools' })
+  const adapted = await adaptYunzaiRequest(input)
+  assert.equal(hasLoneSurrogate(adapted.actor.displayName ?? ''), false)
+  assert.equal([...(adapted.actor.displayName ?? '')].length, 256)
+
+  const fact = runtimeIdentityItem(adapted, event, messageEvidence)
+  const factText = JSON.stringify(fact.message.parts)
+  assert.equal(hasLoneSurrogate(factText), false)
+
+  const groupItems = projectGroupContext([
+    {
+      message_id: 'm-emoji',
+      sender: { card: emojiName, user_id: 'peer' },
+      raw_message: `${longText}\udc00`
+    }
+  ], 8, 'req-emoji', createdAt, { currentMessageId: 'current', quotedMessageId: null })
+  assert.equal(groupItems.length, 1)
+  const rendered = groupItems[0]!.message.parts[0]!.type === 'text' ? groupItems[0]!.message.parts[0]!.text : ''
+  assert.equal(hasLoneSurrogate(rendered), false)
+  assert.match(rendered, /😅/)
+  assert.match(rendered, /🔥/)
+})

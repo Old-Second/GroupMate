@@ -4,6 +4,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { terminalObservationId } from '../../src/agent/run/run-observation.js'
+import { AgentError } from '../../src/agent/contracts/error.js'
 import {
   SafeObservationFailureLogLimiter,
   createObservationSinkFailureLog,
@@ -486,4 +487,61 @@ test('createChatErrorLog includes sanitized stage own data without triggering ho
     statusCode: null
   })
   assert.equal(stageGetterCalls, 0)
+
+  const detailed = new AgentError({
+    code: 'invalid_request',
+    stage: 'context.project_spans',
+    retryable: false,
+    userMessage: 'secret',
+    details: {
+      reason: 'context_canonical_invalid',
+      causeName: 'TypeError',
+      operation: 'project_spans',
+      unsafe: 'https://secret.example sk-token'
+    }
+  })
+  assert.deepEqual(createChatErrorLog({
+    mode: 'api',
+    category: 'invalid_request',
+    error: detailed
+  }), {
+    event: 'chat.error',
+    mode: 'api',
+    category: 'invalid_request',
+    error: 'AgentError',
+    code: 'invalid_request',
+    statusCode: null,
+    stage: 'context.project_spans',
+    reason: 'context_canonical_invalid',
+    causeName: 'TypeError',
+    operation: 'project_spans'
+  })
+
+  let detailGetterCalls = 0
+  const hostileDetails = Object.create(null)
+  Object.defineProperty(hostileDetails, 'reason', {
+    get () {
+      detailGetterCalls += 1
+      throw new Error('hostile reason')
+    }
+  })
+  const errWithHostileDetails = Object.create(null)
+  Object.defineProperties(errWithHostileDetails, {
+    name: { value: 'AgentError' },
+    code: { value: 'internal_error' },
+    details: { value: hostileDetails }
+  })
+  assert.deepEqual(createChatErrorLog({
+    mode: 'api',
+    category: 'internal_error',
+    error: errWithHostileDetails
+  }), {
+    event: 'chat.error',
+    mode: 'api',
+    category: 'internal_error',
+    error: 'AgentError',
+    code: 'internal_error',
+    statusCode: null
+  })
+  assert.equal(detailGetterCalls, 0)
 })

@@ -758,11 +758,22 @@ export class ContextEngine {
       }
     }
     assertNotAborted(signal)
-    return Object.freeze(strictProjections(
-      Object.freeze(unique),
-      namespaceRef,
-      this.lazyHistoryImages
-    ).map(projection => projection.span))
+    try {
+      return Object.freeze(strictProjections(
+        Object.freeze(unique),
+        namespaceRef,
+        this.lazyHistoryImages
+      ).map(projection => projection.span))
+    } catch (error) {
+      if (error instanceof AgentError) throw error
+      throw new AgentError({
+        code: 'invalid_request',
+        stage: 'context.project_spans',
+        retryable: false,
+        userMessage: '上下文内容编码或格式校验失败，请重试。',
+        details: { reason: 'context_canonical_invalid' }
+      })
+    }
   }
 
   async prepare (

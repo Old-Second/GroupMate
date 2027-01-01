@@ -113,9 +113,9 @@ export function createChatResponseLog({ mode, response, correlation }) {
         ...(safe === null ? {} : safe)
     };
 }
-function readOwnDataToken(value, key) {
+function readOwnDataValue(value, key) {
     if (!isRecord(value))
-        return null;
+        return undefined;
     let current = value;
     for (let depth = 0; current !== null && depth < 4; depth += 1) {
         let descriptor;
@@ -123,28 +123,37 @@ function readOwnDataToken(value, key) {
             descriptor = Object.getOwnPropertyDescriptor(current, key);
         }
         catch {
-            return null;
+            return undefined;
         }
         if (descriptor !== undefined) {
-            if (!Object.hasOwn(descriptor, 'value'))
-                return null;
-            return typeof descriptor.value === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(descriptor.value)
-                ? descriptor.value
-                : null;
+            return Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined;
         }
         try {
             current = Object.getPrototypeOf(current);
         }
         catch {
-            return null;
+            return undefined;
         }
     }
-    return null;
+    return undefined;
+}
+function readOwnDataToken(value, key) {
+    const candidate = readOwnDataValue(value, key);
+    return typeof candidate === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(candidate)
+        ? candidate
+        : null;
+}
+function readOwnDetailToken(value, key) {
+    const details = readOwnDataValue(value, 'details');
+    return readOwnDataToken(details, key);
 }
 export function createChatErrorLog({ mode, error, category, correlation }) {
     const metadata = readChatErrorMetadata(error);
     const safe = safeCorrelation(correlation);
     const stage = readOwnDataToken(error, 'stage');
+    const reason = readOwnDetailToken(error, 'reason');
+    const causeName = readOwnDetailToken(error, 'causeName');
+    const operation = readOwnDetailToken(error, 'operation');
     return {
         event: 'chat.error',
         mode: getSafeMode(mode),
@@ -153,6 +162,9 @@ export function createChatErrorLog({ mode, error, category, correlation }) {
         code: getSafeToken(metadata.code),
         statusCode: metadata.statusCode,
         ...(stage === null ? {} : { stage }),
+        ...(reason === null ? {} : { reason }),
+        ...(causeName === null ? {} : { causeName }),
+        ...(operation === null ? {} : { operation }),
         ...(safe === null ? {} : safe)
     };
 }

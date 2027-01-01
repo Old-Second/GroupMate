@@ -13,6 +13,7 @@ import { ToolPolicyEngine } from '../../src/agent/tools/policy-engine.js'
 import type { AuthorizedToolContext, ToolRuntimeFacts } from '../../src/agent/tools/tool-context.js'
 import { extractIntentEvidence } from '../../src/runtime/tools/intent-evidence.js'
 import { AgentError } from '../../src/agent/contracts/error.js'
+import { ContextEngine } from '../../src/agent/context/context-engine.js'
 import {
   DEFAULT_STICKER_RUNTIME_CONFIG,
   resolveStickerRuntimeConfig
@@ -1766,6 +1767,110 @@ test('detectUnsafeStickerText and tagStickerBatch fail closed on sensitive metap
     assert.equal(results[1]?.ok, true)
     assert.equal(results[1]?.update?.safe, true)
     assert.equal(results[1]?.update?.safetyReason, '')
+  } finally {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('formatTurnStickerCandidates and applyTagResult preserve emoji surrogate pairs at truncation boundaries', () => {
+  const hasLoneSurrogate = (text: string): boolean => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(text)
+  const dir = mkdtempSync(path.join(tmpdir(), 'gm-sticker-emoji-'))
+  const store = new StickerStore(path.join(dir, 'stickers.sqlite'), path.join(dir, 'blobs'))
+  try {
+    // Reproduces sticker #87: 23 UTF-16 code units before a 4-byte emoji (indices 23-24).
+    const textAtBoundary = `${'a'.repeat(23)}😅😅😅`
+    const summaryAtBoundary = `${'图'.repeat(39)}😂后续`
+    const usageAtBoundary = `${'用'.repeat(29)}🔥后续`
+    const storeBoundary = `${'字'.repeat(199)}😎溢出`
+
+    const rec = store.recordSighting({
+      sha256: 'e'.repeat(64), ext: 'gif', mimeType: 'image/gif',
+      byteSize: 64, groupId: '90001', sourceUrl: '', minSightings: 1, nowMs: 1_000
+    })
+    const saved = store.applyTagResult(rec.id, {
+      safe: true,
+      summary: storeBoundary,
+      textInImage: `${storeBoundary}\ud83d`,
+      emotions: [`${'笑'.repeat(63)}🤣超长`],
+      usageHint: storeBoundary,
+      safetyReason: `${storeBoundary}\udc00`
+    }, 2_000)!
+    assert.equal(hasLoneSurrogate(saved.summary), false)
+    assert.equal(hasLoneSurrogate(saved.textInImage), false)
+    assert.equal(hasLoneSurrogate(saved.usageHint), false)
+    assert.equal(hasLoneSurrogate(saved.safetyReason), false)
+    assert.equal(hasLoneSurrogate(saved.emotions[0]!), false)
+
+    const formatted = formatTurnStickerCandidates([{
+      id: 87,
+      summary: summaryAtBoundary,
+      textInImage: textAtBoundary,
+      emotions: [`${'乐'.repeat(11)}😄尾`],
+      usageHint: usageAtBoundary,
+      inCurrentGroup: true,
+      sightingCount: 5,
+      useCount: 0,
+      score: 1
+    }])
+    assert.equal(hasLoneSurrogate(formatted), false)
+    assert.match(formatted, /😅/)
+    assert.match(formatted, /😂/)
+    assert.match(formatted, /🔥/)
+
+    const engine = new ContextEngine({
+      estimator: { estimate: msg => Math.max(1, Math.ceil(JSON.stringify(msg).length / 4)) }
+    })
+    const createdAt = '2026-12-31T10:00:00.000Z'
+    const spans = engine.projectSourceSpans(Object.freeze({
+      systemInstructions: Object.freeze([Object.freeze({
+        id: 'sys:0',
+        source: 'system_instruction' as const,
+        message: Object.freeze({
+          id: 'sys:0',
+          role: 'system' as const,
+          parts: Object.freeze([Object.freeze({ type: 'text' as const, text: 'sys' })]),
+          createdAt,
+          provenance: Object.freeze({
+            source: 'system_instruction', trust: 'trusted' as const, sensitivity: 'sensitive' as const,
+            sourceId: 'sys:0', createdAt
+          })
+        })
+      })]),
+      runtimeFacts: Object.freeze([Object.freeze({
+        id: 'runtime-stickers:test',
+        source: 'runtime_fact' as const,
+        message: Object.freeze({
+          id: 'runtime-stickers:test',
+          role: 'user' as const,
+          parts: Object.freeze([Object.freeze({ type: 'text' as const, text: formatted })]),
+          createdAt,
+          provenance: Object.freeze({
+            source: 'qq_runtime_metadata', trust: 'untrusted' as const, sensitivity: 'group' as const,
+            sourceId: 'runtime-stickers:test', createdAt
+          })
+        })
+      })]),
+      sessionHistory: Object.freeze([]),
+      groupContext: Object.freeze([]),
+      memoryContext: Object.freeze([]),
+      currentRequest: Object.freeze({
+        id: 'cur:1',
+        source: 'current_request' as const,
+        message: Object.freeze({
+          id: 'cur:1',
+          role: 'user' as const,
+          parts: Object.freeze([Object.freeze({ type: 'text' as const, text: 'hi' })]),
+          createdAt,
+          provenance: Object.freeze({
+            source: 'qq_message', trust: 'untrusted' as const, sensitivity: 'group' as const,
+            sourceId: 'cur:1', createdAt
+          })
+        })
+      }),
+      toolMessages: Object.freeze([])
+    }), '0123456789abcdef0123456789abcdef')
+    assert.equal(spans.length, 3)
   } finally {
     store.close()
     rmSync(dir, { recursive: true, force: true })

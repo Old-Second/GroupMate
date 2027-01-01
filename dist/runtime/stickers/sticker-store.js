@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } f
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkpointRuntimeSqlite, configureRuntimeSqlite } from '../sqlite-runtime-pragma.js';
+import { safeClipCodePoints } from '../common-text-helpers.js';
 import { DEFAULT_MAX_DHASH_DISTANCE, arePerceptuallyDuplicate, hammingDistanceHex256, isUsableDHash256 } from './sticker-perceptual-hash.js';
 export const STICKER_SQLITE_APPLICATION_ID = 0x474d5354;
 const SCHEMA_VERSION = 2;
@@ -516,11 +517,11 @@ export class StickerStore {
         return this.getTaggedCountForDay(nowMs);
     }
     applyTagResult(stickerId, update, nowMs) {
-        const summary = update.summary.trim().slice(0, 200);
-        const textInImage = update.textInImage.trim().slice(0, 200);
-        const emotions = [...new Set(update.emotions.map(e => e.trim()).filter(Boolean))].slice(0, 8);
-        const usageHint = update.usageHint.trim().slice(0, 200);
-        const safetyReason = update.safetyReason.trim().slice(0, 200);
+        const summary = safeClipCodePoints(update.summary.trim(), 200);
+        const textInImage = safeClipCodePoints(update.textInImage.trim(), 200);
+        const emotions = [...new Set(update.emotions.map(e => safeClipCodePoints(e.trim(), 64)).filter(Boolean))].slice(0, 8);
+        const usageHint = safeClipCodePoints(update.usageHint.trim(), 200);
+        const safetyReason = safeClipCodePoints(update.safetyReason.trim(), 200);
         const nextStatus = update.safe ? 'ready' : 'blocked';
         this.#db.exec('BEGIN IMMEDIATE');
         try {

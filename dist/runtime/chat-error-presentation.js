@@ -211,15 +211,44 @@ export function readChatErrorMetadata(error) {
         statusCode: getStatusCode(error)
     };
 }
+const INTERNAL_STAGE_MESSAGES = new Map([
+    ['agent.service.binding', '上下文组装校验异常，请稍后重试（上下文处理）'],
+    ['context.project_spans', '上下文组装校验异常，请稍后重试（上下文处理）'],
+    ['context.plan', '上下文组装校验异常，请稍后重试（上下文处理）'],
+    ['agent.service.create_runtime', '运行环境初始化异常，请稍后重试（运行初始化）'],
+    ['agent.bridge.runtime', '运行环境初始化异常，请稍后重试（运行初始化）'],
+    ['agent.service.lifecycle', '回复通道初始化异常，请稍后重试（回复通道）'],
+    ['agent.service.engine_start', '任务执行引擎异常，请稍后重试（执行引擎）'],
+    ['run.engine', '任务执行引擎异常，请稍后重试（执行引擎）'],
+    ['agent.bridge', '请求预处理异常，请稍后重试（请求预处理）']
+]);
+function readSafeTokenProperty(value, property) {
+    const candidate = readStringProperty(value, property);
+    return candidate !== undefined && SAFE_TOKEN.test(candidate) && candidate !== 'unknown'
+        ? candidate
+        : undefined;
+}
+function readSafeDetailTokenProperty(value, property) {
+    const candidate = readDetailStringProperty(value, property);
+    return candidate !== undefined && SAFE_TOKEN.test(candidate) && candidate !== 'unknown'
+        ? candidate
+        : undefined;
+}
 export function getChatErrorPresentation(error) {
     if (error === LEGACY_CONVERSATION_NOT_FOUND) {
         return createPresentation('conversation_not_found', '当前对话异常，已经清除，请重试', null, true);
     }
     const code = readStringProperty(error, 'code');
+    const stage = readSafeTokenProperty(error, 'stage');
+    const reason = readDetailStringProperty(error, 'reason');
+    const causeName = readSafeDetailTokenProperty(error, 'causeName');
     if (code === 'provider_invalid_request') {
         const statusCode = getStatusCode(error);
         const profileCode = readDetailStringProperty(error, 'profileCode') ?? readStringProperty(error, 'profileCode');
         const providerCode = readDetailStringProperty(error, 'providerCode') ?? readStringProperty(error, 'providerCode');
+        if (providerCode === 'context_length_exceeded') {
+            return createPresentation('context_budget_exceeded', '当前请求超出可用上下文范围，请缩短内容后重试', statusCode);
+        }
         if (statusCode === 402 || profileCode === 'deepseek_balance_insufficient' || providerCode === 'insufficient_balance_error') {
             return { ...STATUS_PRESENTATIONS.get(402), statusCode: statusCode ?? 402 };
         }
@@ -236,11 +265,47 @@ export function getChatErrorPresentation(error) {
         }
     }
     if (code === 'provider_protocol_error') {
-        const reason = readDetailStringProperty(error, 'reason');
         const profileCode = readDetailStringProperty(error, 'profileCode') ?? readStringProperty(error, 'profileCode');
         if (reason === 'provider_content_filtered' || reason === 'provider_refusal' || profileCode === 'deepseek_content_filtered') {
             return createPresentation('provider_content_filtered', '内容触发服务商安全审核，请调整表述后重试', getStatusCode(error));
         }
+    }
+    if (code === 'invalid_request') {
+        const message = stage === 'context.project_spans' || reason === 'context_canonical_invalid'
+            ? '上下文内容编码异常，请稍后重试（上下文校验）'
+            : stage === 'context.protocol' || stage === 'context.plan'
+                ? '上下文工具状态异常，请重试或使用 #清空对话'
+                : stage === 'agent.bridge.input'
+                    ? '请求内容为空，请补充内容后重试'
+                    : '请求内容或格式无效，请调整后重试';
+        return createPresentation('invalid_request', message, getStatusCode(error));
+    }
+    if (code === 'invalid_session') {
+        return createPresentation('invalid_session', '会话历史格式异常，请使用 #清空对话 后重试', getStatusCode(error));
+    }
+    if (code === 'storage_unavailable') {
+        return createPresentation('storage_unavailable', '本地任务存储暂时不可用，请稍后重试', getStatusCode(error));
+    }
+    if (code === 'storage_invalid_data') {
+        return createPresentation('storage_invalid_data', '本地任务状态数据异常，请联系机器人主人', getStatusCode(error));
+    }
+    if (code === 'authorization_changed') {
+        return createPresentation('authorization_changed', stage === 'run.context_authority'
+            ? '群成员状态或上下文校验未通过，请稍后重试'
+            : '当前权限或目标状态已变化，操作未执行', getStatusCode(error));
+    }
+    if (code === 'internal_error' || code === 'internal') {
+        const stageMessage = stage === undefined ? undefined : INTERNAL_STAGE_MESSAGES.get(stage);
+        const message = stageMessage !== undefined
+            ? stageMessage
+            : causeName !== undefined && stage !== undefined
+                ? `内部处理异常，请稍后重试（${stage} · ${causeName}）`
+                : stage !== undefined
+                    ? `内部处理异常，请稍后重试（${stage}）`
+                    : causeName !== undefined
+                        ? `内部处理异常，请稍后重试（${causeName}）`
+                        : '处理请求时出现异常，请稍后重试';
+        return createPresentation('internal_error', message, getStatusCode(error));
     }
     const stablePresentation = code === undefined
         ? undefined
@@ -268,6 +333,15 @@ export function getChatErrorPresentation(error) {
     }
     if (code && CONNECTION_CODES.has(code)) {
         return createPresentation('provider_connection_failed', '无法连接 AI 服务，请稍后重试', statusCode);
+    }
+    if (statusCode === 502) {
+        return createPresentation('provider_unknown_error', 'AI 服务网关异常（HTTP 502），请稍后重试', statusCode);
+    }
+    if (statusCode === 504) {
+        return createPresentation('provider_unknown_error', 'AI 服务网关超时（HTTP 504），请稍后重试', statusCode);
+    }
+    if (statusCode !== null) {
+        return createPresentation('provider_unknown_error', `AI 服务返回异常（HTTP ${statusCode}），请稍后重试`, statusCode);
     }
     return createPresentation('provider_unknown_error', '处理请求时出现异常，请稍后重试', statusCode);
 }
