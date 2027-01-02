@@ -32,10 +32,21 @@ export interface GroupReportStats {
   readonly topKeywords: readonly ReportKeywordStat[]
 }
 
-import { clipCodePoints, isPlaceholderSpeakerName, looksLikeRawJsonCardPayload } from '../common-text-helpers.js'
+import {
+  clipCodePoints,
+  isPlaceholderSpeakerName,
+  isQqClientFallbackText,
+  looksLikeRawJsonCardPayload
+} from '../common-text-helpers.js'
 
 const BEIJING_OFFSET_MS = 8 * 3_600_000
 const DAY_MS = 86_400_000
+const SINGLE_CJK_STOP_CHARS = new Set([
+  ...'的了是我你他她它在有就不也都很好这那和与或但而去吃打真还把被给让向从到对比跟用想要会能可说看听做来走大小多少没太最再又才刚已正只挺蛮嘛吧呢啊呀哦嗯哈啦咯哇吗么啥哪谁几个次下上里中外前后着过得地之并且虽因所如若则却倒偏竟更别连哇噢呃唉喂靠草操捏呗呐哩咧喔往叫使同非莫勿未否每各某本该此其怎一二三四五六七八九十百千万亿两半全整件条张支位名些点种样类群新老旧坏长短高低快慢寡买卖家玩聊配写读发收开关拿放找问答帮笑哭睡坐站跑喝穿带回出进起掉换改加减算变当住等送借贵'
+])
+const ZH_WORD_SEGMENTER: Intl.Segmenter | null = typeof Intl?.Segmenter === 'function'
+  ? new Intl.Segmenter('zh-CN', { granularity: 'word' })
+  : null
 const STOPWORDS = new Set([
   '的', '了', '是', '我', '你', '他', '她', '它', '们', '在', '有', '就', '不', '也', '都', '很', '这', '那',
   '和', '与', '或', '但', '而', '如果', '因为', '所以', '还是', '不是', '没有', '什么', '怎么', '为什么',
@@ -47,6 +58,10 @@ const STOPWORDS = new Set([
   '他们', '自己', '这样', '那样', '还有', '还是', '是不是', '有没有',
   '群友', '图片', '表情', '语音', '转发', '视频', '文件', '链接', '合并转发', '卡片', '引用',
   '都是', '也是', '只是', '那是', '这是', '而且', '比较', '非常', '特别', '基本', '估计', '好像',
+  '什么时候', '我也', '你也', '他也', '我都', '你都', '我就', '你就', '死了', '好了', '一起去', '一条',
+  '啥不', '不来', '那时', '这边', '那边', '这里', '那里', '哪里', '以后', '以前', '之前', '之后',
+  '刚才', '刚刚', '以为', '干嘛', '干啥', '咋样', '怎么说', '差不多', '不一定', '没办法', '无所谓',
+  '说实话', '说白了', '卧槽', '我靠',
   'the', 'and', 'for', 'that', 'this',
   'with', 'from', 'have', 'http', 'https', 'com', 'cn', 'www', 'img', 'png', 'jpg', 'gif', 'webp'
 ])
@@ -114,7 +129,7 @@ export function dedupeReportMessages (messages: readonly ReportMessage[]): reado
   const sorted = [...messages].sort((a, b) => a.timestampMs - b.timestampMs)
   for (const msg of sorted) {
     const cleaned = msg.text.replace(/\s+/gu, ' ').trim()
-    if (cleaned === '' || cleaned.startsWith('#')) continue
+    if (cleaned === '' || cleaned.startsWith('#') || isQqClientFallbackText(cleaned)) continue
     const candidateName = clipCodePoints(msg.speakerName.trim(), 24)
     // Bucket timestamp to 10s so cognition buffer vs OneBot history overlap deduplicates reliably.
     const bucket = Math.floor(msg.timestampMs / 10_000)
@@ -151,36 +166,53 @@ export function extractReportKeywords (
   }
 
   for (const msg of messages) {
-    if (looksLikeRawJsonCardPayload(msg.text)) continue
+    if (looksLikeRawJsonCardPayload(msg.text) || isQqClientFallbackText(msg.text)) continue
     const text = msg.text.replace(/https?:\/\/\S+/gi, ' ').replace(/\[[^\]]{1,24}\]/g, ' ')
     const seenInMsg = new Set<string>()
-    const asciiTokens = text.match(/[A-Za-z][A-Za-z0-9_+#.-]{1,20}/g) ?? []
-    for (const tok of asciiTokens) {
-      const lower = tok.toLowerCase()
-      if (!seenInMsg.has(lower)) {
-        seenInMsg.add(lower)
-        addTerm(lower)
+    const recordCandidate = (term: string): void => {
+      const normalized = term.toLowerCase()
+      if (!seenInMsg.has(normalized)) {
+        seenInMsg.add(normalized)
+        addTerm(normalized)
       }
     }
-    const cjkRuns = text.match(/[\u4e00-\u9fff]{2,}/gu) ?? []
-    for (const run of cjkRuns) {
-      if (run.length === 2) {
-        if (!seenInMsg.has(run)) {
-          seenInMsg.add(run)
-          addTerm(run)
+    const asciiTokens = text.match(/[A-Za-z][A-Za-z0-9_+#.-]{1,20}/g) ?? []
+    for (const tok of asciiTokens) {
+      recordCandidate(tok)
+    }
+    if (ZH_WORD_SEGMENTER !== null) {
+      let oovRun = ''
+      const flushOov = (): void => {
+        const len = [...oovRun].length
+        if (len >= 2 && len <= 4) {
+          recordCandidate(oovRun)
         }
-        continue
+        oovRun = ''
       }
-      if (run.length <= 4 && !seenInMsg.has(run)) {
-        seenInMsg.add(run)
-        addTerm(run)
-      }
-      for (let i = 0; i <= run.length - 2; i += 1) {
-        const gram = run.slice(i, i + 2)
-        if (!seenInMsg.has(gram)) {
-          seenInMsg.add(gram)
-          addTerm(gram)
+      for (const seg of ZH_WORD_SEGMENTER.segment(text)) {
+        if (!seg.isWordLike) {
+          flushOov()
+          continue
         }
+        const word = seg.segment
+        if (/^[\u4e00-\u9fff]$/u.test(word)) {
+          if (SINGLE_CJK_STOP_CHARS.has(word)) {
+            flushOov()
+          } else {
+            oovRun += word
+          }
+          continue
+        }
+        flushOov()
+        if (/^[\u4e00-\u9fff]{2,}$/u.test(word)) {
+          recordCandidate(word)
+        }
+      }
+      flushOov()
+    } else {
+      const cjkRuns = text.match(/[\u4e00-\u9fff]{2,4}/gu) ?? []
+      for (const run of cjkRuns) {
+        recordCandidate(run)
       }
     }
   }

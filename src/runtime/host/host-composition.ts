@@ -751,6 +751,11 @@ export async function bootstrapGroupMateHost (
           messageCount,
           inputTokens: usage?.inputTokens ?? null,
           outputTokens: usage?.outputTokens ?? null
+        })),
+        onFailure: (reason, detail) => runtimeLogger.info(Object.freeze({
+          event: 'groupmate.report.analysis_failure',
+          reason,
+          ...detail
         }))
       },
       renderImage: async html => await renderGroupReportImage(html, {

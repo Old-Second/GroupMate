@@ -301,6 +301,16 @@ export function sanitizeGroupHistoryRawText (raw: string): string {
   return out
 }
 
+export function isQqClientFallbackText (raw: string): boolean {
+  const normalized = unescapeOneBotEntities(raw).replace(/\s+/gu, ' ').trim()
+  if (normalized === '') return false
+  return /^\[QQ红包\]\s*(?:请使用(?:最)?新版(?:手机)?QQ(?:查收红包|查看)[^。！!]*[。！!]?)?$/u.test(normalized) ||
+    /^请使用(?:最)?新版(?:手机)?QQ(?:查收红包|查看[^。！!]*)[。！!]?$/u.test(normalized) ||
+    /^(?:你的QQ|当前(?:QQ)?版本)暂不支持查看/u.test(normalized) ||
+    /^\[?(?:当前版本|该消息类型)暂不支持(?:查看|该消息类型)[^\]]*\]?$/u.test(normalized) ||
+    /^(?:\[[^\]]{1,20}\])?\s*请(?:升级|使用)(?:最)?新版(?:手机)?QQ查看/u.test(normalized)
+}
+
 export function extractPlainChatText (event: Record<string, unknown>): string {
   if (Array.isArray(event.message) && event.message.length > 0) {
     const parts: string[] = []
@@ -314,17 +324,18 @@ export function extractPlainChatText (event: Record<string, unknown>): string {
       }
     }
     const joined = parts.join(' ').replace(/\s+/gu, ' ').trim()
-    if (joined === '' || looksLikeRawJsonCardPayload(joined)) return ''
+    if (joined === '' || looksLikeRawJsonCardPayload(joined) || isQqClientFallbackText(joined)) return ''
     return joined
   }
   if (typeof event.raw_message === 'string' && event.raw_message.trim() !== '') {
     const stripped = stripCqCodesBalanced(event.raw_message).replace(/\s+/gu, ' ').trim()
-    if (stripped === '' || looksLikeRawJsonCardPayload(stripped)) return ''
+    if (stripped === '' || looksLikeRawJsonCardPayload(stripped) || isQqClientFallbackText(stripped)) return ''
     return stripped
   }
   if (typeof event.msg === 'string') {
     const stripped = stripCqCodesBalanced(event.msg).replace(/\s+/gu, ' ').trim()
-    return looksLikeRawJsonCardPayload(stripped) ? '' : stripped
+    if (looksLikeRawJsonCardPayload(stripped) || isQqClientFallbackText(stripped)) return ''
+    return stripped
   }
   return ''
 }

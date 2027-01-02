@@ -36,7 +36,7 @@ function isValidStoredRecord(value, groupId, day) {
     if (value === null || typeof value !== 'object' || Array.isArray(value))
         return false;
     const rec = value;
-    if (rec.schemaVersion !== 4 || rec.groupId !== groupId || rec.day !== day)
+    if (rec.schemaVersion !== 5 || rec.groupId !== groupId || rec.day !== day)
         return false;
     if (typeof rec.text !== 'string' || typeof rec.hasImage !== 'boolean')
         return false;
@@ -208,7 +208,7 @@ export function createGroupReportCache(cacheDir, options = {}) {
                     safeUnlink(paths.pngPath);
                 }
                 const stored = {
-                    schemaVersion: 4,
+                    schemaVersion: 5,
                     groupId,
                     groupName,
                     day,

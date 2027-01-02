@@ -41,7 +41,7 @@ test('group report date parsing and stats compute 24h distribution, peak hour, n
   const messages = dedupeReportMessages([
     { userId: '101', speakerName: '小明', text: 'TypeScript 构建真快', timestampMs: base },
     { userId: '101', speakerName: '小明', text: 'TypeScript 构建真快', timestampMs: base + 1_000 }, // deduped
-    { userId: '102', speakerName: '小红', text: '我也喜欢 TypeScript 和装机', timestampMs: base + 60_000 },
+    { userId: '102', speakerName: '小红', text: '我也喜欢 TypeScript，准备装机', timestampMs: base + 60_000 },
     { userId: '101', speakerName: '小明', text: '凌晨还在折腾装机', timestampMs: night },
     { userId: '103', speakerName: '阿强', text: '#群聊日报', timestampMs: base + 120_000 } // command skipped
   ])
@@ -831,4 +831,279 @@ test('analyzeGroupReport forbids u1/u2 aliases in prompt, restores aliases in na
     hasImage: false
   }))
   assert.equal(createGroupReportCache(cacheDir).read('90010', '2026-12-30'), null)
+})
+
+test('extractPlainChatText and GroupReport stats filter QQ client fallback placeholders and use Intl.Segmenter compounds', async t => {
+  const { extractPlainChatText, isQqClientFallbackText } = await import('../../src/runtime/common-text-helpers.js')
+  const { extractReportKeywords } = await import('../../src/runtime/report/group-report-stats.js')
+  const yMs = Date.parse('2027-01-01T06:00:00.000Z')
+
+  assert.equal(isQqClientFallbackText('[QQ红包]请使用新版手机QQ查收红包。'), true)
+  assert.equal(isQqClientFallbackText('&#91;QQ红包&#93;请使用新版手机QQ查收红包。'), true)
+  assert.equal(isQqClientFallbackText('你的QQ暂不支持查看[红包]'), true)
+  assert.equal(isQqClientFallbackText('当前版本暂不支持查看'), true)
+  assert.equal(isQqClientFallbackText('请升级新版QQ查看该消息'), true)
+  assert.equal(isQqClientFallbackText('今天发了好多红包大家新年快乐'), false)
+  assert.equal(isQqClientFallbackText('我手机QQ更新到新版了'), false)
+  assert.equal(isQqClientFallbackText('[有新文件]'), false)
+
+  assert.equal(extractPlainChatText({ message: [{ type: 'text', text: '[QQ红包]请使用新版手机QQ查收红包。' }] }), '')
+  assert.equal(extractPlainChatText({ raw_message: '&#91;QQ红包&#93;请使用新版手机QQ查收红包。' }), '')
+  assert.equal(extractPlainChatText({ msg: '你的QQ暂不支持查看此消息' }), '')
+  assert.equal(extractPlainChatText({ msg: '今天抢到红包真开心' }), '今天抢到红包真开心')
+
+  const deduped = dedupeReportMessages([
+    { userId: '1', speakerName: '[有新文件]', text: '[QQ红包]请使用新版手机QQ查收红包。', timestampMs: yMs },
+    { userId: '2', speakerName: '乙', text: '&#91;QQ红包&#93;请使用新版手机QQ查收红包。', timestampMs: yMs + 1_000 },
+    { userId: '1', speakerName: '[有新文件]', text: '新年快乐！蛋挞真好吃，去光谷买蛋挞', timestampMs: yMs + 2_000 },
+    { userId: '2', speakerName: '乙', text: '新年快乐！光谷那家蛋挞确实不错，顺便聊 C++ 和 TypeScript', timestampMs: yMs + 3_000 },
+    { userId: '3', speakerName: '丙', text: '这群没救了，戴森球计划和国产大模型配 TypeScript 与 C++', timestampMs: yMs + 4_000 },
+    { userId: '4', speakerName: '丁', text: '戴森球和装机，今年装机好贵', timestampMs: yMs + 5_000 },
+    { userId: '5', speakerName: '戊', text: '我也打算装机玩戴森球', timestampMs: yMs + 6_000 }
+  ])
+  assert.equal(deduped.length, 5)
+  assert.equal(deduped[0]?.speakerName, '[有新文件]')
+  const kw = extractReportKeywords(deduped, 20).map(k => k.word)
+  for (const expected of ['新年快乐', '蛋挞', '光谷', '装机', '戴森球', 'typescript', 'c++']) {
+    assert.ok(kw.includes(expected), `expected keyword missing: ${expected} (got ${kw.join(', ')})`)
+  }
+  for (const banned of ['版手', '请使', '使用', '新版', '用新', '查收红包', '年快', '群没', '救了', '产大', '大模']) {
+    assert.equal(kw.includes(banned), false, `unexpected fragment leaked: ${banned}`)
+  }
+
+  // schemaVersion 4 is rejected and write persists schemaVersion 5
+  const cacheDir = mkdtempSync(path.join(tmpdir(), 'groupmate-report-v5-'))
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
+  const { mkdirSync, readFileSync, writeFileSync } = await import('node:fs')
+  const legacyDir = path.join(cacheDir, '90011')
+  mkdirSync(legacyDir, { recursive: true })
+  const stats = computeGroupReportStats('2027-01-01', deduped)
+  writeFileSync(path.join(legacyDir, '2027-01-01.json'), JSON.stringify({
+    schemaVersion: 4,
+    groupId: '90011',
+    groupName: 'test',
+    day: '2027-01-01',
+    createdAtMs: yMs,
+    stats,
+    analysis: null,
+    text: 'old-v4',
+    hasImage: false
+  }))
+  const cache = createGroupReportCache(cacheDir)
+  assert.equal(cache.read('90011', '2027-01-01'), null)
+  cache.write('90011', '2027-01-01', 'test', { stats, analysis: null, html: '', text: 'new-v5', image: null }, yMs)
+  const stored = JSON.parse(readFileSync(path.join(legacyDir, '2027-01-01.json'), 'utf8')) as { schemaVersion: number }
+  assert.equal(stored.schemaVersion, 5)
+  assert.equal(cache.read('90011', '2027-01-01')?.text, 'new-v5')
+})
+
+test('analyzeGroupReport repairs malformed JSON, retries once on transient failures, skips retry on refusal/402, and emits redacted onFailure', async () => {
+  const baseMs = Date.parse('2027-01-01T08:00:00.000Z')
+  const msgs = Array.from({ length: 10 }, (_, idx) => ({
+    userId: String(200 + (idx % 2)),
+    speakerName: idx % 2 === 0 ? '甲' : '乙',
+    text: `聊了第 ${idx + 1} 个话题`,
+    timestampMs: baseMs + idx * 1_000
+  }))
+
+  // 1. JSON repair: prose around fenced JSON + trailing comma + raw newline inside string
+  const repaired = await analyzeGroupReport(msgs, {
+    model: () => 'fixture-model',
+    adapter: {
+      async complete (): Promise<ModelTurn> {
+        return {
+          text: '以下是总结：\n```json\n{"summary":"第一行\n第二行","topics":[{"title":"测试","summary":"说明",},],"quotes":[],"titles":[],}\n```\n希望喜欢',
+          toolCalls: [],
+          finishReason: 'stop'
+        }
+      }
+    }
+  })
+  assert.ok(repaired !== null)
+  assert.equal(repaired.summary, '第一行 第二行')
+  assert.equal(repaired.topics.length, 1)
+
+  // 2. Retry once after invalid_json and emit redacted onFailure for attempt 1
+  const failures: Array<{ reason: string; detail: Record<string, unknown> }> = []
+  let attempts = 0
+  const retried = await analyzeGroupReport(msgs, {
+    model: () => 'fixture-model',
+    onFailure: (reason, detail) => failures.push({ reason, detail: { ...detail } }),
+    adapter: {
+      async complete (): Promise<ModelTurn> {
+        attempts += 1
+        if (attempts === 1) {
+          return { text: 'not json at all', toolCalls: [], finishReason: 'stop', usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } }
+        }
+        return {
+          text: JSON.stringify({ summary: '第二次成功', topics: [], quotes: [], titles: [] }),
+          toolCalls: [],
+          finishReason: 'stop'
+        }
+      }
+    }
+  })
+  assert.equal(attempts, 2)
+  assert.equal(retried?.summary, '第二次成功')
+  assert.equal(failures.length, 1)
+  assert.equal(failures[0]?.reason, 'invalid_json')
+  assert.equal(failures[0]?.detail.attempt, 1)
+  assert.equal(failures[0]?.detail.maxAttempts, 2)
+  assert.equal(failures[0]?.detail.inputTokens, 100)
+  assert.equal(failures[0]?.detail.outputTokens, 20)
+
+  // 3. Refusal does NOT retry
+  let refusalAttempts = 0
+  const refusalFailures: string[] = []
+  const refused = await analyzeGroupReport(msgs, {
+    model: () => 'fixture-model',
+    onFailure: reason => refusalFailures.push(reason),
+    adapter: {
+      async complete (): Promise<ModelTurn> {
+        refusalAttempts += 1
+        return { text: '', refusal: 'policy', toolCalls: [], finishReason: 'stop' }
+      }
+    }
+  })
+  assert.equal(refused, null)
+  assert.equal(refusalAttempts, 1)
+  assert.deepEqual(refusalFailures, ['refusal'])
+
+  // 4. Non-retryable 402 insufficient_balance does NOT retry
+  let billingAttempts = 0
+  const billingFailures: string[] = []
+  const billing = await analyzeGroupReport(msgs, {
+    model: () => 'fixture-model',
+    onFailure: reason => billingFailures.push(reason),
+    adapter: {
+      async complete (): Promise<ModelTurn> {
+        billingAttempts += 1
+        const err = new Error('quota') as Error & { status: number; code: string }
+        err.status = 402
+        err.code = 'insufficient_balance'
+        throw err
+      }
+    }
+  })
+  assert.equal(billing, null)
+  assert.equal(billingAttempts, 1)
+  assert.deepEqual(billingFailures, ['provider_error'])
+})
+
+test('GroupReportService marks below_min per day and consumes .regen-queue.json safely without delivering when deliver=false', async t => {
+  const cacheDir = mkdtempSync(path.join(tmpdir(), 'groupmate-report-regen-'))
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
+  const { readFileSync, writeFileSync } = await import('node:fs')
+  const redis = new MemoryRedis()
+  const nowMs = Date.parse('2027-01-01T16:05:00.000Z') // Beijing 2027-01-02 00:05
+  const yMs = Date.parse('2027-01-01T06:00:00.000Z')
+  const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const diagnostics: Array<Readonly<Record<string, unknown>>> = []
+  let quietLoads = 0
+  let regenTargetAvailable = false
+  let deliveredCount = 0
+
+  const service = new GroupReportService({
+    redis,
+    cacheDir,
+    config: () => ({ groupReportEnabled: true, groupReportWhitelistGroups: ['90001'] }),
+    now: () => nowMs,
+    cooldownMs: 0,
+    enableScheduler: false,
+    onDiagnostic: entry => diagnostics.push(entry),
+    analyzer: {
+      model: () => 'report-model',
+      adapter: {
+        async complete (): Promise<ModelTurn> {
+          return {
+            text: JSON.stringify({
+              summary: '全天讨论氛围轻松。',
+              topics: [{ title: '新年问候', summary: '大家互道新年快乐' }],
+              quotes: [],
+              titles: []
+            }),
+            toolCalls: [],
+            finishReason: 'stop'
+          }
+        }
+      }
+    },
+    renderImage: async () => fakePng,
+    loadScheduledTarget: async groupId => {
+      if (groupId === '90001') {
+        quietLoads += 1
+        return {
+          groupName: 'Quiet',
+          history: Array.from({ length: 3 }, (_, idx) => ({
+            user_id: 100 + idx,
+            sender: { nickname: `U${idx}` },
+            raw_message: `msg-${idx}`,
+            time: Math.floor((yMs + idx * 1_000) / 1_000)
+          })),
+          sendImage: async () => { deliveredCount += 1 },
+          sendText: async () => { deliveredCount += 1 }
+        }
+      }
+      if (!regenTargetAvailable) return null
+      return {
+        groupName: 'Target',
+        history: Array.from({ length: 10 }, (_, idx) => ({
+          user_id: 200 + (idx % 2),
+          sender: { nickname: `M${idx % 2}` },
+          raw_message: `新年快乐 聊了第 ${idx} 条`,
+          time: Math.floor((yMs + idx * 60_000) / 1_000)
+        })),
+        sendImage: async () => { deliveredCount += 1 },
+        sendText: async () => { deliveredCount += 1 }
+      }
+    }
+  })
+  try {
+    // 1. scheduled_below_min persists marker so second poll skips fetch and diagnostic
+    assert.equal(await service.runScheduledIfDue(), 0)
+    assert.equal(await service.runScheduledIfDue(), 0)
+    assert.equal(quietLoads, 1)
+    assert.equal(diagnostics.filter(d => d.action === 'scheduled_below_min').length, 1)
+    assert.equal(await redis.get('GROUPMATE:REPORT:SENT:90001:2027-01-01'), 'below_min')
+
+    const queuePath = path.join(cacheDir, '.regen-queue.json')
+
+    // 2. Expired queue file is unlinked cleanly
+    writeFileSync(queuePath, JSON.stringify({
+      createdAtMs: nowMs - 31 * 60_000,
+      items: [{ groupId: '90002', targetDay: '2027-01-01', deliver: false }]
+    }))
+    assert.equal(await service.runPendingRegenerations(), 0)
+    assert.equal(existsSync(queuePath), false)
+
+    // 3. no_target defers once, then regenerates & caches v5 when target appears without sending message
+    writeFileSync(queuePath, JSON.stringify({
+      createdAtMs: nowMs,
+      items: [
+        { groupId: '90002', targetDay: '2027-01-01', deliver: false },
+        { groupId: '90003', targetDay: '2027-01-02', deliver: true } // future day ignored
+      ]
+    }))
+    assert.equal(await service.runPendingRegenerations(), 0)
+    assert.equal(existsSync(queuePath), true)
+    const deferred = JSON.parse(readFileSync(queuePath, 'utf8')) as { items: Array<{ attempts: number; groupId: string }> }
+    assert.equal(deferred.items.length, 1)
+    assert.equal(deferred.items[0]?.attempts, 1)
+
+    regenTargetAvailable = true
+    assert.equal(await service.runPendingRegenerations(), 1)
+    assert.equal(existsSync(queuePath), false)
+    assert.equal(deliveredCount, 0)
+    const cached = JSON.parse(readFileSync(path.join(cacheDir, '90002', '2027-01-01.json'), 'utf8')) as {
+      schemaVersion: number
+      hasImage: boolean
+      analysis: { summary: string } | null
+    }
+    assert.equal(cached.schemaVersion, 5)
+    assert.equal(cached.hasImage, true)
+    assert.equal(cached.analysis?.summary, '全天讨论氛围轻松。')
+    assert.ok(existsSync(path.join(cacheDir, '90002', '2027-01-01.png')))
+  } finally {
+    service.close()
+  }
 })

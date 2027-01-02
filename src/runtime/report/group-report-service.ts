@@ -1,3 +1,5 @@
+import { existsSync, lstatSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
 import {
   clipCodePoints,
   extractPlainChatText,
@@ -135,6 +137,28 @@ function normalizeOneBotHistory (history: readonly unknown[]): readonly ReportMe
 }
 
 const MAX_REPORT_MAP_ENTRIES = 512
+const REGEN_QUEUE_FILENAME = '.regen-queue.json'
+const REGEN_QUEUE_MAX_BYTES = 8_192
+const REGEN_QUEUE_MAX_AGE_MS = 30 * 60_000
+const REGEN_QUEUE_MAX_ITEMS = 8
+const REGEN_QUEUE_MAX_ATTEMPTS = 3
+const REGEN_STARTUP_INITIAL_DELAY_MS = 15_000
+const REGEN_STARTUP_RETRY_DELAY_MS = 20_000
+const REGEN_STARTUP_MAX_FOLLOWUPS = 2
+const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/
+
+interface RegenQueueItem {
+  readonly groupId: string
+  readonly targetDay: string
+  readonly deliver: boolean
+  readonly attempts: number
+}
+
+function safeUnlinkFile (filePath: string): void {
+  try {
+    if (existsSync(filePath)) unlinkSync(filePath)
+  } catch { /* ignore cleanup error */ }
+}
 
 function setBoundedTimestamp (map: Map<string, number>, key: string, value: number): void {
   if (map.has(key)) map.delete(key)
@@ -158,6 +182,7 @@ export class GroupReportService {
   readonly #analyzer: GroupReportAnalyzerOptions | undefined
   readonly #renderImage: ((html: string) => Promise<Buffer | null>) | undefined
   readonly #cache: GroupReportCache | undefined
+  readonly #regenQueuePath: string | undefined
   readonly #now: () => number
   readonly #cooldownMs: number
   readonly #onDiagnostic: ((entry: Readonly<Record<string, unknown>>) => void) | undefined
@@ -165,6 +190,8 @@ export class GroupReportService {
   readonly #lastCacheReplayMs = new Map<string, number>()
   readonly #inFlight = new Set<string>()
   #schedulerTimer: ReturnType<typeof setInterval> | null = null
+  #startupRegenTimer: ReturnType<typeof setTimeout> | null = null
+  #regenInFlight = false
   #closed = false
 
   constructor (options: GroupReportServiceOptions) {
@@ -180,6 +207,9 @@ export class GroupReportService {
         ? createGroupReportCache(options.cacheDir)
         : undefined
     )
+    this.#regenQueuePath = typeof options.cacheDir === 'string' && options.cacheDir.trim() !== ''
+      ? path.join(path.resolve(options.cacheDir), REGEN_QUEUE_FILENAME)
+      : undefined
     this.#now = options.now ?? (() => Date.now())
     this.#cooldownMs = Math.max(0, options.cooldownMs ?? 60_000)
     this.#onDiagnostic = options.onDiagnostic
@@ -187,10 +217,34 @@ export class GroupReportService {
     if (options.enableScheduler !== false && options.loadScheduledTarget !== undefined) {
       this.#schedulerTimer = setInterval(() => {
         if (this.#closed) return
+        void this.runPendingRegenerations().catch(() => undefined)
         void this.runScheduledIfDue().catch(() => undefined)
       }, SCHEDULER_INTERVAL_MS)
       this.#schedulerTimer.unref?.()
+
+      if (this.#regenQueuePath !== undefined && existsSync(this.#regenQueuePath)) {
+        this.#scheduleStartupRegen(REGEN_STARTUP_INITIAL_DELAY_MS, 0)
+      }
     }
+  }
+
+  #scheduleStartupRegen (delayMs: number, followupCount: number): void {
+    if (this.#closed || this.#regenQueuePath === undefined) return
+    if (this.#startupRegenTimer !== null) {
+      clearTimeout(this.#startupRegenTimer)
+      this.#startupRegenTimer = null
+    }
+    this.#startupRegenTimer = setTimeout(() => {
+      this.#startupRegenTimer = null
+      if (this.#closed) return
+      void this.runPendingRegenerations().then(() => {
+        if (!this.#closed && followupCount < REGEN_STARTUP_MAX_FOLLOWUPS &&
+          this.#regenQueuePath !== undefined && existsSync(this.#regenQueuePath)) {
+          this.#scheduleStartupRegen(REGEN_STARTUP_RETRY_DELAY_MS, followupCount + 1)
+        }
+      }).catch(() => undefined)
+    }, delayMs)
+    this.#startupRegenTimer.unref?.()
   }
 
   nowMs (): number {
@@ -200,6 +254,10 @@ export class GroupReportService {
   close (): void {
     if (this.#closed) return
     this.#closed = true
+    if (this.#startupRegenTimer !== null) {
+      clearTimeout(this.#startupRegenTimer)
+      this.#startupRegenTimer = null
+    }
     if (this.#schedulerTimer !== null) {
       clearInterval(this.#schedulerTimer)
       this.#schedulerTimer = null
@@ -455,6 +513,145 @@ export class GroupReportService {
     return Object.freeze([...set].slice(0, MAX_TRACKED_GROUPS))
   }
 
+  async runPendingRegenerations (): Promise<number> {
+    if (this.#closed || this.#regenInFlight || this.#loadScheduledTarget === undefined || this.#regenQueuePath === undefined) {
+      return 0
+    }
+    const queuePath = this.#regenQueuePath
+    if (!existsSync(queuePath)) return 0
+    let stat: ReturnType<typeof lstatSync>
+    try {
+      stat = lstatSync(queuePath)
+    } catch {
+      return 0
+    }
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > REGEN_QUEUE_MAX_BYTES) {
+      return 0
+    }
+
+    const nowMs = this.#now()
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(readFileSync(queuePath, 'utf8'))
+    } catch {
+      safeUnlinkFile(queuePath)
+      return 0
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      safeUnlinkFile(queuePath)
+      return 0
+    }
+    const doc = parsed as Record<string, unknown>
+    const createdAtMs = typeof doc.createdAtMs === 'number' ? doc.createdAtMs : Number.NaN
+    if (!Number.isFinite(createdAtMs) || createdAtMs < nowMs - REGEN_QUEUE_MAX_AGE_MS || createdAtMs > nowMs + 60_000) {
+      safeUnlinkFile(queuePath)
+      return 0
+    }
+    const rawItems = Array.isArray(doc.items) ? doc.items : []
+    const today = beijingDayString(nowMs)
+    const oldestAllowedDay = beijingDayString(nowMs - MAX_MANUAL_REPORT_AGE_DAYS * DAY_MS)
+    const items: RegenQueueItem[] = []
+    for (const raw of rawItems) {
+      if (items.length >= REGEN_QUEUE_MAX_ITEMS) break
+      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue
+      const rec = raw as Record<string, unknown>
+      const groupId = normalizeId(rec.groupId)
+      const targetDay = typeof rec.targetDay === 'string' ? rec.targetDay.trim() : ''
+      const attempts = typeof rec.attempts === 'number' && Number.isFinite(rec.attempts) && rec.attempts >= 0
+        ? Math.trunc(rec.attempts)
+        : 0
+      if (groupId === '' || !DAY_PATTERN.test(targetDay) || targetDay >= today || targetDay < oldestAllowedDay) {
+        continue
+      }
+      if (attempts >= REGEN_QUEUE_MAX_ATTEMPTS) continue
+      items.push(Object.freeze({
+        groupId,
+        targetDay,
+        deliver: rec.deliver === true,
+        attempts
+      }))
+    }
+    // Unlink before running so a crash during regeneration cannot loop forever.
+    safeUnlinkFile(queuePath)
+    if (items.length === 0) return 0
+
+    this.#regenInFlight = true
+    const deferred: RegenQueueItem[] = []
+    let completed = 0
+    try {
+      for (const item of items) {
+        if (this.#closed) {
+          deferred.push(item)
+          continue
+        }
+        if (this.#inFlight.has(item.groupId)) {
+          if (item.attempts + 1 < REGEN_QUEUE_MAX_ATTEMPTS) {
+            deferred.push(Object.freeze({ ...item, attempts: item.attempts + 1 }))
+          }
+          continue
+        }
+        this.#inFlight.add(item.groupId)
+        try {
+          const target = await this.#loadScheduledTarget(item.groupId, item.targetDay).catch(() => null)
+          if (target === null) {
+            const nextAttempt = item.attempts + 1
+            this.#onDiagnostic?.(Object.freeze({
+              action: 'regen_no_target',
+              targetDay: item.targetDay,
+              attempt: nextAttempt
+            }))
+            if (nextAttempt < REGEN_QUEUE_MAX_ATTEMPTS) {
+              deferred.push(Object.freeze({ ...item, attempts: nextAttempt }))
+            }
+            continue
+          }
+          const report = await this.#generateReportUnlocked({
+            groupId: item.groupId,
+            groupName: target.groupName,
+            targetDay: item.targetDay,
+            history: target.history,
+            persistFinalCache: true
+          })
+          const cached = report.stats.totalMessages > 0 && this.#cache !== undefined &&
+            this.#isCacheableFinalReport(item.targetDay, report)
+          let delivered = false
+          if (item.deliver) {
+            if (report.image !== null) {
+              delivered = await target.sendImage(report.image).then(() => true).catch(async () => {
+                return await target.sendText(report.text).then(() => true).catch(() => false)
+              })
+            } else {
+              delivered = await target.sendText(report.text).then(() => true).catch(() => false)
+            }
+            if (delivered) {
+              await this.#redis.set(`${REPORT_SENT_PREFIX}${item.groupId}:${item.targetDay}`, '1', { EX: SENT_TTL_SECONDS })
+            }
+          }
+          completed += 1
+          this.#onDiagnostic?.(Object.freeze({
+            action: 'regen_completed',
+            targetDay: item.targetDay,
+            totalMessages: report.stats.totalMessages,
+            hasImage: report.image !== null,
+            hasAnalysis: report.analysis !== null,
+            cached,
+            delivered
+          }))
+        } finally {
+          this.#inFlight.delete(item.groupId)
+        }
+      }
+      if (deferred.length > 0 && !this.#closed) {
+        try {
+          writeFileSync(queuePath, JSON.stringify({ createdAtMs, items: deferred }), { mode: 0o600 })
+        } catch { /* ignore queue write-back failure */ }
+      }
+      return completed
+    } finally {
+      this.#regenInFlight = false
+    }
+  }
+
   #schedulingInFlight = false
 
   async runScheduledIfDue (): Promise<number> {
@@ -476,7 +673,8 @@ export class GroupReportService {
         if (this.#inFlight.has(groupId)) continue
         if (!(await this.isGroupEnabled(groupId))) continue
         const sentKey = `${REPORT_SENT_PREFIX}${groupId}:${targetDay}`
-        if (await this.#redis.get(sentKey) === '1') continue
+        const sentState = await this.#redis.get(sentKey)
+        if (sentState === '1' || sentState === 'below_min') continue
 
         this.#inFlight.add(groupId)
         try {
@@ -503,6 +701,7 @@ export class GroupReportService {
             minMessages: MIN_SCHEDULED_MESSAGES
           })
           if (report.stats.totalMessages < MIN_SCHEDULED_MESSAGES) {
+            await this.#redis.set(sentKey, 'below_min', { EX: SENT_TTL_SECONDS })
             this.#onDiagnostic?.(Object.freeze({
               action: 'scheduled_below_min',
               targetDay,
