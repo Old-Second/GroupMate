@@ -37,6 +37,7 @@ function messageText (value: unknown): string {
     if (record.type === 'video') return '[视频]'
     if (record.type === 'record') return '[语音]'
     if (record.type === 'file') return '[文件]'
+    if (record.type === 'wallet' || record.type === 'redbag') return '[QQ红包]'
     return ''
   }).join('')
 }

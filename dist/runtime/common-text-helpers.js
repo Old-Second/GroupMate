@@ -298,6 +298,10 @@ export function sanitizeGroupHistoryRawText(raw) {
                 case 'file':
                     out += '[文件]';
                     break;
+                case 'wallet':
+                case 'redbag':
+                    out += QQ_RED_PACKET_PLACEHOLDER;
+                    break;
                 case 'json':
                 case 'xml':
                     out += summarizeCardCqBody(cqData);

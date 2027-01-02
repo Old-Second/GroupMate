@@ -893,6 +893,8 @@ test('extractPlainChatText and GroupReport stats normalize QQ red packets to [QQ
 
   assert.equal(sanitizeGroupHistoryRawText('&#91;QQ红包&#93;请使用新版手机QQ查收红包。'), '[QQ红包]')
   assert.equal(sanitizeGroupHistoryRawText('&#91;QQ红包&#93;你收到一个语音口令红包，请在新版手机QQ查看。'), '[QQ红包]')
+  assert.equal(sanitizeGroupHistoryRawText('[CQ:redbag,title=新年快乐]'), '[QQ红包]')
+  assert.equal(sanitizeGroupHistoryRawText('[CQ:wallet,data=abc]'), '[QQ红包]')
   assert.equal(sanitizeGroupHistoryRawText('今天抢到红包真开心'), '今天抢到红包真开心')
 
   const deduped = dedupeReportMessages([
@@ -936,8 +938,12 @@ test('extractPlainChatText and GroupReport stats normalize QQ red packets to [QQ
   }
 
   const html = buildGroupReportHtml({ groupName: '测试群', stats, analysis: null })
-  assert.ok(html.includes('凌晨消息（0–6点）'))
-  assert.equal(html.includes('凌晨夜猫子'), false)
+  assert.ok(html.includes('凌晨夜猫子'))
+  assert.ok(html.includes('00:00–06:00 消息条数'))
+  assert.ok(html.includes('当日发言条数'))
+  assert.ok(html.includes('发言去重人数'))
+  assert.ok(html.includes('纯文本均值（字/条）'))
+  assert.equal(html.includes('凌晨消息（0–6点）'), false)
 
   // analyzer transcript preserves [QQ红包] while quotes parser rejects [QQ红包]
   let capturedUserPrompt = ''
@@ -967,29 +973,29 @@ test('extractPlainChatText and GroupReport stats normalize QQ red packets to [QQ
   assert.equal(analyzed.quotes.length, 1)
   assert.equal(analyzed.quotes[0]?.quote, '新年快乐！')
 
-  // schemaVersion 5 is rejected and write persists schemaVersion 6
-  const cacheDir = mkdtempSync(path.join(tmpdir(), 'groupmate-report-v6-'))
+  // schemaVersion 6 is rejected and write persists schemaVersion 7
+  const cacheDir = mkdtempSync(path.join(tmpdir(), 'groupmate-report-v7-'))
   t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
   const { mkdirSync, readFileSync, writeFileSync } = await import('node:fs')
   const legacyDir = path.join(cacheDir, '90011')
   mkdirSync(legacyDir, { recursive: true })
   writeFileSync(path.join(legacyDir, '2027-01-01.json'), JSON.stringify({
-    schemaVersion: 5,
+    schemaVersion: 6,
     groupId: '90011',
     groupName: 'test',
     day: '2027-01-01',
     createdAtMs: yMs,
     stats,
     analysis: null,
-    text: 'old-v5',
+    text: 'old-v6',
     hasImage: false
   }))
   const cache = createGroupReportCache(cacheDir)
   assert.equal(cache.read('90011', '2027-01-01'), null)
-  cache.write('90011', '2027-01-01', 'test', { stats, analysis: null, html: '', text: 'new-v6', image: null }, yMs)
+  cache.write('90011', '2027-01-01', 'test', { stats, analysis: null, html: '', text: 'new-v7', image: null }, yMs)
   const stored = JSON.parse(readFileSync(path.join(legacyDir, '2027-01-01.json'), 'utf8')) as { schemaVersion: number }
-  assert.equal(stored.schemaVersion, 6)
-  assert.equal(cache.read('90011', '2027-01-01')?.text, 'new-v6')
+  assert.equal(stored.schemaVersion, 7)
+  assert.equal(cache.read('90011', '2027-01-01')?.text, 'new-v7')
 })
 
 test('analyzeGroupReport repairs malformed JSON, retries once on transient failures, skips retry on refusal/402, and emits redacted onFailure', async () => {
@@ -1194,7 +1200,7 @@ test('GroupReportService marks below_min per day and consumes .regen-queue.json 
       hasImage: boolean
       analysis: { summary: string } | null
     }
-    assert.equal(cached.schemaVersion, 6)
+    assert.equal(cached.schemaVersion, 7)
     assert.equal(cached.hasImage, true)
     assert.equal(cached.analysis?.summary, '全天讨论氛围轻松。')
     assert.ok(existsSync(path.join(cacheDir, '90002', '2027-01-01.png')))

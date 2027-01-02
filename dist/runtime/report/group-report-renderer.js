@@ -102,6 +102,7 @@ export function buildGroupReportHtml(input) {
   }
   .kpi .label { font-size: 12px; color: #64748b; }
   .kpi .value { font-size: 24px; font-weight: 700; color: #1e293b; margin-top: 4px; }
+  .kpi .sub { font-size: 11px; color: #94a3b8; margin-top: 3px; }
   .card {
     background: #ffffff;
     border-radius: 16px;
@@ -140,10 +141,10 @@ export function buildGroupReportHtml(input) {
     <div class="date">${escapeHtml(stats.day)}（北京时间） · 峰值 ${String(stats.peakHour).padStart(2, '0')}:00（${stats.peakHourCount} 条）</div>
   </header>
   <section class="kpis">
-    <div class="kpi"><div class="label">消息总数</div><div class="value">${stats.totalMessages}</div></div>
-    <div class="kpi"><div class="label">活跃人数</div><div class="value">${stats.activeUsers}</div></div>
-    <div class="kpi"><div class="label">平均字数</div><div class="value">${stats.avgChars}</div></div>
-    <div class="kpi"><div class="label">凌晨消息（0–6点）</div><div class="value">${stats.nightOwlCount}</div></div>
+    <div class="kpi"><div class="label">消息总数</div><div class="value">${stats.totalMessages}</div><div class="sub">当日发言条数</div></div>
+    <div class="kpi"><div class="label">活跃人数</div><div class="value">${stats.activeUsers}</div><div class="sub">发言去重人数</div></div>
+    <div class="kpi"><div class="label">平均字数</div><div class="value">${stats.avgChars}</div><div class="sub">纯文本均值（字/条）</div></div>
+    <div class="kpi"><div class="label">凌晨夜猫子</div><div class="value">${stats.nightOwlCount}</div><div class="sub">00:00–06:00 消息条数</div></div>
   </section>
   ${summarySection}
   <section class="card">

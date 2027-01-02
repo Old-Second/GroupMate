@@ -27,8 +27,8 @@ export interface GroupReportCache {
   prune(nowMs: number): void
 }
 
-interface StoredGroupReportV6 {
-  readonly schemaVersion: 6
+interface StoredGroupReportV7 {
+  readonly schemaVersion: 7
   readonly groupId: string
   readonly groupName: string
   readonly day: string
@@ -67,10 +67,10 @@ function safeUnlink (filePath: string): void {
   } catch { /* ignore */ }
 }
 
-function isValidStoredRecord (value: unknown, groupId: string, day: string): value is StoredGroupReportV6 {
+function isValidStoredRecord (value: unknown, groupId: string, day: string): value is StoredGroupReportV7 {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
   const rec = value as Record<string, unknown>
-  if (rec.schemaVersion !== 6 || rec.groupId !== groupId || rec.day !== day) return false
+  if (rec.schemaVersion !== 7 || rec.groupId !== groupId || rec.day !== day) return false
   if (typeof rec.text !== 'string' || typeof rec.hasImage !== 'boolean') return false
   if (rec.stats === null || typeof rec.stats !== 'object' || Array.isArray(rec.stats)) return false
   const stats = rec.stats as Record<string, unknown>
@@ -235,8 +235,8 @@ export function createGroupReportCache (
         } else {
           safeUnlink(paths.pngPath)
         }
-        const stored: StoredGroupReportV6 = {
-          schemaVersion: 6,
+        const stored: StoredGroupReportV7 = {
+          schemaVersion: 7,
           groupId,
           groupName,
           day,
