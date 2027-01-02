@@ -833,68 +833,163 @@ test('analyzeGroupReport forbids u1/u2 aliases in prompt, restores aliases in na
   assert.equal(createGroupReportCache(cacheDir).read('90010', '2026-12-30'), null)
 })
 
-test('extractPlainChatText and GroupReport stats filter QQ client fallback placeholders and use Intl.Segmenter compounds', async t => {
-  const { extractPlainChatText, isQqClientFallbackText } = await import('../../src/runtime/common-text-helpers.js')
+test('extractPlainChatText and GroupReport stats normalize QQ red packets to [QQ红包], drop non-red-packet fallbacks, and use Intl.Segmenter compounds', async t => {
+  const {
+    QQ_RED_PACKET_PLACEHOLDER,
+    extractPlainChatText,
+    isQqClientFallbackText,
+    isQqRedPacketFallbackText,
+    normalizeQqClientFallbackText,
+    sanitizeGroupHistoryRawText
+  } = await import('../../src/runtime/common-text-helpers.js')
   const { extractReportKeywords } = await import('../../src/runtime/report/group-report-stats.js')
-  const yMs = Date.parse('2027-01-01T06:00:00.000Z')
+  const yMs = Date.parse('2027-01-01T06:00:00.000Z') // Beijing 14:00
+  const midnightMs = Date.parse('2026-12-31T16:01:00.000Z') // Beijing 2027-01-01 00:01
 
-  assert.equal(isQqClientFallbackText('[QQ红包]请使用新版手机QQ查收红包。'), true)
-  assert.equal(isQqClientFallbackText('&#91;QQ红包&#93;请使用新版手机QQ查收红包。'), true)
-  assert.equal(isQqClientFallbackText('你的QQ暂不支持查看[红包]'), true)
-  assert.equal(isQqClientFallbackText('当前版本暂不支持查看'), true)
-  assert.equal(isQqClientFallbackText('请升级新版QQ查看该消息'), true)
-  assert.equal(isQqClientFallbackText('今天发了好多红包大家新年快乐'), false)
-  assert.equal(isQqClientFallbackText('我手机QQ更新到新版了'), false)
-  assert.equal(isQqClientFallbackText('[有新文件]'), false)
+  for (const redPacketRaw of [
+    '[QQ红包]请使用新版手机QQ查收红包。',
+    '&#91;QQ红包&#93;请使用新版手机QQ查收红包。',
+    '[QQ红包]你收到一个专属红包，请在新版手机QQ查看。',
+    '&#91;QQ红包&#93;你收到一个语音口令红包，请在新版手机QQ查看。',
+    '你的QQ暂不支持查看[红包]',
+    '[QQ红包]'
+  ]) {
+    assert.equal(isQqRedPacketFallbackText(redPacketRaw), true, redPacketRaw)
+    assert.equal(isQqClientFallbackText(redPacketRaw), true, redPacketRaw)
+    assert.equal(normalizeQqClientFallbackText(redPacketRaw), QQ_RED_PACKET_PLACEHOLDER, redPacketRaw)
+  }
 
-  assert.equal(extractPlainChatText({ message: [{ type: 'text', text: '[QQ红包]请使用新版手机QQ查收红包。' }] }), '')
-  assert.equal(extractPlainChatText({ raw_message: '&#91;QQ红包&#93;请使用新版手机QQ查收红包。' }), '')
+  for (const genericFallback of [
+    '当前版本暂不支持查看',
+    '请升级新版QQ查看该消息',
+    '你的QQ暂不支持查看此消息'
+  ]) {
+    assert.equal(isQqRedPacketFallbackText(genericFallback), false, genericFallback)
+    assert.equal(isQqClientFallbackText(genericFallback), true, genericFallback)
+    assert.equal(normalizeQqClientFallbackText(genericFallback), '', genericFallback)
+  }
+
+  for (const normalText of [
+    '今天发了好多红包大家新年快乐',
+    '我手机QQ更新到新版了',
+    '[QQ红包] 刚才手慢没抢到',
+    '[有新文件]'
+  ]) {
+    assert.equal(isQqRedPacketFallbackText(normalText), false, normalText)
+    assert.equal(isQqClientFallbackText(normalText), false, normalText)
+    assert.equal(normalizeQqClientFallbackText(normalText), null, normalText)
+  }
+
+  assert.equal(extractPlainChatText({ message: [{ type: 'text', text: '[QQ红包]请使用新版手机QQ查收红包。' }] }), '[QQ红包]')
+  assert.equal(extractPlainChatText({ raw_message: '&#91;QQ红包&#93;请使用新版手机QQ查收红包。' }), '[QQ红包]')
+  assert.equal(extractPlainChatText({ raw_message: '&#91;QQ红包&#93;你收到一个语音口令红包，请在新版手机QQ查看。' }), '[QQ红包]')
+  assert.equal(extractPlainChatText({ message: [{ type: 'wallet', data: { title: '新年快乐' } }] }), '[QQ红包]')
+  assert.equal(extractPlainChatText({ message: [{ type: 'redbag', data: {} }] }), '[QQ红包]')
+  assert.equal(extractPlainChatText({ raw_message: '[CQ:redbag,title=新年快乐]' }), '[QQ红包]')
+  assert.equal(extractPlainChatText({ raw_message: '[CQ:wallet,data=abc]' }), '[QQ红包]')
   assert.equal(extractPlainChatText({ msg: '你的QQ暂不支持查看此消息' }), '')
   assert.equal(extractPlainChatText({ msg: '今天抢到红包真开心' }), '今天抢到红包真开心')
+  assert.equal(extractPlainChatText({ msg: '[QQ红包] 刚才手慢没抢到' }), '[QQ红包] 刚才手慢没抢到')
+
+  assert.equal(sanitizeGroupHistoryRawText('&#91;QQ红包&#93;请使用新版手机QQ查收红包。'), '[QQ红包]')
+  assert.equal(sanitizeGroupHistoryRawText('&#91;QQ红包&#93;你收到一个语音口令红包，请在新版手机QQ查看。'), '[QQ红包]')
+  assert.equal(sanitizeGroupHistoryRawText('今天抢到红包真开心'), '今天抢到红包真开心')
 
   const deduped = dedupeReportMessages([
+    // Raw boilerplate buffer row + normalized history row within 10s bucket deduplicate into 1 red packet
+    { userId: '9', speakerName: '夜猫', text: '[QQ红包]你收到一个专属红包，请在新版手机QQ查看。', timestampMs: midnightMs },
+    { userId: '9', speakerName: '夜猫', text: '[QQ红包]', timestampMs: midnightMs + 2_000 },
+    // Non-red-packet unsupported fallback is still dropped
+    { userId: '10', speakerName: '旧版', text: '你的QQ暂不支持查看此消息', timestampMs: yMs },
     { userId: '1', speakerName: '[有新文件]', text: '[QQ红包]请使用新版手机QQ查收红包。', timestampMs: yMs },
     { userId: '2', speakerName: '乙', text: '&#91;QQ红包&#93;请使用新版手机QQ查收红包。', timestampMs: yMs + 1_000 },
     { userId: '1', speakerName: '[有新文件]', text: '新年快乐！蛋挞真好吃，去光谷买蛋挞', timestampMs: yMs + 2_000 },
     { userId: '2', speakerName: '乙', text: '新年快乐！光谷那家蛋挞确实不错，顺便聊 C++ 和 TypeScript', timestampMs: yMs + 3_000 },
     { userId: '3', speakerName: '丙', text: '这群没救了，戴森球计划和国产大模型配 TypeScript 与 C++', timestampMs: yMs + 4_000 },
     { userId: '4', speakerName: '丁', text: '戴森球和装机，今年装机好贵', timestampMs: yMs + 5_000 },
-    { userId: '5', speakerName: '戊', text: '我也打算装机玩戴森球', timestampMs: yMs + 6_000 }
+    { userId: '5', speakerName: '戊', text: '我也打算装机玩戴森球', timestampMs: yMs + 6_000 },
+    { userId: '1', speakerName: '[有新文件]', text: '今天抢到红包了', timestampMs: yMs + 7_000 },
+    { userId: '2', speakerName: '乙', text: '我也抢到红包啦', timestampMs: yMs + 8_000 }
   ])
-  assert.equal(deduped.length, 5)
-  assert.equal(deduped[0]?.speakerName, '[有新文件]')
-  const kw = extractReportKeywords(deduped, 20).map(k => k.word)
+  assert.equal(deduped.length, 10)
+  assert.equal(deduped.filter(m => m.text === '[QQ红包]').length, 3)
+  assert.equal(deduped.find(m => m.userId === '1')?.speakerName, '[有新文件]')
+
+  const stats = computeGroupReportStats('2027-01-01', deduped)
+  assert.equal(stats.totalMessages, 10)
+  assert.equal(stats.activeUsers, 6) // includes red-packet-only sender userId=9
+  assert.equal(stats.nightOwlCount, 1) // midnight red packet preserved
+  assert.equal(stats.topSpeakers.find(s => s.userId === '9')?.count, 1)
+  assert.equal(stats.topSpeakers.find(s => s.userId === '9')?.chars, 0)
+  const expectedTextMessages = deduped.filter(m => m.text !== '[QQ红包]')
+  const expectedAvgChars = Math.round((expectedTextMessages.reduce((sum, m) => sum + [...m.text].length, 0) / expectedTextMessages.length) * 10) / 10
+  assert.equal(stats.avgChars, expectedAvgChars)
+
+  const kw = extractReportKeywords(deduped, 20)
+  const kwWords = kw.map(k => k.word)
   for (const expected of ['新年快乐', '蛋挞', '光谷', '装机', '戴森球', 'typescript', 'c++']) {
-    assert.ok(kw.includes(expected), `expected keyword missing: ${expected} (got ${kw.join(', ')})`)
+    assert.ok(kwWords.includes(expected), `expected keyword missing: ${expected} (got ${kwWords.join(', ')})`)
   }
-  for (const banned of ['版手', '请使', '使用', '新版', '用新', '查收红包', '年快', '群没', '救了', '产大', '大模']) {
-    assert.equal(kw.includes(banned), false, `unexpected fragment leaked: ${banned}`)
+  assert.equal(kw.find(k => k.word === '红包')?.count, 2)
+  for (const banned of ['版手', '请使', '使用', '新版', '用新', '查收红包', '专属', '语音', '口令', '年快', '群没', '救了', '产大', '大模']) {
+    assert.equal(kwWords.includes(banned), false, `unexpected fragment leaked: ${banned}`)
   }
 
-  // schemaVersion 4 is rejected and write persists schemaVersion 5
-  const cacheDir = mkdtempSync(path.join(tmpdir(), 'groupmate-report-v5-'))
+  const html = buildGroupReportHtml({ groupName: '测试群', stats, analysis: null })
+  assert.ok(html.includes('凌晨消息（0–6点）'))
+  assert.equal(html.includes('凌晨夜猫子'), false)
+
+  // analyzer transcript preserves [QQ红包] while quotes parser rejects [QQ红包]
+  let capturedUserPrompt = ''
+  const analyzed = await analyzeGroupReport(deduped, {
+    model: () => 'fixture-model',
+    adapter: {
+      async complete (req: ModelRequest): Promise<ModelTurn> {
+        capturedUserPrompt = String(req.messages[1]?.content ?? '')
+        return {
+          text: JSON.stringify({
+            summary: '大家新年互发红包并热聊蛋挞和戴森球。',
+            topics: [{ title: '新年红包', summary: '群里发了多个红包' }],
+            quotes: [
+              { alias: 'u1', quote: '[QQ红包]' },
+              { alias: 'u2', quote: '新年快乐！' }
+            ],
+            titles: [{ alias: 'u1', title: '财神爷', reason: '凌晨发了新年红包' }]
+          }),
+          toolCalls: [],
+          finishReason: 'stop'
+        }
+      }
+    }
+  })
+  assert.ok(capturedUserPrompt.includes('[QQ红包]'))
+  assert.ok(analyzed !== null)
+  assert.equal(analyzed.quotes.length, 1)
+  assert.equal(analyzed.quotes[0]?.quote, '新年快乐！')
+
+  // schemaVersion 5 is rejected and write persists schemaVersion 6
+  const cacheDir = mkdtempSync(path.join(tmpdir(), 'groupmate-report-v6-'))
   t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
   const { mkdirSync, readFileSync, writeFileSync } = await import('node:fs')
   const legacyDir = path.join(cacheDir, '90011')
   mkdirSync(legacyDir, { recursive: true })
-  const stats = computeGroupReportStats('2027-01-01', deduped)
   writeFileSync(path.join(legacyDir, '2027-01-01.json'), JSON.stringify({
-    schemaVersion: 4,
+    schemaVersion: 5,
     groupId: '90011',
     groupName: 'test',
     day: '2027-01-01',
     createdAtMs: yMs,
     stats,
     analysis: null,
-    text: 'old-v4',
+    text: 'old-v5',
     hasImage: false
   }))
   const cache = createGroupReportCache(cacheDir)
   assert.equal(cache.read('90011', '2027-01-01'), null)
-  cache.write('90011', '2027-01-01', 'test', { stats, analysis: null, html: '', text: 'new-v5', image: null }, yMs)
+  cache.write('90011', '2027-01-01', 'test', { stats, analysis: null, html: '', text: 'new-v6', image: null }, yMs)
   const stored = JSON.parse(readFileSync(path.join(legacyDir, '2027-01-01.json'), 'utf8')) as { schemaVersion: number }
-  assert.equal(stored.schemaVersion, 5)
-  assert.equal(cache.read('90011', '2027-01-01')?.text, 'new-v5')
+  assert.equal(stored.schemaVersion, 6)
+  assert.equal(cache.read('90011', '2027-01-01')?.text, 'new-v6')
 })
 
 test('analyzeGroupReport repairs malformed JSON, retries once on transient failures, skips retry on refusal/402, and emits redacted onFailure', async () => {
@@ -1099,7 +1194,7 @@ test('GroupReportService marks below_min per day and consumes .regen-queue.json 
       hasImage: boolean
       analysis: { summary: string } | null
     }
-    assert.equal(cached.schemaVersion, 5)
+    assert.equal(cached.schemaVersion, 6)
     assert.equal(cached.hasImage, true)
     assert.equal(cached.analysis?.summary, '全天讨论氛围轻松。')
     assert.ok(existsSync(path.join(cacheDir, '90002', '2027-01-01.png')))

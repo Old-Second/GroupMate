@@ -169,7 +169,7 @@ export function buildGroupReportHtml (input: GroupReportRenderInput): string {
     <div class="kpi"><div class="label">消息总数</div><div class="value">${stats.totalMessages}</div></div>
     <div class="kpi"><div class="label">活跃人数</div><div class="value">${stats.activeUsers}</div></div>
     <div class="kpi"><div class="label">平均字数</div><div class="value">${stats.avgChars}</div></div>
-    <div class="kpi"><div class="label">凌晨夜猫子</div><div class="value">${stats.nightOwlCount}</div></div>
+    <div class="kpi"><div class="label">凌晨消息（0–6点）</div><div class="value">${stats.nightOwlCount}</div></div>
   </section>
   ${summarySection}
   <section class="card">

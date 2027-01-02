@@ -36,7 +36,8 @@ import {
   clipCodePoints,
   isPlaceholderSpeakerName,
   isQqClientFallbackText,
-  looksLikeRawJsonCardPayload
+  looksLikeRawJsonCardPayload,
+  normalizeQqClientFallbackText
 } from '../common-text-helpers.js'
 
 const BEIJING_OFFSET_MS = 8 * 3_600_000
@@ -128,8 +129,11 @@ export function dedupeReportMessages (messages: readonly ReportMessage[]): reado
   const out: Array<{ userId: string; speakerName: string; text: string; timestampMs: number }> = []
   const sorted = [...messages].sort((a, b) => a.timestampMs - b.timestampMs)
   for (const msg of sorted) {
-    const cleaned = msg.text.replace(/\s+/gu, ' ').trim()
-    if (cleaned === '' || cleaned.startsWith('#') || isQqClientFallbackText(cleaned)) continue
+    const cleanedRaw = msg.text.replace(/\s+/gu, ' ').trim()
+    if (cleanedRaw === '' || cleanedRaw.startsWith('#')) continue
+    const fallbackNormalized = normalizeQqClientFallbackText(cleanedRaw)
+    const cleaned = fallbackNormalized !== null ? fallbackNormalized : cleanedRaw
+    if (cleaned === '') continue
     const candidateName = clipCodePoints(msg.speakerName.trim(), 24)
     // Bucket timestamp to 10s so cognition buffer vs OneBot history overlap deduplicates reliably.
     const bucket = Math.floor(msg.timestampMs / 10_000)
@@ -242,11 +246,14 @@ export function computeGroupReportStats (
   const hourly = new Array<number>(24).fill(0)
   const speakers = new Map<string, { name: string; count: number; chars: number }>()
   let totalChars = 0
+  let textMessageCount = 0
   let nightOwlCount = 0
 
   for (const msg of dayMessages) {
-    const chars = [...msg.text].length
+    const isFallbackMarker = isQqClientFallbackText(msg.text)
+    const chars = isFallbackMarker ? 0 : [...msg.text].length
     totalChars += chars
+    if (!isFallbackMarker) textMessageCount += 1
     const { hour } = beijingParts(msg.timestampMs)
     hourly[hour] = (hourly[hour] ?? 0) + 1
     if (hour >= 0 && hour < 6) nightOwlCount += 1
@@ -294,7 +301,7 @@ export function computeGroupReportStats (
     totalMessages,
     totalChars,
     activeUsers: speakers.size,
-    avgChars: totalMessages > 0 ? Math.round((totalChars / totalMessages) * 10) / 10 : 0,
+    avgChars: textMessageCount > 0 ? Math.round((totalChars / textMessageCount) * 10) / 10 : 0,
     hourlyCounts: Object.freeze(hourly),
     peakHour,
     peakHourCount,

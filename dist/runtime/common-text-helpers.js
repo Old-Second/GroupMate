@@ -239,6 +239,8 @@ function summarizeCardCqBody(body) {
  * plain text and lightweight tags like `[CQ:face,id=...]`.
  */
 export function sanitizeGroupHistoryRawText(raw) {
+    if (isQqRedPacketFallbackText(raw))
+        return QQ_RED_PACKET_PLACEHOLDER;
     if (!raw.includes('[CQ:'))
         return raw;
     let out = '';
@@ -311,23 +313,45 @@ export function sanitizeGroupHistoryRawText(raw) {
     }
     return out;
 }
+export const QQ_RED_PACKET_PLACEHOLDER = '[QQ红包]';
+export function isQqRedPacketFallbackText(raw) {
+    const normalized = unescapeOneBotEntities(raw).replace(/\s+/gu, ' ').trim();
+    if (normalized === '')
+        return false;
+    return normalized === QQ_RED_PACKET_PLACEHOLDER ||
+        /^\[QQ红包\]\s*(?:[^。！!\n]{0,36}[，,]\s*)?请(?:使用|在|升级)(?:最)?新版(?:手机)?QQ(?:查收红包|查收|查看)[^。！!\n]*[。！!]?$/u.test(normalized) ||
+        /^\[QQ红包\]\s*(?:你的QQ|当前(?:QQ)?版本)暂不支持查看[^\n]*$/u.test(normalized) ||
+        /^请(?:使用|在|升级)(?:最)?新版(?:手机)?QQ查收红包[^。！!\n]*[。！!]?$/u.test(normalized) ||
+        /^(?:你的QQ|当前(?:QQ)?版本)暂不支持查看\s*\[(?:QQ)?红包\][^\n]*$/u.test(normalized);
+}
 export function isQqClientFallbackText(raw) {
     const normalized = unescapeOneBotEntities(raw).replace(/\s+/gu, ' ').trim();
     if (normalized === '')
         return false;
-    return /^\[QQ红包\]\s*(?:请使用(?:最)?新版(?:手机)?QQ(?:查收红包|查看)[^。！!]*[。！!]?)?$/u.test(normalized) ||
-        /^请使用(?:最)?新版(?:手机)?QQ(?:查收红包|查看[^。！!]*)[。！!]?$/u.test(normalized) ||
+    return isQqRedPacketFallbackText(normalized) ||
+        /^请(?:使用|在|升级)(?:最)?新版(?:手机)?QQ(?:查收红包|查看[^。！!\n]*)[。！!]?$/u.test(normalized) ||
         /^(?:你的QQ|当前(?:QQ)?版本)暂不支持查看/u.test(normalized) ||
         /^\[?(?:当前版本|该消息类型)暂不支持(?:查看|该消息类型)[^\]]*\]?$/u.test(normalized) ||
-        /^(?:\[[^\]]{1,20}\])?\s*请(?:升级|使用)(?:最)?新版(?:手机)?QQ查看/u.test(normalized);
+        /^(?:\[[^\]]{1,20}\])?\s*请(?:升级|使用|在)(?:最)?新版(?:手机)?QQ查看/u.test(normalized);
+}
+export function normalizeQqClientFallbackText(raw) {
+    if (isQqRedPacketFallbackText(raw))
+        return QQ_RED_PACKET_PLACEHOLDER;
+    if (isQqClientFallbackText(raw))
+        return '';
+    return null;
 }
 export function extractPlainChatText(event) {
     if (Array.isArray(event.message) && event.message.length > 0) {
         const parts = [];
+        let hasRedPacketSegment = false;
         for (const seg of event.message) {
             if (seg !== null && typeof seg === 'object') {
                 const rec = seg;
-                if (rec.type === 'text') {
+                if (rec.type === 'wallet' || rec.type === 'redbag') {
+                    hasRedPacketSegment = true;
+                }
+                else if (rec.type === 'text') {
                     const text = rec.text ?? rec.data?.text;
                     if (typeof text === 'string' && text.trim() !== '')
                         parts.push(text.trim());
@@ -335,20 +359,34 @@ export function extractPlainChatText(event) {
             }
         }
         const joined = parts.join(' ').replace(/\s+/gu, ' ').trim();
-        if (joined === '' || looksLikeRawJsonCardPayload(joined) || isQqClientFallbackText(joined))
+        if (joined === '')
+            return hasRedPacketSegment ? QQ_RED_PACKET_PLACEHOLDER : '';
+        if (looksLikeRawJsonCardPayload(joined))
             return '';
+        const fallbackNormalized = normalizeQqClientFallbackText(joined);
+        if (fallbackNormalized !== null)
+            return fallbackNormalized;
         return joined;
     }
     if (typeof event.raw_message === 'string' && event.raw_message.trim() !== '') {
         const stripped = stripCqCodesBalanced(event.raw_message).replace(/\s+/gu, ' ').trim();
-        if (stripped === '' || looksLikeRawJsonCardPayload(stripped) || isQqClientFallbackText(stripped))
+        if (stripped === '') {
+            return /\[CQ:(?:redbag|wallet)(?:[,\]])/i.test(event.raw_message) ? QQ_RED_PACKET_PLACEHOLDER : '';
+        }
+        if (looksLikeRawJsonCardPayload(stripped))
             return '';
+        const fallbackNormalized = normalizeQqClientFallbackText(stripped);
+        if (fallbackNormalized !== null)
+            return fallbackNormalized;
         return stripped;
     }
     if (typeof event.msg === 'string') {
         const stripped = stripCqCodesBalanced(event.msg).replace(/\s+/gu, ' ').trim();
-        if (looksLikeRawJsonCardPayload(stripped) || isQqClientFallbackText(stripped))
+        if (looksLikeRawJsonCardPayload(stripped))
             return '';
+        const fallbackNormalized = normalizeQqClientFallbackText(stripped);
+        if (fallbackNormalized !== null)
+            return fallbackNormalized;
         return stripped;
     }
     return '';
